@@ -3,6 +3,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
 const os = require("node:os");
 const path = require("node:path");
+const vm = require("node:vm");
 
 const {
   getAuthStatus,
@@ -471,6 +472,9 @@ test("rejected saved credentials are retried after the account receives new toke
     };
     assert.equal((await keepAliveSavedAuthAccounts(sessionPath)).failed, 1);
     assert.equal((await keepAliveSavedAuthAccounts(sessionPath)).failed, 1);
+    const rejected = (await getSavedAuthAccounts(sessionPath)).accounts[0];
+    assert.equal(rejected.renewal, "rejected");
+    assert.equal(Object.keys(rejected).some(key => /token|initData|fingerprint/i.test(key)), false);
     assert.equal(calls, 1);
 
     const registry = JSON.parse(await fs.readFile(registryPath, "utf8"));
@@ -485,6 +489,7 @@ test("rejected saved credentials are retried after the account receives new toke
       }), { status: 200, headers: { "content-type": "application/json" } });
     };
     assert.equal((await keepAliveSavedAuthAccounts(sessionPath)).succeeded, 1);
+    assert.equal((await getSavedAuthAccounts(sessionPath)).accounts[0].renewal, undefined);
     assert.equal(calls, 2);
   } finally {
     global.fetch = originalFetch;
@@ -603,4 +608,58 @@ test("fresh portable startup waits for InitData before initializing account-scop
   assert.match(launcherSource, /pause >nul/);
   assert.match(launcherSource, /call "scripts\\resolve-node\.bat"/);
   assert.match(nodeResolverSource, /%ProgramFiles%\\nodejs\\node\.exe/);
+});
+
+test("the login screen allows a retry of the last account only after expiry and hides an empty registry", async () => {
+  const source = await fs.readFile(require.resolve("../../ui/app.js"), "utf8");
+  const nodes = new Map();
+  const $ = (key) => {
+    if (!nodes.has(key)) nodes.set(key, { dataset: {}, value: "" });
+    return nodes.get(key);
+  };
+  const state = { authGateActive: true, auth: { requiresLogin: true, auth: { isActive: false } } };
+  const ctx = vm.createContext({ $, state, formatNumber: String, syncSelectOptions(select, options) { select.options = options; } });
+  vm.runInContext(source.slice(source.indexOf("function isAuthStatusActive("), source.indexOf("function setAuthGateMessage("))
+    + source.slice(source.indexOf("function getSavedAuthAccountLabel("), source.indexOf("async function handleSavedAuthAccountsRefresh(")), ctx);
+  const gate = $("#auth-gate-switch-saved-btn");
+  const system = $("#auth-switch-saved-btn");
+  ctx.renderSavedAuthAccounts({ accounts: [] });
+  assert.equal($("#auth-gate-saved").hidden, true);
+  assert.equal(gate.disabled, true);
+  const account = { accountId: "7", selfUserId: "7", active: true };
+  ctx.renderSavedAuthAccounts({ accounts: [account], activeAccountId: "7" });
+  assert.equal($("#auth-gate-saved").hidden, false);
+  assert.equal(gate.disabled, false);
+  assert.equal(system.disabled, true);
+  assert.match(ctx.getSavedAuthAccountLabel(account), /последний вход/);
+  state.authSubmissionPending = true;
+  ctx.updateSavedAuthAccountSwitchButtons();
+  assert.equal(gate.disabled, true);
+  state.authSubmissionPending = false;
+  state.auth = { auth: { isActive: true } };
+  ctx.updateSavedAuthAccountSwitchButtons();
+  assert.equal(gate.disabled, true);
+  assert.match(ctx.getSavedAuthAccountLabel(account), /текущий/);
+  $("#auth-account-select").value = "8";
+  ctx.updateSavedAuthAccountSwitchButtons();
+  assert.equal(system.disabled, false);
+});
+
+test("duplicate account submissions are ignored and fields are cleared only after success", async () => {
+  const source = await fs.readFile(require.resolve("../../ui/app.js"), "utf8");
+  const state = {};
+  const field = { value: "placeholder" };
+  const button = {};
+  const ctx = vm.createContext({ state, $: () => field, document: { querySelectorAll: () => [button] },
+    updateSavedAuthAccountSwitchButtons() {} });
+  vm.runInContext(source.slice(source.indexOf("async function submitAccountChange("), source.indexOf("async function handleSavedAuthAccountSwitch(")), ctx);
+  let submissions = 0;
+  const fail = async () => { submissions++; return null; };
+  await Promise.all([ctx.submitAccountChange(fail), ctx.submitAccountChange(fail)]);
+  assert.equal(submissions, 1);
+  assert.equal(field.value, "placeholder");
+  assert.equal(button.disabled, false);
+  await ctx.submitAccountChange(async () => ({ ok: true }));
+  assert.equal(field.value, "");
+  assert.equal(button.disabled, true);
 });

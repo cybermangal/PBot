@@ -1,5 +1,6 @@
-const { configureUiInstance, getInstanceInfo, getInstancePaths, listUiInstances, createInstanceLauncher } = require("./lib/ui-instance");
+const { configureUiInstance, getInstanceInfo, getInstancePaths, listUiInstances, inspectUiInstance, createInstanceLauncher } = require("./lib/ui-instance");
 const INSTANCE_PORT = configureUiInstance(process.argv.slice(2));
+const APP_VERSION = require("../package.json").version;
 const fs = require("node:fs/promises");
 const http = require("node:http");
 const path = require("node:path");
@@ -18,18 +19,23 @@ const {
   buyBossWeapon,
   buyMissingMasterItems,
   buyMonthlyDay,
+  claimMonthlyTier,
   collectBusinessProfit,
   upgradeBusiness,
   cleanupFriends,
   cancelFriendsBatch,
   collectIds,
   collectPodogrev,
+  sendPodogrev,
   getBagsDashboard,
   getBusinessStatus,
   getBarygaShop,
   getBaulAutomationState,
   getDamageIntel,
   getDamageReport,
+  getPersonalBossHistory,
+  getLocalPlayerDirectory,
+  refreshDirectoryPlayers,
   getAuthStatus,
   getSavedAuthAccounts,
   keepAliveSavedAuthAccounts,
@@ -39,8 +45,20 @@ const {
   getHeaderExtras,
   getLetsCookAutomationState,
   getLetsCookDashboard,
+  getShodnyakDashboard,
+  getSeasonDashboard,
+  getMerchantDashboard,
+  runMerchantAction,
+  getEventOffer,
+  purchaseEventOffer,
+  getPobegDashboard,
+  runPobegAction,
+  getShodnyakBonuses,
+  runShodnyakAction,
   getLootContainersDashboard,
   getFriendsBatchProgress,
+  getFriendDiscovery,
+  updateFriendDiscovery,
   getFriendStatuses,
   getFriendsList,
   getFriendsAutomationState,
@@ -61,7 +79,12 @@ const {
   getPrisonAutomationState,
   getPrisonEnergyCosts,
   getPrisonStatus,
+  getPrisonParts,
+  assemblePrisonParts,
   getTalentCalculator,
+  getTalentTree,
+  upgradeTalent,
+  changeBeard,
   getZarubaAutomationState,
   getZarubaDashboard,
   hitBoss,
@@ -96,12 +119,15 @@ const {
   updateFartovyAutoSpin,
   startMiniGameAutomation,
   startVparitAll,
+  runStashAction,
+  stopVparitAll,
   startBoss,
   startNextBossFromAutomationQueue,
   restoreBossMeleeCooldown,
   spendVpiDamage,
   switchSavedAuthAccount,
   surrenderBoss,
+  claimBossReward,
   takeDamageSnapshot,
   updateBossAutomation,
   updateBaulAutomation,
@@ -117,7 +143,7 @@ const {
 const ROOT_DIR = path.resolve(__dirname, "..");
 const UI_DIR = path.join(ROOT_DIR, "ui");
 const INSTANCE_INFO = getInstanceInfo(ROOT_DIR, INSTANCE_PORT);
-const openNextInstance = createInstanceLauncher({ rootDir: ROOT_DIR, port: INSTANCE_PORT });
+const openNextInstance = createInstanceLauncher({ rootDir: ROOT_DIR, port: INSTANCE_PORT, version: APP_VERSION });
 let uiRequestSequence = 0;
 const staticFileCache = new Map();
 function nextUiRequestId() {
@@ -200,8 +226,14 @@ async function readJsonBody(request) {
     return {};
   }
 
-  const body = JSON.parse(raw);
-  request.pbotLogBody = body;
+  let body;
+  try {
+    body = JSON.parse(raw);
+  } catch {
+    // A JSON parse error from Node can quote a part of the submitted credentials.
+    throw new Error("Не удалось прочитать данные запроса. Обновите страницу и попробуйте снова.");
+  }
+  if (!request.url.startsWith("/api/auth/")) request.pbotLogBody = body;
   return body;
 }
 
@@ -209,7 +241,8 @@ function sanitizeStaticPath(urlPath) {
   const relative = urlPath === "/" ? "/index.html" : urlPath;
   const resolvedPath = path.normalize(path.join(UI_DIR, relative));
 
-  if (!resolvedPath.startsWith(UI_DIR)) {
+  const inside = path.relative(UI_DIR, resolvedPath);
+  if (inside === ".." || inside.startsWith(`..${path.sep}`) || path.isAbsolute(inside)) {
     return null;
   }
 
@@ -330,6 +363,12 @@ function openUrl(url) {
 async function handleApi(request, response, url, requestShutdown) {
   const method = request.method || "GET";
   const pathname = url.pathname;
+  const origin = request.headers.origin;
+  if (method === "POST" && ((origin && origin !== `http://${request.headers.host}`)
+    || request.headers["sec-fetch-site"] === "cross-site")) {
+    sendJson(response, 403, { ok: false, error: "Действие доступно только из панели текущего экземпляра Pbot." });
+    return;
+  }
 
   if (method === "GET" && pathname === "/api/meta") {
     sendJson(response, 200, {
@@ -337,6 +376,7 @@ async function handleApi(request, response, url, requestShutdown) {
       data: {
         interactionTypes: [...INTERACTION_TYPES],
         instance: INSTANCE_INFO,
+        appVersion: APP_VERSION,
       },
     });
     return;
@@ -348,10 +388,7 @@ async function handleApi(request, response, url, requestShutdown) {
   }
 
   if (method === "POST" && pathname === "/api/system/instances/open") {
-    const origin = request.headers.origin;
-    if ((origin && origin !== `http://${request.headers.host}`)
-      || request.headers["sec-fetch-site"] === "cross-site"
-      || !String(request.headers["content-type"] || "").startsWith("application/json")) {
+    if (!String(request.headers["content-type"] || "").startsWith("application/json")) {
       sendJson(response, 403, { ok: false, error: "Открой экземпляр кнопкой в локальной панели Pbot." });
       return;
     }
@@ -361,6 +398,11 @@ async function handleApi(request, response, url, requestShutdown) {
   }
 
   if (method === "POST" && pathname === "/api/system/shutdown") {
+    const body = await readJsonBody(request);
+    if (body?.instanceId && body.instanceId !== INSTANCE_INFO.instanceId) {
+      sendJson(response, 409, { ok: false, error: "На этом порту уже другой экземпляр. Обновите страницу." });
+      return;
+    }
     sendJson(response, 202, {
       ok: true,
       data: { stopping: true },
@@ -371,7 +413,7 @@ async function handleApi(request, response, url, requestShutdown) {
 
   if (method === "GET" && pathname === "/api/auth/status") {
     const result = await getAuthStatus(queryToOptions(url.searchParams));
-    sendJson(response, 200, { ok: true, data: result });
+    sendJson(response, 200, { ok: true, data: { ...result, appVersion: APP_VERSION } });
     return;
   }
 
@@ -419,6 +461,28 @@ async function handleApi(request, response, url, requestShutdown) {
     return;
   }
 
+  if (method === "GET" && pathname === "/api/friends/catalog") {
+    const result = await getLocalPlayerDirectory(queryToOptions(url.searchParams));
+    sendJson(response, 200, { ok: true, data: result });
+    return;
+  }
+
+  if (method === "GET" && pathname === "/api/friends/discovery") {
+    sendJson(response, 200, { ok: true, data: await getFriendDiscovery(queryToOptions(url.searchParams)) });
+    return;
+  }
+
+  if (method === "POST" && pathname === "/api/friends/discovery") {
+    sendJson(response, 200, { ok: true, data: await updateFriendDiscovery(await readJsonBody(request)) });
+    return;
+  }
+
+  if (method === "POST" && pathname === "/api/friends/refresh-players") {
+    const result = await refreshDirectoryPlayers(await readJsonBody(request));
+    sendJson(response, 200, { ok: true, data: result });
+    return;
+  }
+
   if (method === "GET" && pathname === "/api/friends/summary") {
     const result = await getFriendsSummary(queryToOptions(url.searchParams));
     sendJson(response, 200, { ok: true, data: result });
@@ -458,6 +522,12 @@ async function handleApi(request, response, url, requestShutdown) {
     return;
   }
 
+  if (method === "GET" && pathname === "/api/bosses/history") {
+    const result = await getPersonalBossHistory(queryToOptions(url.searchParams));
+    sendJson(response, 200, { ok: true, data: result });
+    return;
+  }
+
   if (method === "GET" && pathname === "/api/player/init") {
     const result = await getEconomyStatus();
     sendJson(response, 200, { ok: true, data: result });
@@ -471,7 +541,9 @@ async function handleApi(request, response, url, requestShutdown) {
   }
 
   if (method === "GET" && pathname === "/api/about/sponsors") {
-    const result = await getSponsorsDirectory();
+    const result = url.searchParams.get("refresh") === "1"
+      ? await getSponsorsDirectory({ refresh: true })
+      : await getSponsorsDirectory();
     sendJson(response, 200, { ok: true, data: result });
     return;
   }
@@ -568,6 +640,12 @@ async function handleApi(request, response, url, requestShutdown) {
     return;
   }
 
+  if (method === "POST" && pathname === "/api/misc/monthly/claim") {
+    const result = await claimMonthlyTier(await readJsonBody(request));
+    sendJson(response, 200, { ok: true, data: result });
+    return;
+  }
+
   if (method === "GET" && pathname === "/api/misc/dashboard") {
     const result = await getMiscDashboard(queryToOptions(url.searchParams));
     sendJson(response, 200, { ok: true, data: result });
@@ -587,7 +665,7 @@ async function handleApi(request, response, url, requestShutdown) {
   }
 
   if (method === "GET" && pathname === "/api/misc/bags") {
-    sendJson(response, 200, { ok: true, data: await getBagsDashboard() });
+    sendJson(response, 200, { ok: true, data: await getBagsDashboard(undefined, url.searchParams.get("family")) });
     return;
   }
 
@@ -621,6 +699,58 @@ async function handleApi(request, response, url, requestShutdown) {
 
   if (method === "GET" && pathname === "/api/collection/dashboard") {
     const result = await getWearableCollection(queryToOptions(url.searchParams));
+    sendJson(response, 200, { ok: true, data: result });
+    return;
+  }
+
+  if (method === "GET" && pathname === "/api/events/pobeg") {
+    sendJson(response, 200, { ok: true, data: await getPobegDashboard(queryToOptions(url.searchParams)) });
+    return;
+  }
+
+  if (method === "POST" && pathname === "/api/events/pobeg/action") {
+    sendJson(response, 200, { ok: true, data: await runPobegAction(await readJsonBody(request)) });
+    return;
+  }
+
+  if (method === "GET" && pathname === "/api/events/season") {
+    sendJson(response, 200, { ok: true, data: await getSeasonDashboard() });
+    return;
+  }
+
+  if (method === "GET" && pathname === "/api/events/merchant") {
+    sendJson(response, 200, { ok: true, data: await getMerchantDashboard() });
+    return;
+  }
+
+  if (method === "POST" && pathname === "/api/events/merchant/action") {
+    sendJson(response, 200, { ok: true, data: await runMerchantAction(await readJsonBody(request)) });
+    return;
+  }
+
+  if (method === "GET" && pathname === "/api/events/offer") {
+    sendJson(response, 200, { ok: true, data: await getEventOffer(url.searchParams.get("type")) });
+    return;
+  }
+
+  if (method === "POST" && pathname === "/api/events/offer/buy") {
+    sendJson(response, 200, { ok: true, data: await purchaseEventOffer(await readJsonBody(request)) });
+    return;
+  }
+
+  if (method === "GET" && pathname === "/api/events/shodnyak/bonuses") {
+    sendJson(response, 200, { ok: true, data: await getShodnyakBonuses() });
+    return;
+  }
+
+  if (method === "GET" && pathname === "/api/events/shodnyak") {
+    const result = await getShodnyakDashboard(queryToOptions(url.searchParams));
+    sendJson(response, 200, { ok: true, data: result });
+    return;
+  }
+
+  if (method === "POST" && pathname === "/api/events/shodnyak/action") {
+    const result = await runShodnyakAction(await readJsonBody(request));
     sendJson(response, 200, { ok: true, data: result });
     return;
   }
@@ -672,8 +802,18 @@ async function handleApi(request, response, url, requestShutdown) {
     return;
   }
 
+  if (method === "POST" && pathname === "/api/misc/stashes/action") {
+    sendJson(response, 200, { ok: true, data: await runStashAction(await readJsonBody(request)) });
+    return;
+  }
+
   if (method === "GET" && pathname === "/api/misc/stashes/vparit-status") {
-    sendJson(response, 200, { ok: true, data: getVparitStatus() });
+    sendJson(response, 200, { ok: true, data: getVparitStatus(url.searchParams.get("account")) });
+    return;
+  }
+
+  if (method === "POST" && pathname === "/api/misc/stashes/vparit-stop") {
+    sendJson(response, 200, { ok: true, data: stopVparitAll(await readJsonBody(request)) });
     return;
   }
 
@@ -689,7 +829,7 @@ async function handleApi(request, response, url, requestShutdown) {
   }
 
   if (method === "POST" && pathname === "/api/misc/minigame/automation/stop") {
-    const result = await stopMiniGameAutomation();
+    const result = await stopMiniGameAutomation(undefined, await readJsonBody(request));
     sendJson(response, 200, { ok: true, data: result });
     return;
   }
@@ -706,6 +846,16 @@ async function handleApi(request, response, url, requestShutdown) {
     return;
   }
 
+  if (method === "GET" && pathname === "/api/prison/parts") {
+    sendJson(response, 200, { ok: true, data: await getPrisonParts() });
+    return;
+  }
+
+  if (method === "POST" && pathname === "/api/prison/parts/assemble") {
+    sendJson(response, 200, { ok: true, data: await assemblePrisonParts(await readJsonBody(request)) });
+    return;
+  }
+
   if (method === "GET" && pathname === "/api/prison/status") {
     const result = await getPrisonStatus();
     sendJson(response, 200, { ok: true, data: result });
@@ -713,7 +863,7 @@ async function handleApi(request, response, url, requestShutdown) {
   }
 
   if (method === "GET" && pathname === "/api/prison/dashboard") {
-    const result = await getPrisonDashboard();
+    const result = await getPrisonDashboard(undefined, { mastersOnly: url.searchParams.get("mastersOnly") === "1" });
     sendJson(response, 200, { ok: true, data: result });
     return;
   }
@@ -764,11 +914,9 @@ async function handleApi(request, response, url, requestShutdown) {
   }
 
   if (method === "GET" && pathname === "/api/bosses/dashboard") {
-    const [result, comboLibrary] = await Promise.all([
-      getBossDashboard(queryToOptions(url.searchParams)),
-      getComboDirectory(),
-    ]);
-    sendJson(response, 200, { ok: true, data: { ...result, comboLibrary } });
+    const directory = getComboDirectory({ refresh: url.searchParams.get("refreshCombos") === "1" });
+    const result = await getBossDashboard(queryToOptions(url.searchParams), undefined, directory);
+    sendJson(response, 200, { ok: true, data: result });
     return;
   }
 
@@ -832,6 +980,12 @@ async function handleApi(request, response, url, requestShutdown) {
     return;
   }
 
+  if (method === "POST" && pathname === "/api/bosses/claim") {
+    const result = await claimBossReward(await readJsonBody(request));
+    sendJson(response, 200, { ok: true, data: result });
+    return;
+  }
+
   if (method === "POST" && pathname === "/api/bosses/needle") {
     const result = await spendVpiDamage(await readJsonBody(request));
     sendJson(response, 200, { ok: true, data: result });
@@ -875,7 +1029,8 @@ async function handleApi(request, response, url, requestShutdown) {
   }
 
   if (method === "POST" && pathname === "/api/bosses/vorkuta-box/open") {
-    const result = await openVorkutaBox();
+    const options = await readJsonBody(request);
+    const result = await openVorkutaBox(undefined, options.expectedAccountId, options);
     sendJson(response, 200, { ok: true, data: result });
     return;
   }
@@ -904,8 +1059,29 @@ async function handleApi(request, response, url, requestShutdown) {
     return;
   }
 
+  if (method === "POST" && pathname === "/api/player/beard") {
+    sendJson(response, 200, { ok: true, data: await changeBeard(await readJsonBody(request)) });
+    return;
+  }
+
+  if (method === "GET" && pathname === "/api/talents/tree") {
+    sendJson(response, 200, { ok: true, data: await getTalentTree() });
+    return;
+  }
+
+  if (method === "POST" && pathname === "/api/talents/upgrade") {
+    sendJson(response, 200, { ok: true, data: await upgradeTalent(await readJsonBody(request)) });
+    return;
+  }
+
   if (method === "GET" && pathname === "/api/talents/calculator") {
     const result = await getTalentCalculator(queryToOptions(url.searchParams));
+    sendJson(response, 200, { ok: true, data: result });
+    return;
+  }
+
+  if (method === "POST" && pathname === "/api/podogrev/send") {
+    const result = await sendPodogrev(await readJsonBody(request));
     sendJson(response, 200, { ok: true, data: result });
     return;
   }
@@ -1065,10 +1241,20 @@ async function main() {
 
   // Reserve the port before any game requests or automation can run. A second
   // process for an occupied slot must exit without touching that account.
-  await new Promise((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(port, host, resolve);
-  });
+  try {
+    await new Promise((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(port, host, resolve);
+    });
+  } catch (error) {
+    if (error.code !== "EADDRINUSE" || process.send || host !== "127.0.0.1") throw error;
+    const running = await inspectUiInstance(INSTANCE_INFO, { version: APP_VERSION });
+    if (!running) throw error;
+    process.stdout.write(`[Pbot] Already running at ${running.url}. Using the existing instance.\n`);
+    if (autoOpen) openUrl(running.url);
+    await flushLogs();
+    return;
+  }
   await fs.mkdir(getInstancePaths(ROOT_DIR, port).artifactsDir, { recursive: true });
   process.stdout.write("[Pbot] Restoring local session and automation settings...\n");
   await initializeAuthenticatedRuntime();

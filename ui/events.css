@@ -1,0 +1,247 @@
+#season, #lets-cook-details { margin-bottom: 12px; }
+#season .card-head, #season-list article > div:first-child {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  margin: 0;
+}
+#season .card-head p { margin: 0; font-size: 13px; }
+#season-refresh { margin-left: auto; }
+#season-list article {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+#season-list article strong { font-size: 15px; }
+#season-list article b, #lets-cook-notice { color: var(--accent); }
+#season-list article p, #season-list article span { margin: 5px 0; color: var(--text-soft); font-size: 13px; }
+.season-figures { display: flex; flex-wrap: wrap; gap: 10px 24px; margin: 12px 0; }
+.season-figures small, .season-figures strong { display: block; }
+.season-figures small { color: var(--text-soft); margin-bottom: 4px; }
+#season-status.is-error, #lets-cook-notice.is-error { color: #ffc595; }
+.offer-heading, .offer-heading strong, .offer-tabs, .offer-rewards, .offer-reward, .offer-total {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+}
+#friday-merchant, .offer-card {
+  border-top: 1px solid var(--line);
+  margin-top: 12px;
+  padding-top: 12px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.merchant-heading, .merchant-section-head, .merchant-balance, .merchant-rates strong {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.merchant-heading { gap: 14px; }
+.merchant-heading svg { flex: none; color: var(--accent); }
+#merchant-title { margin: 0; font-size: 16px; }
+#merchant-info, #merchant-message, #merchant-body p { margin: 3px 0 0; color: var(--text-soft); }
+#merchant-time { flex: none; margin-left: auto; text-align: right; }
+#merchant-time strong, #merchant-time small, .merchant-offer small { display: block; }
+#merchant-time strong { font-size: 14px; }
+#merchant-time small, .merchant-offer small, .merchant-rates small, #merchant-quote {
+  color: var(--text-soft);
+  font-size: 12px;
+}
+#friday-merchant.is-active #merchant-time strong, #merchant-message:not(.is-error),
+.merchant-received { color: var(--accent); }
+#merchant-message { margin-top: 12px; font-weight: 600; }
+#merchant-body:not(:empty) {
+  display: grid;
+  grid-template-columns: minmax(304px, 32%) minmax(0, 1fr);
+  align-items: start;
+  gap: 22px;
+  margin-top: 16px;
+  font-variant-numeric: tabular-nums;
+}
+#merchant-body[inert] { opacity: .65; }
+.merchant-section-head { justify-content: space-between; gap: 4px 12px; flex-wrap: wrap; }
+.merchant-section-head h4 { margin: 0; font-size: 14px; }
+.merchant-section-head b { color: var(--text); font-size: 15px; }
+.merchant-balance { color: var(--text-soft); gap: 5px; }
+.merchant-icon { width: 21px; height: 21px; object-fit: contain; }
+.merchant-trade { min-width: 0; padding: 14px; border-radius: 8px; background: var(--panel-2); }
+.merchant-rates { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 12px 0; }
+.merchant-rates button {
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--text);
+  padding: 8px 10px;
+  cursor: pointer;
+  text-align: left;
+}
+.merchant-rates strong { margin-bottom: 4px; gap: 6px; }
+.merchant-rates button:hover, .merchant-input:focus-within { border-color: var(--accent); }
+.merchant-rates [aria-pressed="true"] { color: var(--accent); border-color: #418373; background: #1a302c; }
+.merchant-form { display: grid; gap: 6px; }
+.merchant-input {
+  display: flex;
+  align-items: center;
+  border: 1px solid var(--line-strong);
+  background: var(--bg);
+  border-radius: 6px;
+  padding: 2px 6px 2px 10px;
+}
+.merchant-input input {
+  background: none;
+  border: 0;
+  color: var(--text);
+  font-size: 17px;
+  width: 0;
+  min-width: 0;
+  flex: 1;
+  padding: 4px 0;
+}
+.merchant-input input:focus-visible { outline: 0; }
+#merchant-quote { margin: 1px 0 6px; }
+.merchant-store .merchant-section-head { padding: 8px 0; }
+.merchant-offer {
+  display: grid;
+  grid-template-columns: minmax(74px, 14%) minmax(0, 1fr) minmax(128px, auto);
+  align-items: center;
+  gap: 8px 12px;
+  padding: 11px 0;
+  border-top: 1px solid var(--line);
+}
+.merchant-action { display: grid; gap: 4px; justify-items: end; text-align: right; }
+.merchant-action button { min-width: 128px; }
+.merchant-offer.is-bought .offer-rewards, .merchant-offer.is-bought > div:first-child { opacity: .7; }
+.merchant-action small { color: #ffc595; }
+@media (max-width: 990px) {
+  #merchant-body:not(:empty) { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .merchant-trade { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 20px; }
+  .merchant-trade .merchant-section-head { grid-column: 1 / -1; }
+  .merchant-rates { margin: 0; align-content: start; }
+}
+@media (max-width: 680px) {
+  .merchant-heading { display: grid; grid-template-columns: 22px minmax(0, 1fr); gap: 8px 12px; align-items: start; }
+  .merchant-heading svg { width: 22px; height: 22px; }
+  #merchant-time { grid-column: 2; text-align: left; margin: 0; }
+  .merchant-trade { display: block; padding: 12px; }
+  .merchant-rates { margin: 12px 0; }
+  .merchant-offer { grid-template-columns: minmax(0, 1fr) auto; }
+  .merchant-offer > span { grid-column: 1 / -1; }
+  .merchant-action { grid-row: 1; grid-column: 2; }
+  .merchant-rates button { padding: 8px; }
+}
+.offer-heading h3 { margin: 0; font-size: 16px; }
+.offer-heading > span, .offer-card p, .offer-row small, .offer-tabs span, .offer-total { color: var(--text-soft); }
+.offer-heading strong { margin-left: auto; gap: 6px; font-weight: 500; }
+.offer-heading strong b, .offer-total b { font-size: 16px; color: var(--text); }
+.offer-card p, #offer-message { margin: 10px 0; font-size: 13px; line-height: 1.5; }
+#offer-message { color: var(--accent); overflow-wrap: anywhere; }
+#season .is-error, .offer-row.is-ready .offer-buy small { color: #ffc595; }
+.offer-tabs { margin-top: 12px; gap: 6px; }
+.offer-tabs button {
+  flex: 0 1 auto;
+  border: 1px solid var(--line);
+  padding: 8px 14px;
+  border-radius: 6px;
+  background: var(--panel-2);
+  color: var(--text);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.offer-tabs button:hover { border-color: var(--line-strong); }
+.offer-tabs button[aria-pressed="true"] { color: var(--accent); background: #1a302c; border-color: #31564d; }
+.offer-tabs span { margin-left: 6px; font-size: 12px; font-weight: 500; }
+.offer-rows { margin-top: 10px; }
+.offer-row {
+  display: grid;
+  grid-template-columns: minmax(90px, 13%) minmax(0, 1fr) minmax(154px, auto);
+  align-items: center;
+  gap: 8px 12px;
+  min-height: 52px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--line);
+  font-variant-numeric: tabular-nums;
+}
+.offer-row:first-child { border-top-color: transparent; }
+.offer-row.is-ready { background: rgba(78,224,193,.055); border-radius: 7px; box-shadow: inset 3px 0 var(--accent); }
+.offer-row.is-ready + .offer-row { border-top-color: transparent; }
+.offer-row.is-bought .offer-buy > span { color: var(--accent); }
+.offer-row.is-sold .offer-buy > span { color: var(--warning); }
+.offer-row.is-locked, .offer-row.is-bought, .offer-row.is-sold { color: var(--text-soft); }
+.offer-buy, .offer-contents { display: grid; align-items: center; gap: 4px; min-width: 0; }
+.offer-buy { justify-items: end; text-align: right; }
+.offer-buy small, .offer-contents small { font-size: 12px; }
+.offer-buy button { min-width: 146px; }
+.offer-rewards { gap: 6px 18px; }
+.offer-reward { gap: 5px; max-width: 100%; }
+.offer-reward b { font-weight: 650; color: var(--text); }
+.offer-reward img, .offer-soap { width: 21px; height: 21px; object-fit: contain; }
+#offer-dialog { color: var(--text); width: min(460px, calc(100vw - 24px)); }
+#offer-dialog .card { margin: 0; }
+#offer-dialog .button-row { justify-content: flex-end; flex-wrap: wrap; }
+#offer-confirm-details { margin: 16px 0; font-size: 14px; line-height: 1.5; overflow-wrap: anywhere; }
+.offer-total { justify-content: space-between; border-top: 1px solid var(--line); padding-top: 12px; }
+@media (max-width: 760px) {
+  .offer-row { grid-template-columns: minmax(0, 1fr) auto; gap: 8px; padding: 10px; }
+  .offer-contents { grid-column: 1 / -1; }
+  .offer-buy { grid-column: 2; grid-row: 1; }
+  .offer-buy:not(:has(button)) { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; }
+  .offer-tabs button { flex: 1 1 35%; padding: 8px; }
+  .offer-rewards { gap: 6px 12px; }
+  .offer-heading > span { order: 2; flex-basis: 100%; }
+}
+@media (max-width: 420px) {
+  .offer-tabs button { padding: 8px 4px; }
+  .offer-tabs span { margin-left: 2px; }
+  .offer-buy button { min-width: 0; padding: 8px; }
+  .offer-buy:not(:has(button)) { display: grid; gap: 2px; }
+}
+#lets-cook-details .event-brief-title { min-width: 0; flex-wrap: wrap; }
+#lets-cook-details .event-brief-title .badge { white-space: normal; }
+#lets-cook-details:not([data-phase="active"]) .event-details-summary {
+  grid-template-columns: minmax(0, 1fr) 24px;
+  background: var(--panel);
+}
+#lets-cook-details:not([data-phase="active"]) :is(.event-brief-metrics, #lets-cook-summary, .event-progress-grid, .event-partner-status),
+#lets-cook-details:is([data-phase="loading"],[data-phase="error"]) :is(.event-rules-card, .event-safe-row) { display: none; }
+#lets-cook-details .event-details-content > section { min-width: 0; }
+#lets-cook-notice { margin-bottom: 0; }
+#shodnyak-bonuses { margin: 12px 0; }
+#shodnyak-bonuses summary { color: var(--accent); cursor: pointer; font-size: 13px; font-weight: 650; }
+#shodnyak-bonus-list { margin: 10px 0; }
+#shodnyak-bonus-list > div {
+  padding: 8px 12px;
+  display: grid;
+  align-items: center;
+  grid-template-columns: minmax(80px, 16%) minmax(0, 1fr);
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+  gap: 10px;
+}
+#shodnyak-bonus-list > .is-current { background: rgba(78,224,193,.08); }
+#shodnyak-bonus-list > .is-current strong { color: var(--accent); }
+#shodnyak-bonus-list p { margin: 3px 0; color: var(--text-soft); }
+#shodnyak-bonus-list b { color: var(--text); margin-right: 4px; }
+.shodnyak-extra, .shodnyak-list-head { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; margin: 10px 0; font-size: 13px; }
+.shodnyak-list-head { scroll-margin-top: 78px; }
+#shodnyak .player-directory-paging { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: flex-end; margin-left: auto; }
+#shodnyak :is([data-shodnyak-jump],[data-shodnyak-filter="pageSize"]) { min-height: 34px; min-width: 84px; width: auto; }
+#shodnyak .shodnyak-task [data-shodnyak-action="refuse"] { color: var(--text-soft); }
+@media (max-width: 840px) {
+  #shodnyak .shodnyak-task { grid-template-columns: minmax(0,1fr) auto; gap: 5px 8px; }
+  #shodnyak .shodnyak-task > div:first-child { grid-row: auto; }
+  #shodnyak .shodnyak-task .button-row { grid-column: 1 / -1; max-width: none; flex-wrap: wrap; justify-content: flex-start; }
+  #shodnyak .shodnyak-task .button-row:empty { display: none; }
+  #shodnyak .shodnyak-task .button-row button { min-width: 0; white-space: normal; text-align: left; }
+  #lets-cook-details .event-details-summary { padding: 12px; gap: 8px; }
+}
+@media (max-width: 580px) {
+  #season .card-head p { order: 2; flex-basis: 100%; }
+  #shodnyak .player-directory-paging { width: 100%; justify-content: center; }
+  #shodnyak .player-directory-paging button { padding: 4px 7px; }
+  .shodnyak-list-head { gap: 6px; }
+  #shodnyak-bonus-list > div { grid-template-columns: minmax(0, 1fr); gap: 3px; }
+}

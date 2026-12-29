@@ -14,7 +14,7 @@ const response = (data) => ({ ok: true, status: 200, data });
 function fixture(t, tasks = [], dependencies = {}, state = {}) {
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "pbot-quest-policy-"));
   t.after(() => fs.rmSync(stateDir, { recursive: true, force: true }));
-  const client = { zaruba: { state: async () => response({ active: { tasks }, ...state }) } };
+  const client = { zaruba: { state: async () => response({ active: { tasks }, skipSoapCost: 4, ...state }) } };
   const options = { stateDir, withContext: async (_path, callback) => callback({ client, selfUserId: "1" }), ...dependencies };
   return { service: createProPrisonFeatureService(options), options, client };
 }
@@ -173,6 +173,34 @@ test("monthly target choice is consistent between dashboard, estimates and actua
   }, "1", dashboard, null, policy);
   assert.deepEqual(calls, [9]);
   assert.equal(normalizeMonthlyDashboard(monthlyResponse("MasterEarnIntellect", { masterId: 2 }), policy).today.context.masterId, 2);
+});
+
+test("monthly quests never invent a fallback target or silently put secret bosses in solo mode", async () => {
+  for (const bossId of [undefined, 1, "invalid", "2x", 59, -1, 99999]) {
+    const monthly = normalizeMonthlyDashboard(monthlyResponse("KillBoss", { bossId }));
+    const result = await __test.executeMonthlyCheapAction({}, "1", monthly);
+    assert.equal(result.type, "manual_required");
+    assert.equal(result.reason, "boss_unavailable");
+    assert.equal(result.dayId, monthly.today.dayId);
+  }
+});
+
+test("Zaruba protects secret bosses from wildcard rules and allows an explicit supported mode", async (t) => {
+  const queued = [];
+  const { service } = fixture(t, [{ taskId: "secret", type: 5, bossId: 59, requiredAmount: 1 }], {
+    enqueueZarubaTask: async (task, metadata) => { queued.push([task.targetId, metadata.bossRule.mode]); return { queued: true }; },
+  });
+  for (const rule of [{ bossId: 0, mode: "pacansky" }, { bossId: 59, mode: "odin" }]) {
+    await service.updateZarubaAutomation({ enabled: true, queueBosses: true, bossRules: [rule] });
+    const policy = (await service.getZarubaDashboard()).tasks[0].automationPolicy;
+    assert.equal(policy.allowed, false);
+    assert.match(policy.reason, /Кирпич/);
+    await service.runZarubaAutomationTick({ dryRun: false });
+    assert.equal(queued.length, 0);
+  }
+  await service.updateZarubaAutomation({ bossRules: [{ bossId: 59, mode: "blotnoy" }] });
+  await service.runZarubaAutomationTick({ dryRun: false });
+  assert.deepEqual(queued, [[59, "blotnoy"]]);
 });
 
 test("disabled monthly tasks issue no game requests", async () => {

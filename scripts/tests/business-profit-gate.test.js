@@ -38,6 +38,21 @@ test("business profit collection is blocked unless Zaruba is active", async () =
   assert.equal(collectCalls, 0);
 });
 
+test("profit gate distinguishes an ended, claimable or unavailable Zaruba from a new one", async () => {
+  for (const [data, reason] of [
+    [{ active: { endUnix: 1, tasks: [{ status: 0 }] } }, "zaruba_ended"],
+    [{ active: { tasks: [{ status: 1 }] } }, "zaruba_reward_ready"],
+    [{ pendingReward: { signetReward: 12 } }, "zaruba_reward_ready"],
+    [{}, "zaruba_state_unavailable"],
+  ]) {
+    const client = { zaruba: { state: async () => ({ ok: true, status: 200, data }) } };
+    const gate = await __test.getZarubaProfitCollectionGate(client);
+    assert.equal(gate.canCollect, false);
+    assert.equal(gate.reason, reason);
+    await assert.rejects(() => __test.collectBusinessProfitAfterZarubaCheck(client), error => error.code === reason);
+  }
+});
+
 test("business profit collection proceeds when Zaruba is active", async () => {
   let collectCalls = 0;
   const client = {
@@ -137,7 +152,8 @@ test("automation records collection/read failures and retries on the next mainte
       savePrisonAutomationState: async (s) => s,
       buildPrisonAutomationView: (s) => s,
     });
-    vm.runInContext(collectSource + tickSource, context);
+    const accountSource = source.slice(source.indexOf("function checkGameAccount("), source.indexOf("let monthlyEnergySourcesCache"));
+    vm.runInContext(accountSource + collectSource + tickSource, context);
     const failed = await context.runPrisonAutomationTick({ forceMaintenance: true });
     assert.equal(failed.ok, false);
     assert.match(state.lastError.message, failure === "read" ? /проверить готовность/ : /Общак пока не готов/);

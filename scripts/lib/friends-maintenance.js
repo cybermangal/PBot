@@ -1,4 +1,6 @@
-const DEFAULT_WEEKLY_DAMAGE_LIMIT = 10000;
+const { normalizeUserId } = require("./id-collector");
+
+const DEFAULT_WEEKLY_DAMAGE_LIMIT = 100;
 
 function toBool(value, fallback = false) {
   if (value === undefined || value === null || value === "") {
@@ -40,7 +42,7 @@ function asNonNegativeInt(value, fallback = null) {
 }
 
 function asNonNegativeNumber(value, fallback = null) {
-  if (value === undefined || value === null || value === "") {
+  if (typeof value !== "number" && (typeof value !== "string" || !value.trim())) {
     return fallback;
   }
   const parsed = Number(value);
@@ -52,15 +54,18 @@ function asNonNegativeNumber(value, fallback = null) {
 
 function pickNumeric(...values) {
   for (const value of values) {
-    if (value === undefined || value === null || value === "") {
-      continue;
-    }
-    const numeric = Number(value);
-    if (Number.isFinite(numeric)) {
-      return numeric;
-    }
+    const number = asNonNegativeNumber(value);
+    if (number !== null) return number;
   }
   return null;
+}
+
+// Do not coerce missing game counters (including false and blanks) into
+// a zero that could qualify a friend for removal.
+function friendCounter(value) {
+  if (typeof value !== "number" && (typeof value !== "string" || !/^\d+$/.test(value.trim()))) return null;
+  const number = Number(value);
+  return Number.isSafeInteger(number) && number >= 0 ? number : null;
 }
 
 function pickString(...values) {
@@ -74,14 +79,6 @@ function pickString(...values) {
     }
   }
   return null;
-}
-
-function normalizeUserId(value) {
-  if (value === undefined || value === null || value === "") {
-    return null;
-  }
-  const text = String(value).trim();
-  return /^\d+$/.test(text) ? text : null;
 }
 
 function normalizeCriteriaOptions(options = {}) {
@@ -121,16 +118,8 @@ function normalizeFriendCandidateRecord(item, extra = {}) {
   const talentState = record.talentState && typeof record.talentState === "object"
     ? record.talentState
     : {};
-  const talentsTotalFromState = pickNumeric(
-    talentState.totalPoints,
-    talentState.points,
-    talentState.count,
-  );
-  const talentsBySpentState = pickNumeric(talentState.spentPoints, talentState.spent)
-    !== null || pickNumeric(talentState.unspentPoints, talentState.unspent) !== null
-    ? (pickNumeric(talentState.spentPoints, talentState.spent) || 0)
-      + (pickNumeric(talentState.unspentPoints, talentState.unspent) || 0)
-    : null;
+  const spent = friendCounter(talentState.spentPoints ?? talentState.spent);
+  const unspent = friendCounter(talentState.unspentPoints ?? talentState.unspent);
 
   return {
     userId: normalizeUserId(
@@ -145,16 +134,19 @@ function normalizeFriendCandidateRecord(item, extra = {}) {
     photoUrl: pickString(record.photoUrl, record.avatarUrl, record.avatar, extra.photoUrl),
     isIncoming: toBool(record.isIncoming, extra.isIncoming ?? true),
     isPending: toBool(record.isPending, extra.isPending ?? null),
-    talentsCount: pickNumeric(
+    talentsCount: [
+      record.talentPointsTotal,
       record.talentsCount,
       record.talentCount,
       record.talentsTotal,
       record.totalTalents,
       record.talentPoints,
-      talentsTotalFromState,
-      talentsBySpentState,
+      talentState.totalPoints,
+      talentState.points,
+      talentState.count,
+      spent !== null && unspent !== null ? spent + unspent : null,
       extra.talentsCount,
-    ),
+    ].map(friendCounter).find((value) => value !== null) ?? null,
     weeklyDamage: pickNumeric(
       record.weeklyDamage,
       record.weekDamage,
@@ -164,7 +156,7 @@ function normalizeFriendCandidateRecord(item, extra = {}) {
     ),
     weeklyRank: asPositiveInt(record.weeklyRank ?? record.rank ?? extra.weeklyRank, null),
     weeklyDamageListed: extra.weeklyDamageListed ?? null,
-    authority: pickNumeric(record.authority, extra.authority),
+    authority: friendCounter(record.authority) ?? friendCounter(extra.authority),
   };
 }
 
@@ -241,7 +233,7 @@ function normalizeWeeklyDamageRows(payload) {
       userId,
       nickname: pickString(item.nickname, item.nick),
       photoUrl: pickString(item.photoUrl, item.avatarUrl),
-      weeklyDamage: asNonNegativeNumber(pickNumeric(item.damage, item.weeklyDamage, item.metricValue)),
+      weeklyDamage: pickNumeric(item.damage, item.weeklyDamage, item.metricValue),
       weeklyRank: asPositiveInt(item.rank, null),
     });
   }
@@ -291,49 +283,26 @@ function evaluateFriendCriteria(candidate, criteria) {
   const checks = [];
   const failed = [];
   const unknown = [];
-  const addKnown = (key, actual, expected, passed, comparison) => {
-    const check = { key, actual, expected, comparison, passed };
+  const checkMinimum = (key, expected, actual) => {
+    if (expected == null) return;
+    const passed = actual === null ? null : actual >= expected;
+    const check = { key, actual, expected, comparison: ">=", passed };
     checks.push(check);
-    if (!passed) {
-      failed.push(check);
-    }
-  };
-  const addUnknown = (key, expected, comparison) => {
-    const check = { key, actual: null, expected, comparison, passed: null };
-    checks.push(check);
-    unknown.push(check);
+    if (passed === null) unknown.push(check);
+    else if (!passed) failed.push(check);
   };
 
-  if (criteria.minTalents !== null) {
-    if (candidate.talentsCount === null || candidate.talentsCount === undefined) {
-      addUnknown("talents", criteria.minTalents, ">=");
-    } else {
-      addKnown("talents", candidate.talentsCount, criteria.minTalents, candidate.talentsCount >= criteria.minTalents, ">=");
-    }
+  checkMinimum("talents", criteria.minTalents, friendCounter(candidate.talentsCount));
+  // For cleanup with both thresholds, exactly one profile counter applies.
+  // Zero talents is a real observation. Damage remains an independent check.
+  const talents = friendCounter(candidate.talentPointsTotal);
+  if (criteria.minTalentAchievement == null || talents === null) {
+    checkMinimum("authority", criteria.minAuthority, friendCounter(candidate.authority));
   }
-
-  if (criteria.minWeeklyDamage !== null) {
-    const actual = asNonNegativeNumber(candidate.weeklyDamage);
-    if (actual === null) {
-      addUnknown("weeklyDamage", criteria.minWeeklyDamage, ">=");
-    } else {
-      addKnown("weeklyDamage", actual, criteria.minWeeklyDamage, actual >= criteria.minWeeklyDamage, ">=");
-    }
+  if (criteria.minAuthority == null || talents !== null) {
+    checkMinimum("talentPointsTotal", criteria.minTalentAchievement, talents);
   }
-
-  if (criteria.minTalentAchievement !== null) {
-    if (candidate.talentPointsTotal === null || candidate.talentPointsTotal === undefined) {
-      addUnknown("talentPointsTotal", criteria.minTalentAchievement, ">=");
-    } else {
-      addKnown(
-        "talentPointsTotal",
-        candidate.talentPointsTotal,
-        criteria.minTalentAchievement,
-        candidate.talentPointsTotal >= criteria.minTalentAchievement,
-        ">=",
-      );
-    }
-  }
+  checkMinimum("weeklyDamage", criteria.minWeeklyDamage, asNonNegativeNumber(candidate.weeklyDamage));
 
   return {
     checks,
@@ -346,6 +315,7 @@ function evaluateFriendCriteria(candidate, criteria) {
 function serializeCriteria(criteria) {
   return {
     minTalents: criteria.minTalents,
+    ...(criteria.minAuthority == null ? {} : { minAuthority: criteria.minAuthority }),
     minWeeklyDamage: criteria.minWeeklyDamage,
     minTalentAchievement: criteria.minTalentAchievement,
     weeklyTopLimit: criteria.weeklyTopLimit,
@@ -359,11 +329,13 @@ module.exports = {
   attachWeeklyDamage,
   evaluateFriendCriteria,
   extractListPayload,
+  friendCounter,
   loadWeeklyDamageMap,
   normalizeCriteriaOptions,
   normalizeFriendCandidateRecord,
   normalizeIncomingFriendRequestRecords,
   normalizeUserId,
+  normalizeWeeklyDamageRows,
   serializeCriteria,
   toBool,
 };

@@ -1,13 +1,15 @@
 const NO_KEY_REQUIRED_BOSS_IDS = new Set([
   1,
+  2,
   9,
   32,
   39,
+  59,
 ]);
 
 const REQUIRED_KEYS_BY_BOSS = {
   1: 1,
-  2: 3,
+  2: 0,
   3: 3,
   4: 3,
   5: 1,
@@ -45,7 +47,6 @@ const REQUIRED_KEYS_BY_BOSS = {
 };
 
 const KEY_SOURCE_BOSS_BY_TARGET = {
-  2: 1,
   3: 2,
   4: 3,
   5: 4,
@@ -85,7 +86,6 @@ const RANDOM_PRISON_SOURCE_TARGET_BOSS_IDS = new Set([
   19,
 ]);
 const BUYABLE_KEY_TARGET_BOSS_IDS = new Set([
-  2,
   3,
   4,
   10,
@@ -212,15 +212,14 @@ function getRequiredKeysForAttack(bossId, catalogBosses = []) {
     return null;
   }
 
-  if (isNoKeyRequiredBoss(normalizedBossId)) {
-    return 0;
-  }
-
   const declaredRequiredKeys = getDeclaredRequiredKeysForAttack(
     getCatalogBoss(normalizedBossId, catalogBosses),
   );
   if (declaredRequiredKeys !== null) {
     return declaredRequiredKeys;
+  }
+  if (isNoKeyRequiredBoss(normalizedBossId)) {
+    return 0;
   }
 
   const persistedRequiredKeys = getPersistedRequiredKeysForAttack(
@@ -314,21 +313,19 @@ function getBossOrderValue(boss) {
   return bossId === null ? Number.POSITIVE_INFINITY : bossId;
 }
 
-// The game only returns a map of key balances in `bootstrap`; it does not
-// return the relationship between a boss and the key it consumes. Keep the
-// exceptional historical chains above, then derive new ordinary chains from
-// the live catalog: a new boss consumes keys from the latest earlier boss in
-// its category that actually awards keys.
+// The list describes key requirements. Only fall back to the snapshot and
+// historical chains if a requirement was omitted by an older client.
 function resolveKeySourceBoss(targetBossId, catalogBosses = []) {
   const normalizedBossId = toBossId(targetBossId);
-  if (normalizedBossId !== null && isNoKeyRequiredBoss(normalizedBossId)) {
+  const targetBoss = getCatalogBoss(normalizedBossId, catalogBosses);
+  const required = getDeclaredRequiredKeysForAttack(targetBoss);
+  if (required === 0 || (required === null && isNoKeyRequiredBoss(normalizedBossId))) {
     return {
       sourceBossId: null,
       resolution: "not_required",
     };
   }
 
-  const targetBoss = getCatalogBoss(normalizedBossId, catalogBosses);
   const declaredSourceBossId = getDeclaredKeySourceBossId(targetBoss);
   if (declaredSourceBossId !== null) {
     return {

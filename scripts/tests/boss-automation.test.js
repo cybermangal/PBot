@@ -2575,3 +2575,47 @@ test("automation preserves combo opt-out independently from solo killing", () =>
     assert.equal(payload.mode, "odin");
   }
 });
+
+test("a quick manual victory cannot start the next boss when auto-start is off", () => {
+  const settled = { snapshot: { summary: { hasSession: false, hasReward: false, rewardReady: false } } };
+  assert.equal(__test.shouldBossAutomationChainAfterSettle(settled, [{ bossId: 5 }], 0, false), false);
+  assert.equal(__test.shouldBossAutomationChainAfterSettle(settled, [{ bossId: 5 }], 0, true), true);
+});
+
+test("manual boss hits require the displayed fight and a verified inventory", () => {
+  const { validateBossActionTarget: check, validateManualBossHit: validate } = __test;
+  const target = { bossId: 60, sessionId: "first" };
+  const fight = { ...target, hasSession: true, currentHp: 1e5 };
+  assert.deepEqual(check(target, fight, true), target);
+  for (const bad of [{ bossId: null }, { sessionId: null }, { bossId: 5 }, { sessionId: "next" },
+    { stateUnknown: true }, { currentHp: 0 }, { hasSession: false }]) {
+    assert.throws(() => check(target, { ...fight, ...bad }, true), /бой|босс/);
+  }
+  assert.throws(() => check({ bossId: 60 }, fight, true), /определить бой/);
+  const shot = { weapon: "knife", count: 10 };
+  assert.doesNotThrow(() => validate(shot, fight, { counts: { knife: 10 } }));
+  assert.throws(() => validate(shot, fight, { counts: { knife: 9 } }), /Не хватает оружия/);
+  assert.throws(() => validate(shot, fight, { counts: null }), /проверить запас/);
+  assert.throws(() => validate({ weapon: "kneeEar", count: 1 }, {
+    meleeCooldowns: { kneeEar: { active: true, remainingMs: 3000 } },
+  }), /восстанавливается/);
+  for (const count of [1.01, true, [1], "1x", "10.5"]) {
+    assert.throws(() => __test.normalizeBossWeaponBatchOptions({ weapon: "knife", count }));
+  }
+  for (const knifeCount of [null, true, false, " ", "10.5", -1, NaN]) {
+    assert.equal(__test.normalizeBossWeaponCounts({ data: { gunshotCount: 2, poisonCount: 3, knifeCount } }), null);
+  }
+  assert.equal(__test.normalizeBossWeaponCounts({ data: { success: false, gunshotCount: 2, poisonCount: 3, knifeCount: 4 } }), null);
+});
+
+test("rejected paid melee recovery makes one request with the game enum and records no spend", async () => {
+  const calls = [];
+  const client = { bosses: { restoreFreeHit: async (body, options) => {
+    calls.push({ body, options });
+    return { ok: true, status: 200, data: { success: false, message: "нет средств", price: 3 } };
+  } } };
+  const result = await __test.tryRestoreBossMeleeCooldown(client, { type: "kickBalls", payload: { count: 1 } });
+  assert.equal(result.ok, false);
+  assert.equal(result.spentTotal, 0);
+  assert.deepEqual(calls, [{ body: { weaponType: "KickBalls" }, options: { retryOnAuth: false, retryOnRateLimit: false } }]);
+});

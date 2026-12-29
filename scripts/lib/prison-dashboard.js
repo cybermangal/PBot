@@ -1,4 +1,5 @@
 const { getMoscowDateKey } = require("./automation-state");
+const { gameAssetUrl } = require("./game-assets");
 
 const BUSINESS_COLLECT_COOLDOWN_MS = 8 * 60 * 60 * 1000;
 const PRISON_COLLECTION_ZONE_COUNT = 15;
@@ -59,6 +60,34 @@ function addAmounts(target, source) {
   return target;
 }
 
+// Limit outstanding reads so a dashboard scan cannot fill the entire
+// throttled game request queue ahead of actions in other panels.
+async function loadMasterPreviews(client, masters) {
+  const entries = [];
+  let next = 0;
+  const read = async () => {
+    while (next < masters.length) {
+      const index = next++;
+      const master = masters[index];
+      try {
+        const response = client.masters.preview
+          ? await client.masters.preview(master.id) : await client.masters.enter(master.id);
+        if ([401, 403, 429].includes(response?.status)) {
+          throw Object.assign(new Error(`Не удалось обновить мастеров (HTTP ${response.status}).`), { status: response.status });
+        }
+        const training = normalizeMasterEnterResponse(response, master);
+        if (training.masterId !== Number(master.id)) throw new Error("Игра вернула данные другого мастера.");
+        entries[index] = { master, training: training.available ? training : null };
+      } catch (error) {
+        next = masters.length;
+        throw error;
+      }
+    }
+  };
+  await Promise.all([read(), read()]);
+  return entries;
+}
+
 function normalizeMasterEnterResponse(response, master = null) {
   const root = unwrapTransportResponse(response) || {};
   const data = root && root.data && typeof root.data === "object" ? root.data : root;
@@ -97,7 +126,8 @@ function normalizeMasterEnterResponse(response, master = null) {
   return {
     masterId,
     name: master && master.name ? String(master.name) : masterId ? `Мастер #${masterId}` : "Мастер",
-    available: root.success !== false && root.locked !== true,
+    available: response?.ok !== false && root.success !== false && root.locked !== true
+      && Boolean(data.masterId || data.progress || Array.isArray(data.itemsOwned) || Array.isArray(root.checkpoints)),
     locked: root.locked === true,
     error: root.error ? String(root.error) : null,
     requiredMasterId: asPositiveInt(root.requiredMasterId, null),
@@ -234,7 +264,7 @@ function normalizeBusinessDashboard(response, nowMs = Date.now()) {
       businessId: Number(config.businessId),
       prisonId: Number(config.prisonId),
       title: String(config.title || `Бизнес #${config.businessId}`),
-      imageUrl: config.imageUrl || null,
+      imageUrl: gameAssetUrl(config.imageUrl),
       level,
       maxLevel,
       maxed,
@@ -291,8 +321,44 @@ function normalizeBusinessDashboard(response, nowMs = Date.now()) {
   };
 }
 
-function normalizePodogrevDashboard(response, now = new Date()) {
-  const root = unwrapTransportResponse(response) || {};
+// The inbox can contain duplicates. A Zaruba counts gifts, while both the
+// daily quota and the player's free space limit the energy that can be used.
+// The game collects smaller gifts first and can apply only part of the last.
+const LEGACY_HEAT_ENERGY = new Map([[1, 3], [2, 5], [3, 7], [4, 8], [5, 10]]);
+
+function selectPodogrevTokensUpToCount(inbox, requestedCount, options = {}) {
+  const { types, energyLimit = Infinity, requireTokens = true } = options;
+  const hasRates = Array.isArray(types) && types.length > 0;
+  const rates = hasRates ? new Map(types.map((row) => [Number(row?.type), Number(row?.energy)])) : LEGACY_HEAT_ENERGY;
+  const seen = new Set();
+  const gifts = [];
+  for (const item of Array.isArray(inbox) ? inbox : []) {
+    const token = String(item?.token || "").trim();
+    if (!item || (token ? seen.has(token) : requireTokens)) continue;
+    const value = rates.get(Number(item.type));
+    if (!Number.isSafeInteger(value) || value <= 0) continue;
+    if (token) seen.add(token);
+    gifts.push({ token, value });
+  }
+  if (hasRates) gifts.sort((a, b) => a.value - b.value);
+  const target = Math.max(0, Math.trunc(Number(requestedCount) || 0));
+  const tokens = [];
+  const energySteps = [];
+  let energy = 0;
+  let partial = false;
+  for (const gift of gifts) {
+    if (tokens.length >= target || energy >= energyLimit) break;
+    tokens.push(gift.token);
+    partial = energy + gift.value > energyLimit;
+    energy = Math.min(energyLimit, energy + gift.value);
+    energySteps.push(energy);
+  }
+  return { tokens, count: tokens.length, available: gifts.length, energy, energySteps, partial };
+}
+
+function planPodogrev(response, player = {}, now = new Date(), requireTokens = true) {
+  const payload = unwrapTransportResponse(response) || {};
+  const root = payload.data ?? payload;
   const inbox = Array.isArray(root.inbox) ? root.inbox : [];
   const meta = root.meta && typeof root.meta === "object" ? root.meta : {};
   const reportedClaimedToday = asNonNegativeInt(meta.claimedToday, 0);
@@ -305,19 +371,34 @@ function normalizePodogrevDashboard(response, now = new Date()) {
     : quotaIsStale ? PODOGREV_DAILY_ENERGY_LIMIT : 0;
   const claimedToday = quotaIsStale ? 0 : reportedClaimedToday;
   const leftQuota = quotaIsStale ? dailyEnergyLimit : reportedLeftQuota;
-  return {
-    available: inbox.length,
+  const energy = asNonNegativeInt(player?.energy, null);
+  const maxEnergy = asPositiveInt(player?.maxEnergy, null);
+  const free = energy != null && maxEnergy != null ? Math.max(0, maxEnergy - energy) : null;
+  const selection = selectPodogrevTokensUpToCount(inbox, inbox.length, {
+    types: root.types, energyLimit: Math.min(leftQuota, free ?? Infinity), requireTokens,
+  });
+  const status = {
+    available: selection.available,
+    receivable: selection.count,
+    energy, maxEnergy, free,
     claimedToday,
     leftQuota,
     dailyEnergyLimit,
-    collectableEnergy: Math.min(inbox.length, leftQuota),
+    collectableEnergy: selection.energy,
+    partial: selection.partial,
     lastClaimDate,
     inboxTypes: inbox.reduce((result, item) => {
-      const key = String(item.type ?? "unknown");
+      const key = String(asPositiveInt(item?.type, "unknown"));
       result[key] = asNonNegativeInt(result[key], 0) + 1;
       return result;
     }, {}),
   };
+  return { status, tokens: selection.tokens, energySteps: selection.energySteps };
+}
+
+function normalizePodogrevDashboard(response, now = new Date(), player = {}) {
+  // Summaries with redacted gift IDs can still be used for energy planning.
+  return planPodogrev(response, player, now, false).status;
 }
 
 function normalizePrisonAutomationState(value = {}) {
@@ -401,7 +482,7 @@ function normalizePrisonAutomationState(value = {}) {
       ...(rawItem.strategy ? { strategy: String(rawItem.strategy) } : {}),
       ...(rawItem.objective ? { objective: String(rawItem.objective) } : {}),
       ...(rawItem.planMode ? { planMode: String(rawItem.planMode) } : {}),
-      ...(rawItem.imageUrl ? { imageUrl: String(rawItem.imageUrl) } : {}),
+      ...(gameAssetUrl(rawItem.imageUrl) ? { imageUrl: gameAssetUrl(rawItem.imageUrl) } : {}),
       ...(asNonNegativeInt(rawItem.taskRequiredAmount, 0) > 0
         ? { taskRequiredAmount: asNonNegativeInt(rawItem.taskRequiredAmount, 0) }
         : {}),
@@ -458,7 +539,10 @@ function normalizePrisonAutomationState(value = {}) {
     energyPolicy: {
       order: energyPolicyValue.order === "soap_chefir" ? "soap_chefir" : "chefir_soap",
       allowChefir: toBool(energyPolicyValue.allowChefir, false),
-      allowSoap: toBool(energyPolicyValue.allowSoap, false),
+      // Older versions displayed a switch but never sent a soap request.
+      allowSoap: toBool(energyPolicyValue.allowSoap, false) && asPositiveInt(energyPolicyValue.soapCostConfirmed, null) !== null,
+      soapCostConfirmed: asPositiveInt(energyPolicyValue.soapCostConfirmed, null),
+      chefirCostConfirmed: asPositiveInt(energyPolicyValue.chefirCostConfirmed, 1),
       chefirReserve: asNonNegativeInt(energyPolicyValue.chefirReserve, 0),
       soapDailyLimit: asNonNegativeInt(energyPolicyValue.soapDailyLimit, 0),
       chefirDailyLimit: asNonNegativeInt(energyPolicyValue.chefirDailyLimit, 0),
@@ -469,6 +553,7 @@ function normalizePrisonAutomationState(value = {}) {
     updatedAt: value.updatedAt || null,
     lastTickStartedAt: value.lastTickStartedAt || null,
     lastTickFinishedAt: value.lastTickFinishedAt || null,
+    profitAvailableAt: value.profitAvailableAt || null,
     lastAction: value.lastAction || null,
     lastError: value.lastError || null,
   };
@@ -481,7 +566,10 @@ module.exports = {
   PRISON_COLLECTION_ZONE_COUNT,
   normalizeBusinessDashboard,
   normalizeCollectionDashboard,
+  loadMasterPreviews,
   normalizeMasterEnterResponse,
   normalizePodogrevDashboard,
+  planPodogrev,
+  selectPodogrevTokensUpToCount,
   normalizePrisonAutomationState,
 };

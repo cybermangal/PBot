@@ -3,8 +3,28 @@ const assert = require("node:assert/strict");
 
 const {
   calculateDamagePlan,
+  personalDamageGoals,
   resolveBossTargetDamage,
 } = require("../../ui/damage-calculator");
+
+test("the active fight plan counts only personal damage missing for the selected tier", () => {
+  const tiers = [{ personalDamage: 28e6 }, { personalDamage: 55e6, tattoos: 2 }];
+  const [done, next] = personalDamageGoals(tiers, 40e6, 18e9 - 40e6);
+  assert.deepEqual(done, { ...tiers[0], left: 0, reached: true, exceedsHp: false });
+  assert.deepEqual(next, { ...tiers[1], left: 15e6, reached: false, exceedsHp: false });
+  const plan = calculateDamagePlan({
+    baseDamage: 44890, actionPercent: 350, critChance: 27, critBonusPoints: 5, targetDamage: next.left,
+  });
+  assert.equal(plan.guaranteedCount, 75);
+  assert.equal(plan.expectedCount, 57);
+  assert.equal(personalDamageGoals(tiers, 40e6, 15e6)[1].exceedsHp, false);
+  assert.equal(personalDamageGoals(tiers, 40e6, 15e6 - 1)[1].exceedsHp, true);
+  for (const empty of [null, undefined, NaN, -1]) {
+    assert.deepEqual(personalDamageGoals(tiers, empty, 30), []);
+    assert.deepEqual(personalDamageGoals(tiers, 40e6, empty), []);
+  }
+  assert.deepEqual(personalDamageGoals([null, {}, { personalDamage: 0 }], 0, 100), []);
+});
 
 test("damage action adds its percentage to the base 100%", () => {
   const plan = calculateDamagePlan({

@@ -10,7 +10,7 @@ const {
   isUsableEconomyInitResponse,
   normalizeBossWeaponCounts,
   normalizeAchievementHeaderSummary,
-  normalizeDamageHeaderSummary,
+  normalizeHeaderWeeklyTop,
   normalizeDashboardExtraCurrencies,
   normalizeEconomyResourceSnapshot,
   normalizeHeaderTalentStatus,
@@ -136,27 +136,20 @@ test("header extras keep achievement progress, total stash coolness, and scoped 
     ok: true,
     data: { items: { 1: 41 }, slots: { coolnessTotal: 5850 } },
   }), { coolnessTotal: 5850 });
-  assert.deepEqual(normalizeDamageHeaderSummary({
-    period: "hourly",
-    available: true,
-    complete: true,
-    generatedAt: "2026-07-15T12:00:00.000Z",
-    summary: {
-      self: { rank: 1817, deltaDamage: 739383 },
-      all: { players: 100, totalDamage: 10_000_000 },
-      friends: { players: 7, totalDamage: 2_000_000 },
-      guild: { players: 5, totalDamage: 1_500_000 },
-    },
-  }), {
-    period: "hourly",
-    available: true,
-    self: { damage: 739383, players: null, rank: 1817 },
-    all: { damage: 10_000_000, players: 100 },
-    friends: { damage: 2_000_000, players: 7 },
-    guild: { damage: 1_500_000, players: 5 },
-    complete: true,
-    generatedAt: "2026-07-15T12:00:00.000Z",
+  const now = Date.parse("2026-07-15T12:00:00Z");
+  const response = { ok: true, data: { nextResetLocal: "2026-07-20T00:00:00+03:00", top: [
+    { userId: 1, rank: 1, damage: 100 }, { userId: 2, rank: 2, damage: 9 },
+    { userId: "2", rank: 2, damage: 9 }, { userId: 3, rank: 3, damage: 0 },
+    { userId: 4, rank: 4, damage: null }, { userId: 5, rank: 101, damage: 10 },
+  ] } };
+  assert.deepEqual(normalizeHeaderWeeklyTop(response, "2", now), {
+    damage: 109, players: 3, self: { damage: 9, rank: 2 },
+    snapshotAt: "2026-07-15T12:00:00.000Z", nextResetAt: "2026-07-19T21:00:00.000Z",
   });
+  assert.equal(normalizeHeaderWeeklyTop(response, "77", now).self, null);
+  assert.equal(normalizeHeaderWeeklyTop(response, "2", now + 7 * 86400000), null);
+  assert.equal(normalizeHeaderWeeklyTop({ ok: true, data: { top: [] } }, "2", now), null);
+  assert.equal(normalizeHeaderWeeklyTop({ ok: false, data: response.data }, "2", now), null);
 });
 
 test("dashboard auxiliary currencies merge five armbands, zaruba balances, and slot matches", () => {
@@ -238,7 +231,7 @@ test("persisted economy history keeps balances visible while the game server is 
     samples: [
       {
         at: "2026-07-28T05:00:00.000Z",
-        selfUserId: "537051799",
+        selfUserId: "8100000000000004",
         resources: {
           rubles: 120,
           cigarettes: 450,
@@ -248,7 +241,7 @@ test("persisted economy history keeps balances visible while the game server is 
       },
       {
         at: "2026-07-28T06:00:00.000Z",
-        selfUserId: "537051799",
+        selfUserId: "8100000000000004",
         resources: {
           rubles: 135,
           cigarettes: 470,
@@ -257,7 +250,7 @@ test("persisted economy history keeps balances visible while the game server is 
         },
       },
     ],
-  }, "537051799", { ok: false, status: null }, Date.parse("2026-07-28T06:00:00.000Z"));
+  }, "8100000000000004", { ok: false, status: null }, Date.parse("2026-07-28T06:00:00.000Z"));
 
   assert.equal(stale.stale, true);
   assert.equal(stale.staleSource, "history");
@@ -341,4 +334,12 @@ test("boss weapon response normalizes the live count fields", () => {
     gunshot: 131,
     knife: 585,
   });
+});
+
+test("a missing or null currency cannot turn into an apparent loss", () => {
+  const current = normalizeEconomyResourceSnapshot({ currencies: { rubles: 1, soap: null, black_matches: 0 } });
+  const trends = buildEconomyTrends([{ at: "2026-12-22T00:00:00Z", resources: {
+    rubles: 2, soap: 200, black_matches: 3, chips: 500,
+  } }], current, Date.parse("2026-12-24T00:00:00Z"));
+  assert.deepEqual(trends.day.delta, { rubles: -1, black_matches: -3 });
 });

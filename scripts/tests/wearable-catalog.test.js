@@ -10,7 +10,24 @@ const {
   inferWearableSource,
   normalizeBonusMap,
   normalizeWearableCatalog,
+  normalizeWearableItem,
 } = require("../lib/wearable-catalog");
+const { gameAssetUrl, ASSET_ORIGIN } = require("../lib/game-assets");
+
+test("collection previews use the game CDN for relative paths and retain valid absolute links", () => {
+  const url = ASSET_ORIGIN + "/assets/PrisonV3/Tattoos/TOV2/79/P/_Zone21.webp";
+  for (const prefix of ["", "/", "./"]) {
+    const raw = prefix + "assets/PrisonV3/Tattoos/TOV2/79/P/_Zone21.webp";
+    assert.equal(gameAssetUrl(raw), url);
+    assert.equal(normalizeWearableItem({ cardPreviewUrl: raw }, "tattoo").imageUrl, url);
+  }
+  assert.equal(gameAssetUrl(url), url);
+  assert.equal(gameAssetUrl("assets/poker/voron/prevVoron.png"), ASSET_ORIGIN + "/assets/poker/voron/prevVoron.png");
+  assert.equal(normalizeWearableItem({ imageUrl: url, cardPreviewUrl: "broken" }, "clothing").imageUrl, url);
+  for (const raw of ["", "//bad.invalid/x", "assets/../file", "javascript:void(0)", null]) {
+    assert.equal(gameAssetUrl(raw), null);
+  }
+});
 
 test("wearable catalog only requests the eight clothing zones supported by the API", async () => {
   const calls = [];

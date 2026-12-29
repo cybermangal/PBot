@@ -214,12 +214,15 @@ function isTransientLetsCookError(error) {
 }
 
 function isInactiveLetsCookError(error) {
-  return error && error.code === "window_inactive";
+  return ["window_inactive", "no_event", "event_not_active"].includes(error?.code)
+    && (error.status == null || [200, 400, 404].includes(error.status));
 }
 
 async function soapEnergyPost(client) {
   assertSoapEnergyEndpoint(SOAP_ENERGY_ENDPOINT, runtime.settings.allowSoapEnergy);
-  return unwrapResponse(await client.post(SOAP_ENERGY_ENDPOINT, { json: {}, rateLimitRetries: 2 }), SOAP_ENERGY_ENDPOINT);
+  return unwrapResponse(await client.post(SOAP_ENERGY_ENDPOINT, {
+    json: {}, retryOnAuth: false, retryOnRateLimit: false,
+  }), SOAP_ENERGY_ENDPOINT);
 }
 
 function getEventEnergy(rawState, nowUnix = Math.floor(Date.now() / 1000)) {
@@ -380,8 +383,9 @@ function normalizeLetsCookState(rawState = {}, nowUnix = Math.floor(Date.now() /
 async function loadLetsCookState(client) {
   try {
     const rawState = await freeGet(client, `${BASE_PATH}/state`);
+    if (!rawState?.phase) throw new Error("Игра не вернула состояние события.");
     return {
-      inactive: false,
+      inactive: !["active", "claim_only"].includes(String(rawState.phase).toLowerCase()),
       rawState,
       state: normalizeLetsCookState(rawState),
     };
@@ -582,8 +586,9 @@ function scheduleTimer() {
   if (!runtime.settings.enabled) {
     return;
   }
+  const expectedAccountId = runtime.accountId;
   runtime.timerId = setInterval(() => {
-    void runLetsCookAutomationTick({ reason: "timer" }, runtime.sessionPath).catch((error) => {
+    void runLetsCookAutomationTick({ reason: "timer", expectedAccountId }, runtime.sessionPath).catch((error) => {
       logEvent("lets_cook.background_tick_failed", { reason: "timer", error });
     });
   }, runtime.settings.intervalSec * 1000);
@@ -591,6 +596,16 @@ function scheduleTimer() {
 }
 
 async function initializeLetsCookAutomation(sessionPath) {
+  return serializeOperation(() => initializeLetsCookUnlocked(sessionPath));
+}
+
+function assertCookingAccount(expectedAccountId) {
+  if (expectedAccountId != null && String(expectedAccountId) !== runtime.accountId) {
+    throw new Error("Аккаунт изменился. Обновите событие.");
+  }
+}
+
+async function initializeLetsCookUnlocked(sessionPath) {
   const context = await resolveAutomationAccountContext(sessionPath);
   if (runtime.initialized && runtime.accountId === context.accountId) {
     return buildAutomationView();
@@ -631,7 +646,7 @@ async function initializeLetsCookAutomation(sessionPath) {
   scheduleTimer();
   if (runtime.settings.enabled) {
     setImmediate(() => {
-      void runLetsCookAutomationTick({ reason: "startup" }, runtime.sessionPath).catch((error) => {
+      void runLetsCookAutomationTick({ reason: "startup", expectedAccountId: context.accountId }, context.sessionPath).catch((error) => {
         logEvent("lets_cook.background_tick_failed", { reason: "startup", error });
       });
     });
@@ -649,8 +664,9 @@ async function getOptional(client, endpoint, fallback) {
 }
 
 async function getLetsCookDashboard(sessionPath) {
-  await initializeLetsCookAutomation(sessionPath);
+  const { accountId } = await initializeLetsCookAutomation(sessionPath);
   const client = await createApiClient({ sessionPath });
+  assertCookingAccount(client.accountId);
   const loadedState = await loadLetsCookState(client);
   const { inactive, state } = loadedState;
   const [topPayload, requestsPayload, sentPayload] = inactive
@@ -660,6 +676,7 @@ async function getLetsCookDashboard(sessionPath) {
       getOptional(client, `${BASE_PATH}/requests`, []),
       getOptional(client, `${BASE_PATH}/sent`, []),
     ]);
+  assertCookingAccount(accountId);
   const strategy = buildStrategy(state, runtime.settings);
   const top = listFromPayload(topPayload, "top", "data");
   return {
@@ -1195,8 +1212,13 @@ async function runDealerTick(client, rawState, state, options) {
 
 async function executeAutomationTick(options = {}, sessionPath) {
   const client = await createApiClient({ sessionPath });
+  assertCookingAccount(client.accountId);
   const loadedState = await loadLetsCookState(client);
   let { rawState, state } = loadedState;
+
+  if (loadedState.inactive) {
+    return { action: recordAction("waiting", { reason: "event_inactive" }), state };
+  }
 
   const claimed = await claimSafeRewards(client, state);
   if (claimed) {
@@ -1261,8 +1283,12 @@ async function executeAutomationTick(options = {}, sessionPath) {
 }
 
 async function runLetsCookAutomationTick(options = {}, sessionPath) {
-  await initializeLetsCookAutomation(sessionPath);
   return serializeOperation(async () => {
+    await initializeLetsCookUnlocked(sessionPath);
+    assertCookingAccount(options.expectedAccountId);
+    if (!runtime.settings.enabled && ["settings_update", "startup", "timer"].includes(options.reason)) {
+      return { ...buildAutomationView(), skipped: true, reason: "disabled" };
+    }
     if (runtime.running) {
       return { ...buildAutomationView(), skipped: true, reason: "already_running" };
     }
@@ -1306,7 +1332,12 @@ async function runLetsCookAutomationTick(options = {}, sessionPath) {
 }
 
 async function updateLetsCookAutomation(options = {}, sessionPath) {
-  await initializeLetsCookAutomation(sessionPath);
+  return serializeOperation(() => updateLetsCookUnlocked(options, sessionPath));
+}
+
+async function updateLetsCookUnlocked(options, sessionPath) {
+  await initializeLetsCookUnlocked(sessionPath);
+  assertCookingAccount(options.expectedAccountId);
   const nextSettings = { ...runtime.settings, ...options };
   for (const role of DEALER_ROLES) {
     const legacyKey = `${role}PartnerUid`;
@@ -1319,8 +1350,9 @@ async function updateLetsCookAutomation(options = {}, sessionPath) {
   scheduleTimer();
   await persistAutomationState();
   if (runtime.settings.enabled && options.runNow !== false) {
+    const expectedAccountId = runtime.accountId;
     setImmediate(() => {
-      void runLetsCookAutomationTick({ reason: "settings_update" }, runtime.sessionPath).catch((error) => {
+      void runLetsCookAutomationTick({ reason: "settings_update", expectedAccountId }, runtime.sessionPath).catch((error) => {
         logEvent("lets_cook.background_tick_failed", { reason: "settings_update", error });
       });
     });

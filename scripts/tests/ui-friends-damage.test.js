@@ -1,147 +1,125 @@
+const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const test = require("node:test");
-const vm = require("node:vm");
+const { chart, panels, metrics, table } = require("../../ui/personal-history");
+const { buildBossHistoryReport } = require("../lib/boss-history");
+const index = fs.readFileSync(path.resolve(__dirname, "../../ui/index.html"), "utf8");
+const app = fs.readFileSync(path.resolve(__dirname, "../../ui/app.js"), "utf8");
+const report = { period: "daily", buckets: [{ at: "2026-10-01T14:00:00Z", damage: 1234, cumulativeDamage: 1234, hits: 2, started: 1, completed: 0 }],
+  bosses: [{ bossId: 1, title: '<img src=x onerror=alert(1)>', damage: 1234, hits: 2, started: 1, completed: 0 }],
+  timeline: [{ kind: "started", bossId: 1, at: "2026-10-01T14:00:00Z", title: '<script>bad</script>' }] };
 
-const appPath = path.resolve(__dirname, "../../ui/app.js");
-const indexPath = path.resolve(__dirname, "../../ui/index.html");
-const stylesPath = path.resolve(__dirname, "../../ui/styles.css");
-const appSource = fs.readFileSync(appPath, "utf8");
-const indexSource = fs.readFileSync(indexPath, "utf8");
-const stylesSource = fs.readFileSync(stylesPath, "utf8");
-
-function extractFunctionSource(source, functionName) {
-  const signature = `function ${functionName}(`;
-  const start = source.indexOf(signature);
-  assert.notEqual(start, -1, `${functionName} not found`);
-  const paramsEnd = source.indexOf(")", start);
-  const bodyStart = source.indexOf("{", paramsEnd);
-  let depth = 0;
-
-  for (let index = bodyStart; index < source.length; index += 1) {
-    if (source[index] === "{") {
-      depth += 1;
-    } else if (source[index] === "}") {
-      depth -= 1;
-      if (depth === 0) {
-        return source.slice(start, index + 1);
-      }
-    }
-  }
-
-  assert.fail(`${functionName} closing brace not found`);
-}
-
-test("damage friend invites use only the first 20 leaderboard players", () => {
-  const context = {};
-  vm.runInNewContext(
-    [
-      "const DAMAGE_INVITE_TOP_LIMIT = 20;",
-      "const state = { friendsDamageReports: {} };",
-      extractFunctionSource(appSource, "getDamageInviteCandidates"),
-      "this.state = state;",
-      "this.getDamageInviteCandidates = getDamageInviteCandidates;",
-    ].join("\n"),
-    context,
-  );
-
-  context.state.friendsDamageReports.daily = {
-    selfUserId: "10",
-    summary: {
-      topAll: Array.from({ length: 25 }, (_, index) => ({
-        userId: String(index + 1),
-        isFriend: index === 0,
-      })),
-    },
-  };
-
-  const candidates = context.getDamageInviteCandidates("daily");
-  assert.equal(candidates.length, 18);
-  assert.equal(candidates.some((row) => row.userId === "1"), false);
-  assert.equal(candidates.some((row) => Number(row.userId) > 20), false);
+test("personal history chart only exposes aggregate and personal damage, including cumulative series", () => {
+  const html = chart(report, "damage");
+  assert.match(html, /Личный урон за интервал/);
+  assert.match(html, /1.?234/);
+  assert.doesNotMatch(html, /постановки|Победы|Запросы|history-start-marker/);
+  assert.match(html, /tabindex="0"/);
+  assert.match(chart(report, "cumulativeDamage"), /polyline/);
+  assert.match(chart(report, "completed"), /Общий урон за интервал/);
+  assert.doesNotMatch(chart(report, "completed"), /побед|поставлен/i);
+  assert.match(chart({ buckets: [{ ...report.buckets[0], bossDamage: 500, cumulativeBossDamage: 500 }] }), /Общий урон за интервал/);
+  assert.match(chart(report, "cumulativeBossDamage"), /polyline/);
 });
 
-test("brigade damage invites use only non-friends from the brigade leaderboard", () => {
-  const context = {};
-  vm.runInNewContext(
-    [
-      "const DAMAGE_INVITE_TOP_LIMIT = 20;",
-      'const state = { friendsDamageReports: {}, friendsDamageScope: "guild" };',
-      extractFunctionSource(appSource, "getDamageInviteCandidates"),
-      "this.state = state;",
-      "this.getDamageInviteCandidates = getDamageInviteCandidates;",
-    ].join("\n"),
-    context,
-  );
-
-  context.state.friendsDamageReports.daily = {
-    selfUserId: "10",
-    summary: {
-      topAll: [
-        { userId: "999", isFriend: false },
-      ],
-      topGuild: [
-        { userId: "10", isFriend: false },
-        { userId: "20", isFriend: true },
-        { userId: "30", isFriend: false },
-        { userId: "40", isFriend: false },
-      ],
-    },
-  };
-
-  const candidates = context.getDamageInviteCandidates("daily");
-  assert.deepEqual(Array.from(candidates, (row) => row.userId), ["30", "40"]);
+test("boss names and timeline content are escaped; an empty history explains missing data", () => {
+  const html = panels(report, "damage");
+  assert.doesNotMatch(html, /<img|<script>/);
+  assert.match(html, /&lt;script&gt;/);
+  assert.match(panels({ buckets: [], bosses: [], timeline: [] }, "damage"), /боёв ещё нет/);
 });
 
-test("damage invite controls include weekly reports and use the top-20 limit", () => {
-  const panelSource = extractFunctionSource(appSource, "renderFriendsDamagePanel");
-  const inviteSource = extractFunctionSource(appSource, "handleFriendsDamageInvite");
-
-  assert.match(panelSource, /DAMAGE_PERIOD_ORDER\.includes\(period\)/);
-  assert.match(panelSource, /Добавление из топ-\$\{DAMAGE_INVITE_TOP_LIMIT\}/);
-  assert.match(panelSource, /Добавление из топ-\$\{DAMAGE_INVITE_TOP_LIMIT\} бригады/);
-  assert.match(inviteSource, /damage_guild_top/);
-  assert.match(inviteSource, /max: DAMAGE_INVITE_TOP_LIMIT/);
-  assert.match(appSource, /apiRequest\("POST", "\/api\/damage\/intel", \{ top: DAMAGE_INVITE_TOP_LIMIT \}\)/);
-  assert.match(appSource, /friendsDamageInviteRunning:\s*\{[^}]*weekly: false/s);
+test("history UI uses aggregate date and metric controls without a boss filter", () => {
+  for (const id of ["personal-history-period", "personal-history-metric", "personal-history-to", "history-date-settings"]) assert.ok(index.includes('id="' + id + '"'));
+  assert.ok(index.includes('/personal-history.js'));
+  assert.match(app, /apiRequest\("GET", "\/api\/bosses\/history\?"/);
+  assert.doesNotMatch(app, /apiRequest\("POST", "\/api\/damage\/intel"/);
+  assert.doesNotMatch(index, /data-damage-scope|personal-history-boss|history-clear-boss/);
+  assert.doesNotMatch(app, /historyView.selectBoss/);
+  assert.doesNotMatch(table(report), /data-history-boss|По боссам|Победы|Запросы/);
+  const historyCode = fs.readFileSync(path.resolve(__dirname, "../../ui/personal-history.js"), "utf8");
+  assert.doesNotMatch(historyCode, /result.set\("boss"|selectBoss|data-history-boss=/);
+  assert.match(index, /option value="bossDamage"/);
+  assert.doesNotMatch(index, /option value="defeatedBossHp"/);
+  assert.match(app, /Личный урон за период/);
 });
 
-test("friend batch progress is rendered in both friends and damage sections", () => {
-  const progressTargets = indexSource.match(/data-friends-batch-progress/g) || [];
-  const renderSource = extractFunctionSource(appSource, "renderFriendsBatchProgress");
-
-  assert.equal(progressTargets.length, 2);
-  assert.match(renderSource, /querySelectorAll\("\[data-friends-batch-progress\]"\)/);
-  assert.match(renderSource, /is-indeterminate/);
-  assert.match(renderSource, /talentTotalsLoaded/);
-  assert.match(renderSource, /incomingRequestsLoaded/);
-  assert.match(stylesSource, /@keyframes friends-batch-indeterminate/);
+test("history distinguishes unknown damage in a single active hour from inactivity and links to a measured day", () => {
+  const events = [
+    { bossId: 1, sessionId: "legacy", kind: "completed", at: "2026-07-14T01:10:00Z" },
+    { bossId: 1, sessionId: "01", kind: "hit", at: "2026-07-13T00:02:00Z" },
+    { bossId: 2, sessionId: "02", kind: "boss_progress", fromAt: "2026-07-13T01:10:00Z", at: "2026-07-13T02:10:00Z", damage: 600 },
+  ];
+  const byEnd = to => buildBossHistoryReport(events, { period: "daily", to, timeZone: "UTC" });
+  const partial = byEnd("2026-07-14T00:00:00Z");
+  assert.equal(partial.buckets[0].unknownDamageHits, 1);
+  assert.equal(partial.buckets[0].progressIntervals, 0);
+  assert.equal(partial.buckets[1].progressIntervals, 1);
+  assert.equal(partial.buckets[2].progressIntervals, 1);
+  const offline = { ...partial, buckets: [partial.buckets[0]] };
+  assert.match(chart(offline), /Общий <b>—<\/b>.*Личный <b>—<\/b>/s);
+  assert.match(panels(partial), /в 1 из 2 боёв/);
+  const legacy = byEnd("2026-07-15T00:00:00Z");
+  assert.match(metrics(legacy, "bossDamage"), /Общий урон<\/span><strong>—<\/strong>/);
+  assert.match(panels(legacy), /нет замеров снижения HP/);
+  assert.doesNotMatch(panels(legacy), /data-history-metric="completed"/);
+  assert.doesNotMatch(panels(legacy), /class="history-chart"/);
+  const empty = panels(byEnd("2026-07-16T00:00:00Z"));
+  assert.match(empty, /data-history-last/);
+  assert.match(empty, /data-history-measured="2026-07-13"/);
 });
 
-test("damage cards and batch progress use Russian UI text", () => {
-  const panelSource = extractFunctionSource(appSource, "renderFriendsDamagePanel");
-  const renderSource = extractFunctionSource(appSource, "renderFriendsDamage");
-  const progressSource = extractFunctionSource(appSource, "renderFriendsBatchProgress");
-
-  assert.match(panelSource, /Период сравнения/);
-  assert.match(panelSource, /Урон друзей/);
-  assert.match(panelSource, /Топ-5 игроков/);
-  assert.match(renderSource, /Вы не состоите в бригаде/);
-  assert.match(renderSource, /isConfirmedWithoutGuild/);
-  assert.doesNotMatch(panelSource, /Brigade Damage|Self Damage|Top All|Window:|Adding\.\.\.|not-friends/);
-  assert.match(progressSource, /Обработано/);
-  assert.match(progressSource, /Осталось/);
-  assert.doesNotMatch(progressSource, /Preparing targets|Profile pages|ETA/);
+test("history sorts the entire set of fights before paging, with absent health last", () => {
+  const fights = Array.from({ length: 25 }, (_, i) => ({
+    at: new Date(i * 5000).toISOString(), bossId: i + 1, title: "Босс-" + (i + 1),
+    damage: i, bossDamage: i === 1 ? 0 : 25 - i, hits: 3, completed: 1,
+  }));
+  const payload = { fights, summary: { battles: 30 }, bosses: [] };
+  const page = (sort, asc, page) => table(payload, { detail: "fights", sort, asc, page });
+  assert.match(page(), /Последняя запись ↓/);
+  assert.match(page(), /Показаны последние 25 боёв/);
+  assert.match(page(), /<tbody>.*?Босс-25<\/strong>/s);
+  assert.equal((page("bossDamage", false, 1).match(/<tr><td><strong>/g) || []).length, 12);
+  assert.match(page("bossDamage", true, 2), /3 \/ 3.*Босс-2<\/strong>/s);
+  assert.doesNotMatch(page("bossDamage", true, 2), /Босс-1<\/strong>/);
+  assert.equal(fights[0].title, "Босс-1");
 });
 
-test("damage layout groups status, progress, summary, cards, and invite action", () => {
-  const notePosition = indexSource.indexOf('id="friends-damage-note"');
-  const progressPosition = indexSource.indexOf('id="friends-damage-batch-progress"');
-  const summaryPosition = indexSource.indexOf('id="friends-damage-summary"');
+test("history compares the same metric and keeps unknown HP out of the delta", () => {
+  const changes = metrics({ ...report,
+    summary: { bossDamage: 100, damage: 100, hits: 2, started: 0, completed: 2 },
+    previous: { bossDamage: 0, damage: 50, hits: 3, started: 0, completed: 2 },
+  }, "cumulativeDamage");
+  assert.match(changes, /Общий урон<\/span><strong>100<\/strong>\s*<small class="">Нет сравнения/);
+  assert.match(changes, /data-history-metric="damage" aria-pressed="true"/);
+  assert.match(changes, /class="gain">\+50/);
+  assert.equal((changes.match(/class="history-metric"/g) || []).length, 2);
+  assert.doesNotMatch(changes, /Победы|Поставлено|Запросы/);
+});
 
-  assert.ok(notePosition < progressPosition);
-  assert.ok(progressPosition < summaryPosition);
-  assert.match(stylesSource, /\.friends-damage-window\s*\{/);
-  assert.match(stylesSource, /\.friends-damage-invite\s*\{/);
+test("history can jump to any page and retains the selected point when switching series", () => {
+  const events = Array.from({ length: 525 }, (_, index) => ({
+    at: "2026-10-01T04:30:00Z", kind: "hit", damage: 1, sessionId: String(index),
+  }));
+  const r = buildBossHistoryReport(events, { period: "daily", to: "2026-10-02T00:00:00Z" });
+  const html = table(r, { page: 43 });
+  assert.match(html, /data-history-jump/);
+  assert.match(html, /43" selected>44 \/ 44/);
+  assert.equal((html.match(/<tr><td><strong>/g) || []).length, 9);
+  const cumulative = chart(r, "cumulativeDamage", 4);
+  assert.match(cumulative, /aria-valuenow="4"/);
+  assert.match(cumulative, /Общий Σ <b>—<\/b>/);
+  assert.match(cumulative, /Личный Σ <b>525<\/b>/);
+});
+
+test("calendar shortcuts use local dates and the same clock time for the previous day", () => {
+  const { localDay, calendarRange, calendarComparison } = require("../../ui/personal-history");
+  const now = new Date(2027, 0, 1, 0, 7, 3, 125);
+  assert.equal(localDay(-1, now), "2026-12-31");
+  const today = calendarComparison("2027-01-01", now);
+  assert.equal(today.previousFrom, calendarRange("2026-12-31").from);
+  assert.equal(today.previousTo, new Date(2026, 11, 31, 0, 7, 3, 125).toISOString());
+  const yesterday = calendarComparison("2026-12-31", now);
+  assert.equal(yesterday.previousTo, calendarRange("2026-12-31").from);
 });

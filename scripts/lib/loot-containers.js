@@ -1,5 +1,5 @@
 const BAUL_DEFAULT_ID = "baul_basic";
-const BAUL_MAX_LEVEL = 25;
+const BAUL_MAX_LEVEL = 30;
 const BAUL_SOAP_COST = 20;
 const PARCEL_STEW_COST = 1;
 
@@ -148,7 +148,7 @@ function normalizeReward(value, options = {}) {
     tattooName: source.tattooName || null,
     tattooStat: source.tattooStat || null,
     tattooTotalBonus: toOptionalNumber(source.tattooTotalBonus),
-    setName: source.setName || null,
+    setName: source.setName || source.tattooSetName || null,
     setDescription: source.setDescription || null,
     description: source.description || null,
   };
@@ -352,28 +352,61 @@ function enrichLootContainerEntryWithCatalog(entry, catalog) {
   };
 }
 
+function normalizeClothingProgress(payload) {
+  const data = payload.clothingProgress ?? payload.ClothingProgress;
+  if (!data || typeof data !== "object") return null;
+  const count = value => {
+    const n = toOptionalNumber(value);
+    return Number.isSafeInteger(n) && n >= 0 ? n : null;
+  };
+  const totalOpens = count(data.totalOpens);
+  const since = count(data.opensSinceClothing);
+  const threshold = count(data.pityOpenings) || null;
+  const achievementPoints = count(data.achievementPoints ?? payload.points);
+  const unlockAt = count(data.nextGroupUnlockAtPoints);
+  const pointsLeft = count(data.pointsToNextGroup)
+    ?? (achievementPoints != null && unlockAt != null ? Math.max(0, unlockAt - achievementPoints) : null);
+  const exhausted = (payload.poolExhausted ?? payload.PoolExhausted) === true;
+  return {
+    totalOpens,
+    opensSinceClothing: since,
+    pityOpenings: threshold,
+    remaining: !exhausted && threshold && since != null ? Math.max(0, threshold - since) : null,
+    poolExhausted: exhausted,
+    clothingState: payload.clothingState ?? payload.ClothingState ?? null,
+    achievementPoints,
+    nextGroupUnlockAtPoints: unlockAt,
+    pointsToNextGroup: pointsLeft,
+    unlockedGroups: Array.isArray(data.unlockedGroupIds) ? new Set(data.unlockedGroupIds).size : null,
+  };
+}
+
 function normalizeParcelStatus(value) {
   const payload = unwrapPayload(value);
   const progress = payload.progress && typeof payload.progress === "object"
     ? payload.progress
     : {};
-  const stewBalance = Math.max(0, toNumber(
-    pickFirst(payload, ["stewBalance", "StewBalance", "stewLeft", "StewLeft"], 0),
-  ));
+  const rawBalance = toOptionalNumber(pickFirst(payload, ["stewBalance", "StewBalance", "stewLeft", "StewLeft"]));
+  const stewBalance = rawBalance == null ? null : Math.max(0, rawBalance);
+  const ok = payload.success !== false && payload.Success !== false && payload.ok !== false && !payload.error && stewBalance !== null;
+  const clothingProgress = normalizeClothingProgress(payload);
 
   return {
-    ok: payload.success !== false && payload.Success !== false,
+    ok,
     stewBalance,
     cost: {
       currency: "stew",
       label: CURRENCY_LABELS.stew,
       amount: PARCEL_STEW_COST,
     },
-    canOpen: stewBalance >= PARCEL_STEW_COST,
+    canOpen: ok && stewBalance >= PARCEL_STEW_COST,
+    clothingProgress,
+    previewKey: JSON.stringify(["parcel", stewBalance, clothingProgress?.totalOpens, clothingProgress?.poolExhausted]),
     progress: {
       current: Math.max(0, toNumber(progress.current, 0)),
       step: Math.max(1, toNumber(progress.step, 50)),
-      remaining: Math.max(0, toNumber(progress.remaining, 0)),
+      remaining: progress.remaining != null ? Math.max(0, toNumber(progress.remaining, 0))
+        : progress.current != null ? Math.max(0, toNumber(progress.step, 50) - toNumber(progress.current, 0)) : null,
       text: progress.text || null,
     },
     points: Math.max(0, toNumber(payload.points, 0)),
@@ -388,18 +421,27 @@ function normalizeBaulStatus(value, options = {}) {
     ? payload.stats
     : payload;
   const level = Math.max(0, toNumber(stats.level, 0));
-  const maxLevel = Math.max(1, toNumber(stats.maxLevel, BAUL_MAX_LEVEL));
+  const maxLevel = Math.max(1, toNumber(stats.maxLevel ?? (stats.isMaxLevel === true && level > 0 ? level : BAUL_MAX_LEVEL), BAUL_MAX_LEVEL));
   const rewards = groupRewards(flattenRewards(stats.pendingRewards || []));
-  const soapBalance = options.soapBalance === undefined
-    ? null
-    : Math.max(0, toNumber(options.soapBalance, 0));
-  const active = Boolean(stats.active);
-  const isMaxLevel = Boolean(stats.isMaxLevel) || level >= maxLevel;
+  const rawSoap = toOptionalNumber(options.soapBalance);
+  const soapBalance = rawSoap == null ? null : Math.max(0, rawSoap);
+  const active = stats.active === true;
+  const baulId = String(stats.baulId || BAUL_DEFAULT_ID);
+  // The current game quotes the basic baul in the client. A server quote,
+  // when present, takes precedence over that price.
+  const quote = stats.costSoap ?? stats.priceSoap ?? stats.cost?.soap ?? payload.costSoap ?? payload.priceSoap;
+  const cost = toOptionalNumber(quote ?? (baulId === BAUL_DEFAULT_ID ? BAUL_SOAP_COST : null));
+  const validCost = Number.isSafeInteger(cost) && cost > 0;
+  const ok = payload.success !== false && payload.Success !== false && payload.ok !== false && !payload.error
+    && typeof stats.active === "boolean" && (!active || validCost && Number.isSafeInteger(toOptionalNumber(stats.level)) && Number(stats.level) >= 0);
+  const isMaxLevel = stats.isMaxLevel === true || (stats.isMaxLevel == null && level >= maxLevel);
+  const items = rewards.items.map(({ type, id, amount }) => [type, id, amount]).sort();
 
   return {
-    ok: payload.success !== false,
+    ok,
     active,
-    baulId: String(stats.baulId || BAUL_DEFAULT_ID),
+    baulId,
+    previewKey: JSON.stringify([baulId, level, maxLevel, isMaxLevel, cost, items]),
     level,
     maxLevel,
     isMaxLevel,
@@ -410,13 +452,13 @@ function normalizeBaulStatus(value, options = {}) {
     cost: {
       currency: "soap",
       label: CURRENCY_LABELS.soap,
-      amount: BAUL_SOAP_COST,
+      amount: validCost ? cost : null,
     },
-    canAfford: soapBalance === null ? null : soapBalance >= BAUL_SOAP_COST,
-    canOpen: active
+    canAfford: !validCost || soapBalance === null ? null : soapBalance >= cost,
+    canOpen: ok && active
       && rewards.items.length > 0
-      && (soapBalance === null || soapBalance >= BAUL_SOAP_COST),
-    recommendedToOpen: active && isMaxLevel && rewards.items.length > 0,
+      && soapBalance !== null && validCost && soapBalance >= cost,
+    recommendedToOpen: ok && active && isMaxLevel && rewards.items.length > 0,
     pending: rewards,
     error: payload.error || payload.message || null,
   };
@@ -438,10 +480,12 @@ function findCurrencyBalance(value, currency) {
         && String(entry.type || entry.key || entry.id || "").toLowerCase() === currency
       ));
       if (item) {
-        return Math.max(0, toNumber(pickFirst(item, ["amount", "value", "count"], 0), 0));
+        const balance = toOptionalNumber(pickFirst(item, ["amount", "value", "count"]));
+        if (balance != null) return Math.max(0, balance);
       }
     } else if (source && typeof source === "object" && source[currency] !== undefined) {
-      return Math.max(0, toNumber(source[currency], 0));
+      const balance = toOptionalNumber(source[currency]);
+      if (balance != null) return Math.max(0, balance);
     }
   }
 
@@ -479,7 +523,7 @@ function normalizeParcelOpenResult(value) {
 
   return {
     kind: "parcel",
-    success: (payload.Success ?? payload.success) === true,
+    success: (payload.Success ?? payload.success) === true && payload.ok !== false && !payload.error,
     openedAt: new Date().toISOString(),
     spent: {
       currency: "stew",
@@ -495,16 +539,16 @@ function normalizeParcelOpenResult(value) {
   };
 }
 
-function normalizeBaulOpenResult(value) {
+function normalizeBaulOpenResult(value, cost = BAUL_SOAP_COST) {
   const payload = unwrapPayload(value);
   return {
     kind: "baul",
-    success: payload.success === true,
+    success: payload.success === true && payload.ok !== false && !payload.error,
     openedAt: new Date().toISOString(),
     spent: {
       currency: "soap",
       label: CURRENCY_LABELS.soap,
-      amount: BAUL_SOAP_COST,
+      amount: cost,
     },
     rewards: groupRewards(flattenRewards(payload.rewards || [])),
     tattooSets: Array.isArray(payload.tattooSets) ? payload.tattooSets : [],

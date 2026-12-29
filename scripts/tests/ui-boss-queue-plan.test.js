@@ -239,7 +239,7 @@ vm.runInNewContext(
     "const SOLO_BOSS_QUEUE_WARNING_STORAGE_KEY = 'pbot.boss.solo.queue.warning.v1';",
     "const storage = new Map();",
     "const localStorage = { getItem: (key) => storage.has(key) ? storage.get(key) : null, setItem: (key, value) => storage.set(key, value) };",
-    "function getAccountStorageKey(key) { return `pbot.account.8369207862.${key}`; }",
+    "function getAccountStorageKey(key) { return `pbot.account.8100000000000003.${key}`; }",
     "function readAccountStorage(key) { return localStorage.getItem(getAccountStorageKey(key)); }",
     "function writeAccountStorage(key, value) { localStorage.setItem(getAccountStorageKey(key), value); }",
     "function getMoscowDateKey() { return '2026-07-11'; }",
@@ -507,6 +507,7 @@ vm.runInNewContext(
 
 const claimRewardContext = {
   formatNumber: (value) => String(value),
+  findJournalWearableCatalogItem: (type, id) => type === "tattoo" && id === 15770 ? { name: "Гиперион" } : null,
 };
 vm.runInNewContext(
   [
@@ -921,7 +922,7 @@ test("UI keeps expanded boss collection rows open across dashboard rerenders", (
     },
   });
 
-  assert.deepEqual(selectors, [".boss-catalog-reward-details[open][data-boss-id]"]);
+  assert.deepEqual(selectors, ['.boss-catalog-reward-details[aria-expanded="true"][data-boss-id]']);
   assert.deepEqual([...expandedIds], ["2", "31"]);
 });
 
@@ -945,17 +946,53 @@ test("UI collection summary omits the redundant negative missing count", () => {
   };
   vm.runInNewContext(
     [
+      extractFunctionSource(appSource, "renderBossCatalogModeGroups"),
+      extractFunctionSource(appSource, "renderBossCatalogRewardRow"),
       extractFunctionSource(appSource, "renderBossCatalogCollectionCell"),
+      extractFunctionSource(appSource, "expandBossRewardItems"),
       "this.renderBossCatalogCollectionCell = renderBossCatalogCollectionCell;",
     ].join("\n"),
     context,
   );
 
+  const folded = context.renderBossCatalogCollectionCell({ id: 2 });
+  assert.doesNotMatch(folded, /boss-catalog-reward-mode-head/);
+  const target = { childElementCount: 0 };
+  const control = { dataset: { bossId: "2" } };
+  const row = { hidden: true, querySelector: () => target };
+  context.expandBossRewardItems(control, row);
+  assert.equal(target.innerHTML, undefined);
+  row.hidden = false;
+  context.expandBossRewardItems(control, row);
+  assert.match(target.innerHTML, /boss-catalog-reward-mode-head/);
+  target.childElementCount = 1;
+  target.innerHTML = "already rendered";
+  context.expandBossRewardItems(control, row);
+  assert.equal(target.innerHTML, "already rendered");
   const html = context.renderBossCatalogCollectionCell({ id: 2 }, { expanded: true });
+  assert.doesNotMatch(html, /boss-catalog-reward-mode-head/);
+  const panel = context.renderBossCatalogRewardRow({ id: 2, title: "Сизый" }, context.getBossRewardModes(), true);
+  assert.match(panel, /id="boss-pieces-2">/);
+  assert.match(panel, /boss-catalog-reward-mode-head/);
+  assert.match(html, /aria-controls="boss-pieces-2"/);
 
   assert.match(html, /<strong>1\/34<\/strong>/);
   assert.doesNotMatch(html, /−33/);
-  assert.match(html, /data-boss-id="2" open/);
+  assert.match(html, /aria-expanded="true"/);
+});
+
+test("reward search shows the matching drop, item or set with its game mode", () => {
+  const context = {
+    getBossRewardModes: () => [{ kind: "combo", key: "hard", items: [{ name: "Чёрная кепка", setName: "Старый двор" }] }],
+    getBossRewardSetName: item => item.setName,
+    getBossCollectionModeLabel: () => "Комбо",
+  };
+  vm.runInNewContext(extractFunctionSource(appSource, "findBossRewardName"), context);
+  const boss = { id: 2, victoryLoot: { drops: [{ names: ["Шуруп", "Консервы"] }] } };
+  assert.equal(context.findBossRewardName(boss, "шуруп"), "Добыча · Шуруп");
+  assert.equal(context.findBossRewardName(boss, "черная"), "Комбо · Чёрная кепка");
+  assert.equal(context.findBossRewardName(boss, "двор"), "Комбо · Старый двор");
+  assert.equal(context.findBossRewardName(boss, "игла"), "");
 });
 
 test("UI formats actual claimed combo rewards from the claim response", () => {
@@ -978,7 +1015,7 @@ test("UI formats actual claimed combo rewards from the claim response", () => {
 
   assert.equal(
     summary,
-    "предметы: tattoo #3637 | нычка: Match x2 | авторитет +10000 | ключи +1 | Сахар +10000",
+    "предметы: Наколка №3637 | нычка: Match x2 | авторитет +10000 | ключи +1 | Сахар +10000",
   );
 });
 
@@ -1018,7 +1055,7 @@ test("UI formats the separate combo hit reward", () => {
 
   assert.equal(
     summary,
-    "комбо: предметы: tattoo #3637 | нычка: Match x2 | нычки +90 | авторитет +10 | ключи +1 | Сахар +250 | оружие: poison x2",
+    "комбо: предметы: Наколка №3637 | нычка: Match x2 | нычки +90 | авторитет +10 | ключи +1 | Сахар +250 | оружие: Яд x2",
   );
 });
 
@@ -1880,7 +1917,7 @@ test("UI solo warning suppression expires after the Moscow day changes", () => {
   assert.equal(soloQueueWarningPreferenceContext.isBossRunQueueSoloWarningSuppressedToday(), true);
 
   soloQueueWarningPreferenceContext.storage.set(
-    "pbot.account.8369207862.pbot.boss.solo.queue.warning.v1",
+    "pbot.account.8100000000000003.pbot.boss.solo.queue.warning.v1",
     JSON.stringify({ mskDate: "2026-07-10", suppressed: true }),
   );
   assert.equal(soloQueueWarningPreferenceContext.isBossRunQueueSoloWarningSuppressedToday(), false);
@@ -2750,7 +2787,7 @@ test("UI persists an unlocked Zaruba mode instead of resetting it on refresh", (
 test("boss header exposes Vorkuta box opening and writes its result to the boss journal", () => {
   const indexSource = fs.readFileSync(path.resolve(__dirname, "../../ui/index.html"), "utf8");
   const serverSource = fs.readFileSync(path.resolve(__dirname, "../ui-server.js"), "utf8");
-  const handler = extractFunctionSource(appSource, "handleVorkutaBoxOpen");
+  const handler = fs.readFileSync(path.resolve(__dirname, "../../ui/vorkuta.js"), "utf8");
   assert.match(indexSource, /id="boss-vorkuta-box-btn"/);
   assert.match(serverSource, /\/api\/bosses\/vorkuta-box\/open/);
   assert.match(handler, /appendLog\("Ящик Воркуты"[\s\S]*source: "bosses"/);
@@ -2869,6 +2906,20 @@ test("explicit battle rules take priority over smart collection and brigade is o
   assert.equal(plan(new Map(), false).entries[0].mode, "pacansky");
   assert.equal(plan(new Map([[25, "brigade"]])).entries[0].mode, "brigade");
   assert.equal(buildPlanContext.getCandidateQueueModeBundle({ ...candidate, availableModes: ["brigade"] }, "auto", ""), null);
+});
+
+test("secret bosses are opt-in for a new selection, a filtered list and a legacy exclusion preset", () => {
+  const normal = { id: 2, categoryId: 1 }, secret = { id: 59, categoryId: 4 };
+  const context = {
+    Set, state: {}, collectBossExcludeCheckboxes: () => [], getBossCatalogItems: () => [normal, secret],
+  };
+  vm.runInNewContext(extractFunctionSource(appSource, "getBossRunQueueSelectedIds"), context);
+  assert.deepEqual([...context.getBossRunQueueSelectedIds()], [2]);
+  assert.deepEqual([...context.getBossRunQueueSelectedIds([secret])], []);
+  context.state.bossRunQueueLegacyExcludedIds = new Set([2]);
+  assert.deepEqual([...context.getBossRunQueueSelectedIds()], []);
+  context.collectBossExcludeCheckboxes = () => [{ value: "59", checked: true }];
+  assert.deepEqual([...context.getBossRunQueueSelectedIds()], [59]);
 });
 
 test("new catalog bosses do not become selected when an existing selection is restored", () => {
@@ -3029,4 +3080,106 @@ test("visible queue key plan waits for a normal battle victory and keeps damage 
   candidates[0].remainingToday = 0;
   const blockedPlan = buildPlanContext.buildBossRunQueueKeyProjection(queue, candidates, [], { assumeVictory: true });
   assert.equal(blockedPlan.get(1).hasEnoughKeys, false);
+});
+
+test("queue status distinguishes the reward handshake, server backoff and an inactive refresh timer", () => {
+  const ui = {};
+  vm.runInNewContext(extractFunctionSource(appSource, "bossQueueWaitMessage"), ui);
+  const now = Date.parse("2026-10-24T11:00:00Z");
+  const auto = { enabled: true, timerActive: true, autoStartNext: true, snoozedUntil: new Date(now + 30000).toISOString(), snoozeReason: "HTTP 429" };
+  assert.match(ui.bossQueueWaitMessage(auto, true, now), /частоту запросов.*Пауза/);
+  assert.equal(ui.bossQueueWaitMessage(auto, true, now + 31000), "");
+  assert.equal(ui.bossQueueWaitMessage({ ...auto, autoStartNext: false }, true, now), "");
+  assert.equal(ui.bossQueueWaitMessage(auto, false, now), "");
+  assert.match(ui.bossQueueWaitMessage({ ...auto, pendingReward: { attempts: 3 } }, false, now), /награду.*3/);
+  assert.match(ui.bossQueueWaitMessage({ ...auto, enabled: false }, true, now + 31000), /Автостарт работает.*Автообновление панели выключено/);
+  assert.equal(ui.bossQueueWaitMessage({ ...auto, snoozeReason: "started Boss" }, true, now), "");
+});
+
+test("Zaruba rolls back missing key chains for existing targets as well as newly added ones", () => {
+  const boss = { selectedMode: "pacansky", availableModes: ["pacansky"], comboModes: [],
+    baseHp: 100, ownBossKeysOwned: 0, rewardKeysPerWin: 1, baseRewardKeysPerWin: 1 };
+  const existingQueue = [{ bossId: 2, mode: "pacansky", label: "Моя цель" }];
+  const task = { kind: "boss", taskId: "z-2", targetId: 2, objective: "kill", requiredAmount: 1 };
+  const build = remainingToday => buildPlanContext.buildZarubaBossQueuePlan({
+    tasks: [task], existingQueue, actions: [], candidates: [
+      { ...boss, id: 1, canStart: true, keyBypassed: true, requiredKeys: 0, remainingToday },
+      { ...boss, id: 2, canStart: false, keySourceBossId: 1, requiredKeys: 3, remainingToday: 1,
+        blockedReason: "not_enough_keys", hasEnoughKeys: false, keysMissing: 3 },
+    ],
+  });
+  const blocked = build(2);
+  assert.equal(blocked.blocked.length, 1);
+  assert.equal(blocked.entries.length, 0);
+  assert.equal(blocked.replacements.length, 0);
+  const ready = build(3);
+  assert.equal(ready.blocked.length, 0);
+  assert.deepEqual(Array.from(ready.entries, (row) => row.bossId), [1, 1, 1]);
+  assert.equal(ready.replacements.length, 1);
+  assert.equal(ready.replacements[0].index, 0);
+  assert.equal(ready.replacements[0].item.serverTaskId, task.taskId);
+  assert.equal(existingQueue[0].serverTaskId, undefined);
+});
+
+test("Zaruba does not count impossible fights already in the queue as future keys", () => {
+  const boss = { selectedMode: "pacansky", availableModes: ["pacansky"], comboModes: [],
+    baseHp: 100, ownBossKeysOwned: 0, rewardKeysPerWin: 1, baseRewardKeysPerWin: 1 };
+  const existingQueue = [{ bossId: 1, mode: "pacansky" }, { bossId: 1, mode: "pacansky" }];
+  const task = { kind: "boss", taskId: "z-2", targetId: 2, objective: "kill", requiredAmount: 1 };
+  const build = remainingToday => buildPlanContext.buildZarubaBossQueuePlan({
+    tasks: [task], existingQueue, actions: [], candidates: [
+      { ...boss, id: 1, title: "Сизый", canStart: true, keyBypassed: true, requiredKeys: 0, remainingToday },
+      { ...boss, id: 2, canStart: false, keySourceBossId: 1, requiredKeys: 2, remainingToday: 1,
+        blockedReason: "not_enough_keys", hasEnoughKeys: false, keysMissing: 2 },
+    ],
+  });
+  const blocked = build(1);
+  assert.equal(blocked.entries.length, 0);
+  assert.equal(blocked.blocked.length, 1);
+  assert.match(blocked.blocked[0].hint, /Сизый.*лимит/);
+  const ready = build(2);
+  assert.deepEqual(Array.from(ready.entries, row => row.bossId), [2]);
+  assert.equal(ready.blocked.length, 0);
+  assert.equal(existingQueue.length, 2);
+});
+
+test("missing counters are distinct from a confirmed zero daily balance", () => {
+  const helpers = queuePlanHelpersContext;
+  for (const missing of [null, undefined, "", false]) {
+    const boss = { remainingToday: missing, dailyLimit: 5, usedToday: 2 };
+    assert.equal(helpers.getBossCandidateRemainingToday(boss), 3);
+    assert.equal(helpers.getBossCandidateRemainingToday({ ...boss, usedToday: missing }), null);
+    assert.equal(helpers.isBossCandidateDailyLimitReached({ ...boss, dailyLimit: missing }), false);
+  }
+  assert.equal(helpers.getBossCandidateRemainingToday({ remainingToday: "0" }), 0);
+});
+
+test("catalog shows the other mode for split sets and counts repeats once", () => {
+  const context = {
+    BOSS_REWARD_BONUS_DEFINITIONS: [{ key: "gunshot", sourceKeys: ["gunshot"] }],
+    getBossRewardMissingItems: mode => mode.items,
+    getBossCollectionModeLabel: (_, key) => key,
+    getBossRewardSetTypeLabel: () => "Одежда",
+    buildBossCollectionTooltip: () => "",
+    renderBossRewardWeaponBonusChips: bonus => "+" + bonus.gunshot,
+    renderBossCatalogRewardItems: () => "",
+    escapeHtml: String,
+  };
+  vm.runInNewContext(["getBossRewardSetName", "addBossRewardWeaponBonuses", "buildBossRewardSetGroups",
+    "renderBossCatalogModeGroups"].map(key => extractFunctionSource(appSource, key)).join("\n"), context);
+  const items = [1, 2, 3, 4].map(id => ({
+    type: "clothing", setName: "Комплект «Барский»", id, combatStatsBonus: { gunshot: id === 4 ? 600 : 200 },
+  }));
+  const common = { key: "Пацанский", total: 3, collected: 0, items: items.slice(0, 3) };
+  const solo = { key: "В одного", total: 1, collected: 0, items: items.slice(3) };
+  const split = context.renderBossCatalogModeGroups([common, solo]);
+  assert.match(split, /За 3 из 4/);
+  assert.match(split, /За 1 из 4/);
+  assert.match(split, /Остальные части — В одного/);
+  assert.doesNotMatch(split, /Полный сет/);
+  const all = { key: "Вместе", items, total: 4, collected: 0 };
+  const repeated = context.renderBossCatalogModeGroups([common, all]);
+  assert.match(repeated, /Полный сет/);
+  assert.match(repeated, /\+1200/);
+  assert.doesNotMatch(repeated, /из 7/);
 });

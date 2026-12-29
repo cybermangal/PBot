@@ -57,18 +57,26 @@ test("gambling cards use the game currency icons with cropped icon frames", () =
 });
 
 test("running autoplay locks only its own manual game controls", () => {
-  assert.match(appSource, /const fartovyLocked = automationRunning && automationKind === "fartovy"/);
-  assert.match(appSource, /const katalaLocked = automationRunning && automationKind === "katala"/);
-  assert.match(appSource, /const pokerLocked = automationRunning && automationKind === "poker"/);
-  assert.match(appSource, /const wheelLocked = automationRunning && automationKind === "wheel"/);
+  for (const kind of ["fartovy", "katala", "poker", "wheel"]) {
+    assert.ok(appSource.includes(`const ${kind}Locked = MiniGameRules.automationFor(automation, "${kind}").running`));
+  }
   assert.match(appSource, /data-game-action="katala-start"[\s\S]*?\$\{katalaDisabled\}/);
   assert.match(appSource, /data-game-action="wheel-buy"[\s\S]*?\$\{wheelDisabled\}/);
   assert.match(appSource, /wheelTickets <= 0 \|\| wheelLocked/);
   assert.doesNotMatch(appSource, /const disabled = automationRunning \? "disabled" : ""/);
 });
 
+test("the latest game result gives the actual prize for poker, wheel and typed currencies", () => {
+  const context = { MiniGameRules: require("../../ui/mini-games"), formatNumber: String };
+  vm.runInNewContext(extractFunctionSource(appSource, "summarizeMiniGameReward"), context);
+  const format = context.summarizeMiniGameReward;
+  assert.equal(format({ pinkMatches: 100 }), "+100 розовых спичек");
+  assert.equal(format("blue_75"), "Синие спички +75");
+  assert.equal(format([{ type: "rubles", amount: 500 }, { blackMatches: 50 }]), "+500 ₽, +50 чёрных спичек");
+});
+
 test("mini-game history names only the confirmed new wearable from a card combination", () => {
-  const context = {};
+  const context = { MiniGameRules: require("../../ui/mini-games") };
   vm.runInNewContext(
     [
       "const formatNumber = (value) => String(value);",

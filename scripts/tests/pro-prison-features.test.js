@@ -262,7 +262,7 @@ test("Brigade opening bypasses polling and refreshes only its family", async (t)
     family: "brigade", action: "open", bagId: "g1", confirmed: true,
     expectedStateVersion: before.stateVersion,
   });
-  assert.deepEqual(calls, ["well", "brigade", "open", "brigade"].map((name) => [name, { throttle: false }]));
+  assert.deepEqual(calls, ["brigade", "well", "open", "brigade"].map((name) => [name, { throttle: false }]));
   assert.equal(result.dashboard.brigade.bags[0].balance, 5);
   assert.deepEqual(result.dashboard.zaruba, before.zaruba);
   assert.deepEqual(result.dashboard.exchange, before.exchange);
@@ -322,7 +322,7 @@ test("Zaruba bag actions refresh balances without fetching brigade bags twice", 
         family: "zaruba", action, bagId: "p1", mode: "pacan",
         confirmed: true, expectedStateVersion: before.stateVersion,
       });
-      assert.deepEqual(calls, ["well", "brigade", action, "well"]);
+      assert.deepEqual(calls, ["brigade", "well", action, "well"]);
       assert.deepEqual(requestOptionsSeen, Array.from({ length: 4 }, () => ({ throttle: false })));
       assert.equal(result.dashboard.exchange.signet, signet);
       assert.equal(result.dashboard.exchange.ore, ore);
@@ -653,7 +653,7 @@ test("Zaruba task classification is conservative and stops at unknown tasks", ()
     queueable: true,
     rewardAvailable: false,
     serverCost: null,
-    skipCostSoap: 4,
+    skipCostSoap: null,
   });
   assert.equal(classifyZarubaTask({
     task: { taskId: "q-2", type: "mystery_action", title: "Неизвестная механика" },
@@ -1663,6 +1663,21 @@ test("parcel statistics preserve dry streaks and the last wearable", () => {
   assert.equal(stats.lastItem.name, "Куртка");
 });
 
+test("legacy weekly source is recognized and a zero request cap skips acceptance entirely", async (t) => {
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "pbot-friend-limits-"));
+  t.after(() => fs.rmSync(stateDir, { recursive: true, force: true }));
+  const service = createProPrisonFeatureService({
+    stateDir,
+    acceptFriendRequests: async () => { throw new Error("zero cap must not start a batch"); },
+    inviteCollected: async () => { throw new Error("no invitations enabled"); },
+  });
+  const state = await service.updateFriendsAutomation({
+    enabled: true, pendingLimit: 0, autoAccept: true, autoInvite: false, sources: ["weekly-top"],
+  });
+  assert.deepEqual(state.sources, ["weekly-damage"]);
+  assert.deepEqual((await service.runFriendsAutomationTick({ dryRun: true })).actions, []);
+});
+
 test("friends automation resets Moscow-day counters and retains processed IDs", () => {
   const state = normalizeFriendsAutomation({
     enabled: true,
@@ -1677,4 +1692,103 @@ test("friends automation resets Moscow-day counters and retains processed IDs", 
   assert.equal(state.hourlyLimit, 7);
   assert.equal(state.dailyLimit, 30);
   assert.deepEqual(state.processedIds, ["10", "20"]);
+});
+
+test("the combined shop covers four Zaruba bag tiers, levels and a live ore exchange rate", async t => {
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "pbot-bags-four-"));
+  t.after(() => fs.rmSync(stateDir, { recursive: true, force: true }));
+  const calls = [];
+  const well = {
+    progress: { level: 46 }, balances: { signet: 180, ore_signet: 39 }, orePerSignet: 20,
+    pacanBags: [{ bagId: "p1", completed: true }],
+    blatBags: [{ bagId: "b1", unlockLevel: 30, costSignet: 30, unlocked: true }],
+    avtoritetBags: [{ bagId: "a1", unlockLevel: 60, costSignet: 60, unlocked: false }],
+    vorovskoyBags: [{ bagId: "v1", unlockLevel: 120, costSignet: 150, unlocked: false,
+      sets: [{ setName: "Ритуал", collected: 3, total: 42, bonuses: { gunshot: 350 } }] }],
+  };
+  const client = {
+    menyala: { state: async () => {
+      calls.push("both");
+      return { ok: true, data: { success: true, data: { families: { zaruba: well, brigade: { bags: [] } } } } };
+    } },
+    zaruba: {
+      wellState: async () => { calls.push("well"); return { ok: true, data: well }; },
+      openBag: async data => {
+        calls.push(data);
+        well.balances.signet -= 150;
+        return { ok: true, data: { success: true, granted: { tattooId: 1234567 } } };
+      },
+      exchangeOre: async () => {
+        calls.push("exchange");
+        well.balances.ore_signet -= 20;
+        well.balances.signet++;
+        return { ok: true, data: { success: true } };
+      },
+    },
+  };
+  const service = createFeatureServiceForTest(client, stateDir);
+  const initial = await service.getBagsDashboard();
+  assert.deepEqual(calls, ["both"]);
+  assert.deepEqual(initial.zaruba.groups.map(g => g.mode), ["pacan", "blat", "avtoritet", "vorovskoy"]);
+  const v1 = initial.zaruba.groups.at(-1).bags[0];
+  assert.equal(v1.unlockLevel, 120);
+  assert.match(v1.lockReason, /120/);
+  assert.equal(v1.canOpen, false);
+  assert.equal(v1.sets[0].bonuses.gunshot, 350);
+  assert.equal(initial.exchange.orePerSignet, 20);
+  assert.equal(initial.exchange.availableExchanges, 1);
+  const request = { family: "zaruba", action: "open", mode: "vorovskoy", bagId: "v1", confirmed: true };
+  await assert.rejects(service.runBagsAction(request), /120/);
+  well.progress.level = 120;
+  well.vorovskoyBags[0].unlocked = true;
+  await assert.rejects(service.runBagsAction({ ...request, expectedStateVersion: initial.stateVersion }), { code: "state_version_mismatch" });
+  calls.length = 0;
+  const opened = await service.runBagsAction(request);
+  assert.deepEqual(calls, ["both", { mode: 4, bagId: "v1" }, "well"]);
+  assert.equal(opened.dashboard.exchange.signet, 30);
+  assert.equal(opened.result.granted.tattoo.name, "Наколка №1234567");
+  const remelt = { action: "exchangeOre", family: "zaruba", confirmed: true };
+  assert.equal((await service.runBagsAction(remelt)).dashboard.exchange.canExchange, false);
+  await assert.rejects(service.runBagsAction(remelt), /20 руды/);
+  well.orePerSignet = 0;
+  await assert.rejects(service.runBagsAction(remelt), /курс/);
+  assert.equal(calls.filter(x => x === "exchange").length, 1);
+});
+
+test("Zaruba uses small gifts first, stops at energy capacity and shares the manual lock", async () => {
+  const calls = [];
+  let energy = 95;
+  const ok = (data) => ({ ok: true, status: 200, data });
+  const task = { type: 3, taskId: "heat", requiredAmount: 3, currentAmount: 1 };
+  const client = {
+    players: { init: async () => ok({ userId: 7, energy, maxEnergy: 100 }) },
+    zaruba: { state: async () => ok({ active: { mode: 1, tasks: [task] } }) },
+    podogrev: {
+      status: async () => ok({
+        inbox: [{ type: 5, token: "big" }, { type: 1, token: "a" }, { type: 1, token: "b" }],
+        types: [{ type: 5, energy: 10 }, { type: 1, energy: 3 }],
+        meta: { leftQuota: 50 },
+      }),
+      collectSelected: async (tokens) => {
+        calls.push(tokens);
+        energy = 100;
+        return ok({ appliedEnergy: 5, leftQuota: 45 });
+      },
+    },
+  };
+  const forecast = async () => (await buildZarubaTaskExecutionPlans(client, normalizeZarubaTasks({ tasks: [task] })))[0].execution;
+  assert.equal((await forecast()).collectTarget, 2);
+  const { handleFriendHeat } = require("../lib/friend-heat");
+  const auto = __test.collectPodogrevForActiveZaruba(client, "7");
+  await assert.rejects(handleFriendHeat(client, 7, "collect", { expectedAccountId: "7", count: 1 }), /уже/);
+  const result = await auto;
+  assert.equal(result.selectedCount, 2);
+  assert.deepEqual(calls, [["a", "b"]]);
+  assert.doesNotMatch(JSON.stringify(result), /token|big/);
+  const full = await forecast();
+  assert.equal(full.collectTarget, 0);
+  assert.equal(full.canAct, false);
+  assert.match(full.label, /полная/);
+  assert.equal((await __test.collectPodogrevForActiveZaruba(client, 7)).reason, "podogrev_energy_full");
+  assert.equal(calls.length, 1);
 });

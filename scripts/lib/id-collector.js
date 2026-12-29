@@ -15,6 +15,7 @@ const ID_SOURCE_ALIASES = {
   friends: "authority-top",
   damage: "weekly-damage",
   "weekly-damage": "weekly-damage",
+  "weekly-top": "weekly-damage",
   "damage-top": "weekly-damage",
   achievements: "weekly-achievements",
   achievement: "weekly-achievements",
@@ -91,11 +92,21 @@ function normalizeUserId(value) {
   }
 
   const text = String(value).trim();
-  if (!/^\d+$/.test(text)) {
+  if (!/^\d+$/.test(text) || /^0+$/.test(text)) {
     return null;
   }
 
-  return text;
+  return text.replace(/^0+/, "");
+}
+
+// Keep only the public counters that actually came with a leaderboard row.
+// In particular, a missing counter is not zero.
+function profileCounters(row) {
+  const total = row?.talentPointsTotal ?? row?.talentsCount;
+  return {
+    ...(total != null ? { talentPointsTotal: total } : {}),
+    ...(row?.authority != null ? { authority: row.authority } : {}),
+  };
 }
 
 function simplifyMetricName(value) {
@@ -150,8 +161,9 @@ function pickPhotoUrl(...values) {
 function buildSourceSummary(source, response, items, extra = {}) {
   return {
     source,
-    ok: Boolean(response && response.ok),
+    ok: Boolean(response && response.ok && response.data?.success !== false && response.data?.data?.success !== false),
     status: response ? response.status : null,
+    ...(response?.status === 429 ? { retryAfterMs: response.retryAfterMs } : {}),
     total: items.length,
     items,
     ...extra,
@@ -243,7 +255,7 @@ function finalizeAggregateEntries(targetMap) {
     });
 }
 
-function normalizeAuthorityTop(response, aggregate) {
+function normalizeAuthorityTop(response) {
   const rawItems = Array.isArray(response && response.data)
     ? response.data
     : Array.isArray(response && response.data && response.data.top)
@@ -253,6 +265,7 @@ function normalizeAuthorityTop(response, aggregate) {
   const items = rawItems
     .map((item) => ({
       source: "authority-top",
+      ...profileCounters(item),
       label: "Authority Top 100",
       userId: normalizeUserId(item && item.userId),
       nickname: pickNickname(item && item.nickname),
@@ -263,14 +276,10 @@ function normalizeAuthorityTop(response, aggregate) {
     }))
     .filter((item) => item.userId !== null);
 
-  for (const item of items) {
-    addCandidate(aggregate, item);
-  }
-
   return buildSourceSummary("authority-top", response, items);
 }
 
-function normalizeWeeklyDamage(response, aggregate) {
+function normalizeWeeklyDamage(response) {
   const payload = response && response.data && typeof response.data === "object"
     ? response.data
     : {};
@@ -279,6 +288,7 @@ function normalizeWeeklyDamage(response, aggregate) {
   const items = rawItems
     .map((item) => ({
       source: "weekly-damage",
+      ...profileCounters(item),
       label: "Weekly Damage Top",
       userId: normalizeUserId(item && item.userId),
       nickname: pickNickname(item && item.nickname),
@@ -289,16 +299,12 @@ function normalizeWeeklyDamage(response, aggregate) {
     }))
     .filter((item) => item.userId !== null);
 
-  for (const item of items) {
-    addCandidate(aggregate, item);
-  }
-
   return buildSourceSummary("weekly-damage", response, items, {
     nextResetLocal: payload.nextResetLocal ?? null,
   });
 }
 
-function normalizeWeeklyAchievements(response, aggregate) {
+function normalizeWeeklyAchievements(response) {
   const payload = response && response.data && typeof response.data === "object"
     ? response.data
     : {};
@@ -307,6 +313,7 @@ function normalizeWeeklyAchievements(response, aggregate) {
   const items = rawItems
     .map((item) => ({
       source: "weekly-achievements",
+      ...profileCounters(item),
       label: "Weekly Achievements Top",
       userId: normalizeUserId(item && item.userId),
       nickname: pickNickname(item && item.nickname),
@@ -317,16 +324,12 @@ function normalizeWeeklyAchievements(response, aggregate) {
     }))
     .filter((item) => item.userId !== null);
 
-  for (const item of items) {
-    addCandidate(aggregate, item);
-  }
-
   return buildSourceSummary("weekly-achievements", response, items, {
     nextResetLocal: payload.nextResetLocal ?? null,
   });
 }
 
-function normalizePrisonTops(response, aggregate) {
+function normalizePrisonTops(response) {
   const payload = response && response.data && typeof response.data === "object"
     ? response.data
     : {};
@@ -343,6 +346,7 @@ function normalizePrisonTops(response, aggregate) {
 
       items.push({
         source: "prison-tops",
+        ...profileCounters(row),
         label: "Prison Tops",
         userId,
         nickname: pickNickname(row && row.nickname),
@@ -355,14 +359,10 @@ function normalizePrisonTops(response, aggregate) {
     }
   }
 
-  for (const item of items) {
-    addCandidate(aggregate, item);
-  }
-
   return buildSourceSummary("prison-tops", response, items);
 }
 
-function normalizeBossLastKillers(response, aggregate) {
+function normalizeBossLastKillers(response) {
   const payload = response && response.data && typeof response.data === "object"
     ? response.data
     : {};
@@ -373,6 +373,7 @@ function normalizeBossLastKillers(response, aggregate) {
   const items = rawItems
     .map(([bossId, item]) => ({
       source: "boss-last-killers",
+      ...profileCounters(item),
       label: "Boss Last Killers",
       userId: normalizeUserId(item && item.userId),
       nickname: pickNickname(item && item.nickname, item && item.nick),
@@ -382,16 +383,12 @@ function normalizeBossLastKillers(response, aggregate) {
     }))
     .filter((item) => item.userId !== null);
 
-  for (const item of items) {
-    addCandidate(aggregate, item);
-  }
-
   return buildSourceSummary("boss-last-killers", response, items, {
     hasActiveSession: Boolean(payload.session),
   });
 }
 
-function normalizeWeeklyOverview(response, aggregate) {
+function normalizeWeeklyOverview(response) {
   const payload = response && response.data && typeof response.data === "object"
     ? response.data
     : {};
@@ -423,11 +420,39 @@ function normalizeWeeklyOverview(response, aggregate) {
     });
   }
 
-  for (const item of items) {
-    addCandidate(aggregate, item);
-  }
-
   return buildSourceSummary("weekly-overview", response, items);
+}
+
+const LEADERBOARDS = {
+  "authority-top": [client => client.friends.top100(), normalizeAuthorityTop],
+  "weekly-damage": [(client, limit) => client.weekly.top(limit), normalizeWeeklyDamage],
+  "weekly-achievements": [(client, limit) => client.weekly.achievements(limit), normalizeWeeklyAchievements],
+  "prison-tops": [client => client.prisons.topsAll(), normalizePrisonTops],
+  "boss-last-killers": [client => client.bosses.bootstrap(), normalizeBossLastKillers],
+  "weekly-overview": [client => client.weekly.overview(), normalizeWeeklyOverview],
+};
+
+// Directory scans merge rows themselves. Only the CLI needs a second set of
+// ranked, sorted appearances across all requested leaderboards.
+async function readLeaderboardSource(client, source, limit) {
+  const [read, normalize] = LEADERBOARDS[source];
+  const response = await read(client, limit);
+  const payload = response?.data;
+  if (!response?.ok || payload?.success === false || payload?.data?.success === false) {
+    return buildSourceSummary(source, response, []);
+  }
+  const data = payload?.data ?? payload;
+  const top = Array.isArray(data) ? data : data?.top;
+  if (["authority-top", "weekly-damage", "weekly-achievements"].includes(source)) {
+    if (!Array.isArray(top)) return buildSourceSummary(source, response, [], { ok: false });
+    const result = normalize({ ...response, data: Array.isArray(data) ? { top } : data });
+    if (top.length && !result.items.length) result.ok = false;
+    return result;
+  }
+  const valid = source === "prison-tops" ? Array.isArray(data?.tops)
+    : source === "boss-last-killers" ? data?.lastKillers && typeof data.lastKillers === "object"
+      : data && (Object.hasOwn(data, "jackpot") || Object.hasOwn(data, "keysLast"));
+  return valid ? normalize({ ...response, data }) : buildSourceSummary(source, response, [], { ok: false });
 }
 
 async function collectLeaderboardIds(client, options = {}) {
@@ -437,52 +462,9 @@ async function collectLeaderboardIds(client, options = {}) {
   const sourceResults = {};
 
   for (const source of sources) {
-    if (source === "authority-top") {
-      sourceResults[source] = normalizeAuthorityTop(
-        await client.friends.top100(),
-        aggregate,
-      );
-      continue;
-    }
-
-    if (source === "weekly-damage") {
-      sourceResults[source] = normalizeWeeklyDamage(
-        await client.weekly.top(limit),
-        aggregate,
-      );
-      continue;
-    }
-
-    if (source === "weekly-achievements") {
-      sourceResults[source] = normalizeWeeklyAchievements(
-        await client.weekly.achievements(limit),
-        aggregate,
-      );
-      continue;
-    }
-
-    if (source === "prison-tops") {
-      sourceResults[source] = normalizePrisonTops(
-        await client.prisons.topsAll(),
-        aggregate,
-      );
-      continue;
-    }
-
-    if (source === "boss-last-killers") {
-      sourceResults[source] = normalizeBossLastKillers(
-        await client.bosses.bootstrap(),
-        aggregate,
-      );
-      continue;
-    }
-
-    if (source === "weekly-overview") {
-      sourceResults[source] = normalizeWeeklyOverview(
-        await client.weekly.overview(),
-        aggregate,
-      );
-    }
+    const result = await readLeaderboardSource(client, source, limit);
+    sourceResults[source] = result;
+    for (const item of result.items) addCandidate(aggregate, item);
   }
 
   const values = finalizeAggregateEntries(aggregate);
@@ -502,6 +484,8 @@ async function collectLeaderboardIds(client, options = {}) {
 
 module.exports = {
   DEFAULT_ID_COLLECTION_SOURCES,
+  readLeaderboardSource,
   collectLeaderboardIds,
+  normalizeUserId,
   normalizeCollectionSources,
 };

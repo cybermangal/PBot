@@ -44,6 +44,7 @@ test("gambling balances combine game state with the shared player currencies", (
       chips: 99,
       pink_matches: 300,
       blue_matches: 130,
+      black_matches: 410,
       fortune_tickets: 7,
     },
     fartovy: {
@@ -71,6 +72,13 @@ test("gambling balances combine game state with the shared player currencies", (
     rubles: 450,
   });
   assert.deepEqual(balances.katala, { rubles: 500 });
+  assert.deepEqual(balances.dice, { rubles: 500, black_matches: 410 });
+  assert.equal(__test.normalizeMiniGameBalances({
+    currencies: { black_matches: 1200 }, dice: { balances: { blackMatches: 0 } },
+  }).dice.black_matches, 0);
+  assert.equal(__test.normalizeMiniGameBalances({
+    currencies: { black_matches: 410 }, dice: { balances: { blackMatches: null } },
+  }).dice.black_matches, 410);
   assert.deepEqual(balances.poker, {
     chips: 0,
     pink_matches: 301,

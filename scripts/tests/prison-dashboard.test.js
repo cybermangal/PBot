@@ -187,7 +187,9 @@ test("podogrev exposes the server energy quota and immediately collectable energ
   });
 
   assert.equal(dashboard.available, 3);
-  assert.equal(dashboard.collectableEnergy, 3);
+  assert.equal(dashboard.collectableEnergy, 8);
+  assert.equal(dashboard.receivable, 2);
+  assert.equal(dashboard.partial, true);
   assert.equal(dashboard.dailyEnergyLimit, 50);
 });
 
@@ -203,7 +205,9 @@ test("podogrev resets stale server quota counters for a new Moscow day", () => {
 
   assert.equal(dashboard.claimedToday, 0);
   assert.equal(dashboard.leftQuota, 50);
-  assert.equal(dashboard.collectableEnergy, 20);
+  assert.equal(dashboard.collectableEnergy, 50);
+  assert.equal(dashboard.receivable, 5);
+  assert.equal(dashboard.partial, false);
   assert.equal(dashboard.dailyEnergyLimit, 50);
   assert.equal(dashboard.lastClaimDate, "2026-08-02");
 });

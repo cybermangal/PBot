@@ -1,12 +1,3 @@
-const SOURCE_OPTIONS = [
-  { key: "authority-top", label: "Топ авторитета" },
-  { key: "weekly-damage", label: "Урон за неделю" },
-  { key: "weekly-achievements", label: "Достижения за неделю" },
-  { key: "prison-tops", label: "Топы тюрьмы" },
-  { key: "boss-last-killers", label: "Последние убийцы боссов" },
-  { key: "weekly-overview", label: "Итоги недели" },
-];
-
 const ABOUT_SPONSOR_FILTERS = Object.freeze([
   Object.freeze({ key: "all", label: "Все" }),
   Object.freeze({ key: "authority", label: "Авторитеты" }),
@@ -44,7 +35,7 @@ const BOSS_FIXED_PRICES = Object.freeze({
   knife: 4,
   restoreMelee: 3,
 });
-const BUYABLE_BOSS_IDS = new Set([2, 3, 4, 10, 11, 12]);
+const BUYABLE_BOSS_IDS = new Set([3, 4, 10, 11, 12]);
 const ALWAYS_AUTO_BUY_QUEUE_BOSS_IDS = new Set([3]);
 const BOSS_MODE_LABELS = {
   pacansky: "Пацанский",
@@ -184,6 +175,7 @@ const CURRENCY_LABELS = {
   ore_signet: "Руда",
   blue_matches: "Синие спички",
   pink_matches: "Розовые спички",
+  black_matches: "Чёрные спички",
   green_matches: "Зелёные спички",
   orange_matches: "Оранжевые спички",
   red_matches: "Красные спички",
@@ -219,6 +211,7 @@ const CURRENCY_ICON_URLS = Object.freeze({
   sprats: `${GAME_ASSET_BASE_URL}/PrisonV3/Vorkuta/Sprats.png`,
   chips: `${GAME_ASSET_BASE_URL}/poker/pokerChips.webp`,
   pink_matches: `${GAME_ASSET_BASE_URL}/poker/pokerMatch.webp`,
+  black_matches: "/assets/resources/black-matches.svg",
   blue_matches: `${GAME_ASSET_BASE_URL}/FortuneScene/Match_blue_reward.webp`,
   fortune_tickets: `${GAME_ASSET_BASE_URL}/FortuneScene/biletic_jackpot.webp`,
   green_matches: `${GAME_ASSET_BASE_URL}/slots/slots_match_gr.webp`,
@@ -310,8 +303,39 @@ function activateAccountScopedUiStorage(accountId) {
   }
 
   state.activeStorageAccountId = normalizedAccountId;
-  state.dashboardResourceSlots = readDashboardResourceSlots();
-  state.dashboardHeroSlots = readDashboardHeroSlots();
+  state.miscGameControls = undefined;
+  state.miscCardHands = {};
+  state.miscGamePending = new Set();
+  state.miscPokerSelection = [];
+  state.miscDiceSelection = [];
+  state.miscSelectedGame = null;
+  state.miscDashboard = null;
+  const monthlyControls = $("#monthly-policy-controls");
+  if (monthlyControls) {
+    monthlyPurchasePending = false;
+    miscRequests.clear();
+    monthlyControls.dataset.dirty = "false";
+    monthlyControls.dataset.revision = "0";
+    $("#monthly-policy-status").textContent = "";
+    $("#misc-monthly-run-btn").dataset.pending = "false";
+    $("#monthly-policy-save").disabled = $("#misc-monthly-auto").disabled = $("#misc-monthly-refresh").disabled = false;
+    monthlyFeedback("");
+  }
+  clearTimeout(state.miscPollTimerId);
+  clearTimeout(state.miscVparitPollTimerId);
+  state.miscPollTimerId = state.miscVparitPollTimerId = null;
+  state.miscVparitPending = false;
+  if (typeof StashPanel !== "undefined") StashPanel.reset();
+  $("#misc-vparit-status")?.replaceChildren();
+  state.miscGameFeedback = {};
+  state.miscSlotsSuperGame = false;
+  state.miscDiceStamp = null;
+  state.miscKatalaRerolls = 0;
+  $("#misc-games-grid")?.replaceChildren();
+  restoreDashboardSlots();
+  state.dashboardCatalogTarget = null;
+  if ($("#dashboard-placement")?.open) $("#dashboard-placement").close();
+  setDashboardCustomizerStatus("");
   loadBossComboTemplates();
   loadBossRunQueue();
   loadBossRunQueuePresets();
@@ -355,6 +379,7 @@ const DASHBOARD_CURRENCY_KEYS = Object.freeze([
   "armband_5",
   "blue_matches",
   "pink_matches",
+  "black_matches",
   "green_matches",
   "orange_matches",
   "red_matches",
@@ -405,6 +430,13 @@ const DASHBOARD_RESOURCE_DEFINITIONS = Object.freeze({
     group: "profile",
     source: "talents",
     iconUrl: TALENTS_ICON_URL,
+  }),
+  beard: Object.freeze({
+    key: "beard",
+    label: "Без бритья",
+    group: "profile",
+    source: "beard",
+    iconUrl: "/assets/resources/beard.svg",
   }),
   achievements: Object.freeze({
     key: "achievements",
@@ -471,15 +503,20 @@ const DASHBOARD_RESOURCE_DEFINITIONS = Object.freeze({
     weaponKey: "knife",
     iconUrl: BOSS_WEAPON_ICON_URLS.knife,
   }),
+  "damage-top-weekly": Object.freeze({
+    key: "damage-top-weekly",
+    label: "Урон топ-100 за неделю",
+    group: "combat",
+    source: "weeklyTop",
+    symbol: "⚔",
+  }),
   ...Object.fromEntries([
     ["self", "Мой урон"],
-    ["all", "Общий урон"],
-    ["friends", "Урон друзей"],
-    ["guild", "Бригадный урон"],
+    ["all", "Урон по боссам"],
   ].flatMap(([scope, label]) => [
     ["hourly", "за час"],
-    ["daily", "за день"],
-    ["weekly", "за неделю"],
+    ["daily", "за 24 ч"],
+    ["weekly", "за 7 дней"],
   ].map(([period, periodLabel]) => {
     const key = `damage-${scope}-${period}`;
     return [key, Object.freeze({
@@ -533,6 +570,7 @@ const JOURNAL_SOURCE_META = Object.freeze({
   prison: { label: "Тюрьма", shortLabel: "Тюрьма" },
   zaruba: { label: "Зарубы", shortLabel: "Зарубы" },
   friends: { label: "Друзья", shortLabel: "Друзья" },
+  "friends-damage": { label: "Урон", shortLabel: "Урон" },
   misc: { label: "Разное", shortLabel: "Разное" },
   events: { label: "События", shortLabel: "События" },
 });
@@ -563,9 +601,11 @@ const PRISON_CURRENCY_LABELS = {
   biceps: "бицухи",
 };
 
-const DAMAGE_PERIOD_ORDER = ["hourly", "daily", "weekly"];
-const DAMAGE_INVITE_TOP_LIMIT = 20;
 const FRIENDS_BATCH_KIND_LABELS = Object.freeze({
+  collect: "Поиск игроков",
+  profiles: "Данные игроков",
+  talents: "Чтение талантов",
+  beard: "Проверка бороды",
   invites: "Приглашения в друзья",
   accept: "Обработка входящих заявок",
   cleanup: "Чистка друзей",
@@ -580,13 +620,16 @@ const FRIENDS_BATCH_STAGE_LABELS = Object.freeze({
   "Checking friends from last page": "Проверка друзей с конца списка",
   Cancelling: "Остановка операции",
   Cancelled: "Операция отменена",
-  "Collecting IDs from selected sources": "Сбор игроков из выбранных источников",
+  "Collecting IDs from selected sources": "Собираем игроков из игровых списков",
   "Previewing friend invites": "Проверка приглашений",
   "Sending friend invites": "Отправка приглашений",
   "Loading incoming requests": "Загрузка входящих заявок",
   "Loading friends list": "Загрузка списка друзей",
   "Loading weekly damage": "Загрузка недельного урона",
   "Checking talent totals": "Формирование списка по талантам",
+  "Reading talents": "Чтение талантов",
+  "Reading beards": "Проверка срока роста бороды",
+  "Checking player IDs": "Проверка ID",
   "Previewing incoming requests": "Проверка входящих заявок",
   "Processing incoming requests": "Обработка входящих заявок",
   "Accepting friend requests": "Приём заявок в друзья",
@@ -598,58 +641,27 @@ const FRIENDS_BATCH_STAGE_LABELS = Object.freeze({
 });
 const FRIENDS_BATCH_STATUS_LABELS = Object.freeze({
   running: "Выполняется",
-  cancelling: "Отменяется",
-  cancelled: "Отменено",
+  cancelling: "Останавливается",
+  cancelled: "Остановлено",
   completed: "Готово",
   failed: "Ошибка",
 });
-const DAMAGE_PERIOD_META = Object.freeze({
-  hourly: {
-    label: "За час",
-    metricKey: "deltaDamage",
-    allLabel: "Все за час",
-    friendsLabel: "Друзья за час",
-    guildLabel: "Бригада за час",
-  },
-  daily: {
-    label: "За день",
-    metricKey: "deltaDamage",
-    allLabel: "Все за день",
-    friendsLabel: "Друзья за день",
-    guildLabel: "Бригада за день",
-  },
-  weekly: {
-    label: "За неделю",
-    metricKey: "damage",
-    allLabel: "Все за неделю",
-    friendsLabel: "Друзья за неделю",
-    guildLabel: "Бригада за неделю",
-  },
-});
-const DAMAGE_BASELINE_LABELS = Object.freeze({
-  previous_snapshot: "Предыдущий снимок",
-  previous_day_near_close: "Около начала дня",
-  previous_day_fallback: "Более раннее значение",
-  current_day_first_sample: "Первый замер сегодня",
-  weekly_reset_zero: "Сброс недели",
-  collecting: "Сбор данных",
-});
 const INTERACTION_ACTION_META = Object.freeze({
   UpgradeBiceps: {
-    label: "Прокачать бицепс",
-    note: "Цели из топ-10 000 по недельному урону: от самых сильных к слабым, включая игроков вне друзей. Каждая цель используется один раз за игровой день; завершённые цели пропускаются.",
+    label: "Качнуть бицуху",
+    note: "Сначала друзья с наибольшим авторитетом. Один раз в день на каждого.",
   },
   Fight: {
-    label: "Подраться",
-    note: "Цели из топ-10 000 по недельному урону: от слабых к сильным, включая игроков вне друзей. Повторные действия с одной целью разрешены.",
+    label: "Наехать",
+    note: "Сначала друзья с наименьшим авторитетом. Повторы разрешены. Один наезд стоит 100 папирос.",
   },
   Harknut: {
     label: "Харкнуть",
-    note: "Цели из топ-10 000 по недельному урону: от слабых к сильным, включая игроков вне друзей. Каждая цель используется один раз за игровой день.",
+    note: "Сначала друзья с наименьшим авторитетом. Харкнуть или подкинуть дрожжи можно раз в день на каждого.",
   },
   TossDroj: {
     label: "Подкинуть дрожжи",
-    note: "Цели из топ-10 000 по недельному урону: от слабых к сильным, включая игроков вне друзей. Каждая цель используется один раз за игровой день.",
+    note: "Сначала друзья с наименьшим авторитетом. У дрожжей и харка общий дневной лимит на каждого.",
   },
 });
 
@@ -1024,6 +1036,8 @@ const state = {
   auth: null,
   savedAuthAccounts: null,
   economy: null,
+  economyRevision: 0,
+  economyStale: false,
   economyPollTimerId: null,
   economyRefreshRunning: false,
   headerExtras: null,
@@ -1033,16 +1047,47 @@ const state = {
   dashboardHeroSlots: [],
   dashboardResourceDrag: null,
   dashboardCatalogTarget: null,
-  friendsCollected: null,
+  friendView: "friends",
+  playerDirectoryTimer: null,
+  playerDirectoryPage: 0,
+  playerDirectoryRows: [],
+  friendCustomIds: [],
+  friendCustomVersion: 0,
+  playerDirectoryPages: 1,
+  friendPlan: null,
+  friendPlanVersion: 0,
+  friendHeat: null,
+  friendHeatVersion: 0,
+  friendHeatBusy: false,
+  shodnyak: null,
+  shodnyakVersion: 0,
+  shodnyakBusy: false,
+  playerDirectoryTotal: 0,
+  playerDirectoryMissingTalents: 0,
+  playerDirectoryMissingAchievements: 0,
+  playerDirectoryMissingBeards: 0,
+  playerDirectoryStaleBeards: 0,
+  friendDiscovery: null,
+  friendDiscoveryScope: null,
+  friendDiscoveryTimer: null,
+  friendDiscoveryVersion: 0,
+  friendDiscoveryDirty: false,
+  friendDiscoverySaving: false,
+  playerDirectoryRequestVersion: 0,
+  friendFilterPending: false,
+  friendSelection: new Map(),
+  playerDirectoryAccountId: "",
+  friendSelectionVersion: 0,
+  friendSubmitting: false,
   friendsResult: null,
   friendsSummary: null,
-  activeFriendsSection: "friends",
   friendsBatchProgress: null,
   friendsBatchPollTimerId: null,
   aboutSponsors: [],
   aboutSponsorsLoaded: false,
   aboutSponsorsLoadPromise: null,
   aboutSponsorsLoadError: null,
+  aboutSponsorsStale: false,
   aboutSponsorsRetryTimer: null,
   aboutSponsorsRetryCount: 0,
   aboutSponsorFilter: "all",
@@ -1050,26 +1095,20 @@ const state = {
   aboutSponsorFriendStatusesLoaded: false,
   aboutSponsorFriendStatusesLoading: false,
   aboutSponsorInvitesRunning: new Set(),
-  friendsDamageReports: {
-    hourly: null,
-    daily: null,
-    weekly: null,
-  },
-  friendsDamageErrors: {
-    hourly: null,
-    daily: null,
-    weekly: null,
-  },
-  friendsDamageHistory: null,
-  friendsDamageScope: "overall",
-  friendsDamageInviteRunning: {
-    hourly: false,
-    daily: false,
-    weekly: false,
-  },
+  historyView: null,
+  historyLoading: null,
+  personalBossHistoryRequestVersion: 0,
   prisonCosts: null,
   prisonStatus: null,
   prisonDetail: null,
+  prisonDetailRequest: 0,
+  prisonRefreshRequest: 0,
+  prisonPollRunning: false,
+  prisonProfitBusy: false,
+  prisonMasterBusy: false,
+  prisonFormDirty: false,
+  prisonQueueSaving: false,
+  prisonActionPending: false,
   prisonResult: null,
   prisonDashboard: null,
   prisonBusinessBusy: false,
@@ -1078,17 +1117,22 @@ const state = {
   prisonAutomation: null,
   prisonCountdownTimerId: null,
   zarubaDashboard: null,
-  zarubaActionPreview: null,
+  zarubaMutation: null,
+  zarubaRequest: 0,
+  zarubaStale: false,
   zarubaPollTimerId: null,
   zarubaRefreshRunning: false,
   miscDashboard: null,
   activeMiscSection: "deals",
   bagsDashboard: null,
   bagsFamily: "zaruba",
-  bagsZarubaMode: "pacan",
+  bagsActionPending: false,
+  bagsRefreshRequest: 0,
+  bagsZarubaMode: null,
+  bagsGameMode: null,
   bagsLastReward: null,
   bagsRefreshTimerId: null,
-  bagsRefreshRunning: false,
+  bagsRefreshPromise: null,
   lootContainersDashboard: null,
   lootContainerOpeningKind: null,
   wearableCollectionDashboard: null,
@@ -1098,10 +1142,14 @@ const state = {
   wearableCollectionKindFilter: "all",
   miscPollTimerId: null,
   miscVparitPollTimerId: null,
-  miscGameSession: null,
+  miscCardHands: {},
+  miscGamePending: new Set(),
   miscPokerSelection: [],
   letsCookDashboard: null,
   letsCookPollTimerId: null,
+  letsCookRequest: 0,
+  letsCookBusy: false,
+  letsCookDirty: false,
   bossDashboard: null,
   bossBuffs: null,
   bossBuffsError: null,
@@ -1120,11 +1168,18 @@ const state = {
   bossDashboardRequestVersion: 0,
   bossDashboardAppliedRequestVersion: 0,
   bossDashboardFullRequestPromise: null,
+  bossCatalogRefreshAt: 0,
+  bossQueueAppliedTemplate: null,
+  bossQueueTemplateKey: "",
   bossResumeRefreshRunning: false,
   bossResult: null,
   bossSurrenderRunning: false,
+  bossClaimRunning: false,
+  bossClaimReceipt: null,
   bossNeedleRunning: false,
   bossMeleeRestoreRunning: new Set(),
+  bossWeaponHitRunning: "",
+  bossWeaponBuyRunning: "",
   bossStartSyncVersion: 0,
   bossQueue: [],
   bossFightHpCache: {
@@ -1146,6 +1201,8 @@ const state = {
   bossRunQueueLastServerUpdatedAt: 0,
   bossRunQueueServerRevision: 0,
   bossRunQueuePendingSaves: 0,
+  manualBossStart: "",
+  bossQueueFeedback: "",
   bossRunQueueSaveVersion: 0,
   zarubaAutomationSaveOperation: null,
   zarubaAutomationSaveSequence: 0,
@@ -1195,19 +1252,17 @@ const state = {
   },
   apiRequestInflight: new Map(),
   authGateActive: false,
+  serverStopped: false,
+  authSubmissionPending: false,
   authStatusTimerId: null,
   logs: [],
   journal: {
     currentSource: "bosses",
     dismissedKeys: new Set(),
+    lastHidden: [],
     nextId: 1,
   },
   friendsAutoAccept: {
-    enabled: false,
-    running: false,
-    timerId: null,
-  },
-  autoRun: {
     enabled: false,
     running: false,
     timerId: null,
@@ -1376,14 +1431,14 @@ const PAGE_LOAD_DEFINITIONS = Object.freeze({
     singleSurface: true,
     async load() {
       return requirePageLoadResult(
-        await refreshFriendsSummary({ silent: true }),
+        await refreshPlayerDirectory(),
         "Не удалось загрузить сводку друзей.",
       );
     },
   }),
   "friends-damage": Object.freeze({
     label: "Статистика урона",
-    detail: "Собираем отчёты за час, день и неделю.",
+    detail: "Читаем личную историю боёв и график за выбранный период.",
     targets: ['.friends-section-panel[data-friends-section="damage"]'],
     async load() {
       return requirePageLoadResult(
@@ -1392,24 +1447,36 @@ const PAGE_LOAD_DEFINITIONS = Object.freeze({
       );
     },
   }),
-  "misc-core": Object.freeze({
+  deals: Object.freeze({
     label: "Делюги",
-    detail: "Загружаем делюги, нычки и игровые активности.",
-    targets: [
-      '.misc-section-panel[data-misc-section="deals"]',
-      '.misc-section-panel[data-misc-section="stashes"]',
-      '.misc-section-panel[data-misc-section="games"]',
-    ],
+    detail: "Загружаем задание, календарь и награды.",
+    targets: ['.misc-section-panel[data-misc-section="deals"]'],
     async load() {
-      return requirePageLoadResult(
-        await handleMiscDashboard({ silent: true }),
-        "Не удалось загрузить раздел «Делюги».",
-      );
+      return requirePageLoadResult(await handleMiscDashboard({ section: "deals", silent: true, throwOnError: true }),
+        "Не удалось загрузить Делюги.");
+    },
+  }),
+  stashes: Object.freeze({
+    label: "Нычки",
+    detail: "Считаем полные комплекты и награды.",
+    targets: ['.misc-section-panel[data-misc-section="stashes"]'],
+    async load() {
+      return requirePageLoadResult(await handleMiscDashboard({ section: "stashes", silent: true, throwOnError: true }),
+        "Не удалось загрузить нычки.");
+    },
+  }),
+  games: Object.freeze({
+    label: "Азартные активности",
+    detail: "Загружаем доступные игры и историю.",
+    targets: ['.misc-section-panel[data-misc-section="games"]'],
+    async load() {
+      return requirePageLoadResult(await handleMiscDashboard({ section: "games", silent: true, throwOnError: true }),
+        "Не удалось загрузить азартные активности.");
     },
   }),
   bags: Object.freeze({
     label: "Сумки",
-    detail: "Получаем сумки Зарубы и бригады.",
+    detail: "Проверяем балансы и доступные сумки.",
     targets: ['.misc-section-panel[data-misc-section="bags"]'],
     async load() {
       return requirePageLoadResult(
@@ -1442,13 +1509,16 @@ const PAGE_LOAD_DEFINITIONS = Object.freeze({
   }),
   events: Object.freeze({
     label: "События",
-    detail: "Проверяем активное событие и его автоматику.",
+    detail: "Проверяем расписание, предложения Менялы и ход событий.",
     targets: ['.misc-section-panel[data-misc-section="events"]'],
     async load() {
-      return requirePageLoadResult(
-        await handleLetsCookDashboard({ silent: true }),
-        "Не удалось загрузить события.",
-      );
+      const [board, cooking, season, pobeg] = await Promise.all([
+        refreshShodnyak(),
+        handleLetsCookDashboard({ silent: true }),
+        Season.refresh(),
+        Pobeg.refresh(),
+      ]);
+      return requirePageLoadResult(board || cooking || season || pobeg, "Не удалось загрузить события.");
     },
   }),
   about: Object.freeze({
@@ -1469,7 +1539,7 @@ const PAGE_PREFETCH_ORDER = Object.freeze([
   "prison",
   "zaruba",
   "friends-main",
-  "misc-core",
+  "deals",
   "friends-damage",
   "bags",
   "containers",
@@ -1642,21 +1712,21 @@ async function ensurePageLoaded(key, options = {}) {
 
 function miscSectionPageKey(section = state.activeMiscSection) {
   return {
-    deals: "misc-core",
-    stashes: "misc-core",
-    games: "misc-core",
+    deals: "deals",
+    stashes: "stashes",
+    games: "games",
     bags: "bags",
     events: "events",
     containers: "containers",
     collection: "collection",
-  }[section] || "misc-core";
+  }[section] || "deals";
 }
 
 function loadActiveTabPage(tab) {
   const key = tab === "misc"
     ? miscSectionPageKey()
     : tab === "friends"
-      ? (state.activeFriendsSection === "damage" ? "friends-damage" : "friends-main")
+      ? "friends-main"
       : tab;
   if (!PAGE_LOAD_DEFINITIONS[key]) return Promise.resolve(null);
   return ensurePageLoaded(key, { refreshIfStale: true, background: true });
@@ -1770,7 +1840,7 @@ function localizeUiTree(root = document.body) {
   }
 
   const translateAttributes = (element) => {
-    if (!(element instanceof Element)) {
+    if (!(element instanceof Element) || element.closest('[translate="no"]')) {
       return;
     }
     for (const name of ["title", "aria-label", "placeholder"]) {
@@ -1797,7 +1867,7 @@ function localizeUiTree(root = document.body) {
   }
   for (const node of nodes) {
     const parent = node.parentElement;
-    if (!parent || parent.closest("script, style, pre, code, textarea")) {
+    if (!parent || parent.closest('script, style, pre, code, textarea, [translate="no"]')) {
       continue;
     }
     const translated = translateUiText(node.nodeValue);
@@ -1821,7 +1891,7 @@ function initializeRussianUi() {
       if (!mutation.target.isConnected) continue;
       if (mutation.type === "characterData") {
         const node = mutation.target;
-        if (!node.parentElement || node.parentElement.closest("script, style, pre, code, textarea")) {
+        if (!node.parentElement || node.parentElement.closest('script, style, pre, code, textarea, [translate="no"]')) {
           continue;
         }
         const translated = translateUiText(node.nodeValue);
@@ -1831,6 +1901,7 @@ function initializeRussianUi() {
         continue;
       }
       if (mutation.type === "attributes") {
+        if (mutation.target.closest('[translate="no"]')) continue;
         const value = mutation.target.getAttribute(mutation.attributeName);
         const translated = translateUiText(value);
         if (value !== null && translated !== value) mutation.target.setAttribute(mutation.attributeName, translated);
@@ -1839,6 +1910,7 @@ function initializeRussianUi() {
       for (const node of mutation.addedNodes) {
         if (!node.isConnected) continue;
         if (node.nodeType === Node.TEXT_NODE) {
+          if (node.parentElement?.closest('[translate="no"]')) continue;
           const translated = translateUiText(node.nodeValue);
           if (translated !== node.nodeValue) {
             node.nodeValue = translated;
@@ -2235,9 +2307,10 @@ function getDashboardResourceDefinition(key) {
   if (!normalizedKey || isDashboardTechnicalCurrency(normalizedKey)) {
     return null;
   }
-  if (DASHBOARD_RESOURCE_DEFINITIONS[normalizedKey]) {
+  if (Object.hasOwn(DASHBOARD_RESOURCE_DEFINITIONS, normalizedKey)) {
     return DASHBOARD_RESOURCE_DEFINITIONS[normalizedKey];
   }
+  if (normalizedKey.startsWith("damage-")) return null;
   const armbandMatch = normalizedKey.match(/^armband_(\d+)$/i);
   return {
     key: normalizedKey,
@@ -2283,7 +2356,10 @@ function normalizeDashboardSlots(slots, limit, options = {}) {
     const values = Array.isArray(rawSlot) ? rawSlot : [rawSlot];
     const slot = [];
     for (const rawKey of values) {
-      const key = String(rawKey || "").trim();
+      const saved = String(rawKey || "").trim();
+      const legacy = /^damage-(friends|guild)-(hourly|daily|weekly)$/.test(saved);
+      if (legacy && options.skipLegacyTop) continue;
+      const key = legacy ? "damage-top-weekly" : saved;
       if (
         !key
         || seen.has(key)
@@ -2307,40 +2383,31 @@ function normalizeDashboardSlots(slots, limit, options = {}) {
   return normalized;
 }
 
-function readDashboardResourceSlots() {
-  try {
-    const saved = readAccountStorage(DASHBOARD_RESOURCE_STORAGE_KEY);
-    if (saved !== null) {
-      return normalizeDashboardSlots(JSON.parse(saved), DASHBOARD_RESOURCE_SLOT_LIMIT, { keepEmpty: true });
-    }
-    const previous = readAccountStorage("pbot.dashboard.resources.v2");
-    if (previous !== null) {
-      return normalizeDashboardSlots(JSON.parse(previous), DASHBOARD_RESOURCE_SLOT_LIMIT, { keepEmpty: true });
-    }
-    const legacy = readAccountStorage("pbot.dashboard.resources.v1");
-    if (legacy !== null) {
-      return normalizeDashboardSlots(JSON.parse(legacy), DASHBOARD_RESOURCE_SLOT_LIMIT, { keepEmpty: true });
-    }
-  } catch (error) {
-    void error;
+function readDashboardSlots(keys, defaults) {
+  for (const key of keys) {
+    try {
+      const slots = JSON.parse(readAccountStorage(key));
+      if (Array.isArray(slots)) return slots;
+    } catch { /* Try the previous layout for this account. */ }
   }
-  return CURRENCY_DISPLAY_ORDER.map((key) => [key]);
+  return defaults;
 }
 
-function readDashboardHeroSlots() {
-  try {
-    const saved = readAccountStorage(DASHBOARD_HERO_STORAGE_KEY);
-    if (saved !== null) {
-      return normalizeDashboardSlots(JSON.parse(saved), DASHBOARD_HERO_SLOT_LIMIT, { keepEmpty: true });
-    }
-    const previous = readAccountStorage("pbot.dashboard.hero.v1");
-    if (previous !== null) {
-      return normalizeDashboardSlots(JSON.parse(previous), DASHBOARD_HERO_SLOT_LIMIT, { keepEmpty: true });
-    }
-  } catch (error) {
-    void error;
-  }
-  return [["energy"], ["authority"], []];
+function restoreDashboardSlots() {
+  const hero = readDashboardSlots([DASHBOARD_HERO_STORAGE_KEY, "pbot.dashboard.hero.v1"],
+    [["energy"], ["authority"], []]);
+  const wallet = readDashboardSlots([DASHBOARD_RESOURCE_STORAGE_KEY, "pbot.dashboard.resources.v2", "pbot.dashboard.resources.v1"],
+    CURRENCY_DISPLAY_ORDER.map(key => [key]));
+  // Replace obsolete counters once across both rows, preserving explicitly
+  // placed metrics, even if a player chose to put one in both rows.
+  const top = "damage-top-weekly";
+  const explicit = [...hero, ...wallet].flat().includes(top);
+  state.dashboardHeroSlots = normalizeDashboardSlots(hero, DASHBOARD_HERO_SLOT_LIMIT, {
+    keepEmpty: true, skipLegacyTop: explicit,
+  });
+  state.dashboardResourceSlots = normalizeDashboardSlots(wallet, DASHBOARD_RESOURCE_SLOT_LIMIT, {
+    keepEmpty: true, skipLegacyTop: explicit || state.dashboardHeroSlots.flat().includes(top),
+  });
 }
 
 function saveDashboardSlots() {
@@ -2371,6 +2438,7 @@ function setDashboardZoneSlots(zone, slots, options = {}) {
   }
   saveDashboardSlots();
   renderDashboardResources();
+  if (getDashboardZoneSlots(zone).flat().includes("damage-top-weekly")) void refreshHeaderWeeklyTop();
   if (options.announce) {
     setDashboardCustomizerStatus(options.announce);
   }
@@ -2407,9 +2475,9 @@ function addDashboardResourceToSlot(key, zone = "wallet", slotIndex = null) {
     return false;
   }
   slots[targetIndex] = [definition.key];
-  state.dashboardCatalogTarget = { zone, slotIndex: targetIndex };
+  state.dashboardCatalogTarget = null;
   setDashboardZoneSlots(zone, slots, {
-    announce: `${definition.label} установлено в плашку ${targetIndex + 1}.`,
+    announce: `${zone === "hero" ? "Верхний ряд" : "Ресурсы"} · место ${targetIndex + 1} · ${definition.label}`,
   });
   return true;
 }
@@ -2441,7 +2509,7 @@ function getDashboardResourceSnapshot(definition) {
   });
 
   if (definition.source === "currency") {
-    if (!Object.hasOwn(currencies, definition.key)) {
+    if (!Object.hasOwn(currencies, definition.key) || currencies[definition.key] == null) {
       return unavailable("Нет в текущем балансе");
     }
     const amount = Number(currencies[definition.key]);
@@ -2453,7 +2521,8 @@ function getDashboardResourceSnapshot(definition) {
     };
   }
   if (definition.source === "energy") {
-    if (!Number.isFinite(Number(economy.energy)) || !Number.isFinite(Number(economy.maxEnergy))) {
+    if (economy.energy == null || economy.maxEnergy == null
+      || !Number.isFinite(Number(economy.energy)) || !Number.isFinite(Number(economy.maxEnergy))) {
       return unavailable();
     }
     return {
@@ -2465,7 +2534,7 @@ function getDashboardResourceSnapshot(definition) {
   }
   if (definition.source === "economy") {
     const numeric = Number(economy[definition.key]);
-    if (!Number.isFinite(numeric)) {
+    if (economy[definition.key] == null || !Number.isFinite(numeric)) {
       return unavailable();
     }
     const levelMeta = definition.key === "level"
@@ -2526,6 +2595,13 @@ function getDashboardResourceSnapshot(definition) {
       title: `Очки талантов: ${formatNumber(total)} · ${meta}`,
     };
   }
+  if (definition.source === "beard") {
+    const beard = economy.beard;
+    if (!beard || beard.days === null) return unavailable(beard?.canStart ? "Рост не начался" : "Нет даты роста");
+    const value = beardDays(beard);
+    const meta = beardStartLabel(beard);
+    return { available: true, value, meta, title: `Без бритья · ${value} · ${meta}` };
+  }
   if (definition.key === "achievements") {
     const achievements = headerExtras.achievements;
     if (!achievements) {
@@ -2550,20 +2626,35 @@ function getDashboardResourceSnapshot(definition) {
       title: `ЗШ: ${formatNumber(stashGear.coolnessTotal || 0)}`,
     };
   }
+  if (definition.source === "weeklyTop") {
+    const top = headerExtras.weeklyTop;
+    if (!top) return unavailable(top === null ? "Топ недоступен" : "Загрузка топа");
+    if (Date.parse(top.nextResetAt) <= Date.now()) return unavailable("Новая неделя");
+    const own = top.self ? ` · Ваш урон ${formatNumber(top.self.damage)}${top.self.rank ? " · место " + top.self.rank : ""}` : "";
+    const meta = top.stale ? "Последний замер" : "Сумма · " + formatNumber(top.players) + " чел.";
+    return {
+      available: true, value: formatBossCompactNumber(top.damage), meta,
+      title: `${definition.label} · ${formatNumber(top.damage)} · сумма по ${top.players} игрокам${own} · ${formatDate(top.snapshotAt)}`
+        + (top.stale ? " · не удалось обновить" : ""),
+    };
+  }
   if (definition.source === "damage") {
-    const periodDamage = headerExtras.damage && headerExtras.damage[definition.period];
-    const damage = periodDamage && periodDamage[definition.scope];
-    if (!periodDamage || !periodDamage.available || !damage || !Number.isFinite(Number(damage.damage))) {
-      return unavailable();
+    const periodDamage = headerExtras.damage?.[definition.period];
+    if (!periodDamage) return unavailable();
+    const damage = periodDamage[definition.scope];
+    const estimate = $("#history-include-finishes")?.checked ? Number(damage?.estimatedFinishDamage || 0) : 0;
+    if (damage?.damage == null || !Number.isFinite(Number(damage.damage)) ||
+      (definition.scope === "all" && !damage.damage && !estimate)) {
+      return unavailable(periodDamage.available ? "Нет замеров" : "Нет боёв");
     }
-    const scopeMeta = definition.scope === "self"
-      ? damage.rank ? `место #${formatNumber(damage.rank)}` : "личный урон"
-      : Number.isFinite(Number(damage.players)) ? `${formatNumber(damage.players)} игроков` : "";
+    const amount = Math.round(Number(damage.damage) + estimate);
+    const source = definition.scope === "self" ? "Личный урон" : estimate ? "Все · с оценкой добивания" : "Все участники";
+    const time = formatDate(periodDamage.generatedAt);
     return {
       available: true,
-      value: formatBossCompactNumber(damage.damage || 0),
-      meta: scopeMeta,
-      title: `${definition.label}: ${formatNumber(damage.damage || 0)}`,
+      value: (estimate ? "≈ " : "") + formatBossCompactNumber(amount),
+      meta: estimate ? "Все · с оценкой" : source,
+      title: `${definition.label} · ${formatNumber(amount)} · ${source} · ${time}`,
     };
   }
   return unavailable();
@@ -2588,14 +2679,13 @@ function createDashboardResourceIcon(definition, className = "currency-icon") {
 function createDashboardResourceCard(slot, zone, slotIndex) {
   const key = slot[0];
   const definition = getDashboardResourceDefinition(key);
-  const snapshot = getDashboardResourceSnapshot(definition);
   const item = document.createElement("div");
   item.className = zone === "hero"
     ? "status-chip status-chip-resource dashboard-resource-card dashboard-hero-slot"
     : "currency-item dashboard-resource-card";
   item.dataset.dashboardSlot = String(slotIndex);
   item.dataset.dashboardZone = zone;
-  item.title = snapshot.title;
+  item.dataset.dashboardMetric = key;
 
   if (zone === "wallet") {
     const dragHandle = document.createElement("span");
@@ -2610,22 +2700,36 @@ function createDashboardResourceCard(slot, zone, slotIndex) {
   }
 
   const icon = createDashboardResourceIcon(definition, zone === "hero" ? "status-resource-icon" : "currency-icon");
-  const copy = document.createElement("span");
+  const openHistory = definition.source === "damage" && ["self", "all"].includes(definition.scope);
+  const copy = document.createElement(openHistory || ["talents", "beard", "vbox"].includes(key) ? "button" : "span");
   copy.className = "dashboard-resource-copy";
+  if (openHistory) {
+    copy.type = "button";
+    copy.dataset.openDamage = key;
+  } else if (key === "talents") {
+    copy.type = "button";
+    copy.dataset.openTalents = "";
+    copy.setAttribute("aria-haspopup", "dialog");
+    copy.title = "Открыть дерево талантов";
+  } else if (key === "beard") {
+    copy.type = "button";
+    copy.dataset.openBeard = "";
+    copy.setAttribute("aria-haspopup", "dialog");
+    copy.title = "Открыть бритьё";
+  } else if (key === "vbox") {
+    copy.type = "button";
+    copy.dataset.openVorkuta = "";
+    copy.setAttribute("aria-haspopup", "dialog");
+    copy.title = "Перейти к ящикам Воркуты";
+  }
   const name = document.createElement("span");
   name.className = "currency-name dashboard-resource-name";
   name.textContent = definition.label;
 
   const value = document.createElement("strong");
   value.className = zone === "hero" ? "status-value" : "currency-value";
-  value.textContent = snapshot.value;
   const meta = document.createElement("span");
   meta.className = zone === "hero" ? "status-sub currency-trend" : "currency-trend";
-  if (definition.trendKey && snapshot.available) {
-    renderResourceTrend(meta, state.economy && state.economy.trends, definition.trendKey);
-  } else {
-    meta.textContent = snapshot.meta || "";
-  }
   copy.append(name, value, meta);
 
   const remove = document.createElement("button");
@@ -2638,7 +2742,20 @@ function createDashboardResourceCard(slot, zone, slotIndex) {
   remove.setAttribute("aria-label", `Убрать ${definition.label} из плашки`);
   remove.textContent = "×";
   item.append(icon, copy, remove);
+  updateDashboardCard(item, definition);
   return item;
+}
+
+function updateDashboardCard(item, definition) {
+  const snapshot = getDashboardResourceSnapshot(definition);
+  const copy = item.querySelector(".dashboard-resource-copy");
+  item.title = snapshot.title;
+  if (copy.dataset.openDamage) copy.title = `${snapshot.title} · Открыть график`;
+  setTextIfChanged(copy.querySelector("strong"), snapshot.value);
+  const meta = copy.querySelector(".currency-trend");
+  if (definition.trendKey && snapshot.available) {
+    renderResourceTrend(meta, state.economy?.trends, definition.trendKey);
+  } else setTextIfChanged(meta, snapshot.meta || "");
 }
 
 function createDashboardAddCard(zone = "wallet", slotIndex = null) {
@@ -2668,14 +2785,35 @@ function renderDashboardCatalog() {
     const occupiedCount = state.dashboardResourceSlots.filter((slot) => slot.length > 0).length;
     setTextIfChanged(count, `${occupiedCount} / ${DASHBOARD_RESOURCE_SLOT_LIMIT}`);
   }
-  if (!catalog) {
-    return;
-  }
+  if (!catalog || !$("#dashboard-resource-details")?.open || state.dashboardResourceDrag) return;
   const target = state.dashboardCatalogTarget;
   const targetSlots = target ? getDashboardZoneSlots(target.zone) : state.dashboardResourceSlots;
   const selected = new Set(targetSlots.flat());
-  const isFull = !target && !state.dashboardResourceSlots.some((slot) => slot.length === 0);
+  const choosePlace = !target && !targetSlots.some(slot => slot.length === 0);
   const definitions = getDashboardResourceDefinitions();
+  const keys = JSON.stringify(definitions.map(item => item.key));
+  if (catalog.dataset.items !== keys) {
+    const focusedKey = document.activeElement?.dataset.catalogResource;
+    catalog.replaceChildren(...buildDashboardCatalog(definitions));
+    catalog.dataset.items = keys;
+    if (focusedKey) Array.from(catalog.querySelectorAll("button")).find(item =>
+      item.dataset.catalogResource === focusedKey)?.focus({ preventScroll: true });
+  }
+  for (const button of catalog.querySelectorAll("[data-catalog-resource]")) {
+    const definition = getDashboardResourceDefinition(button.dataset.catalogResource);
+    const snapshot = getDashboardResourceSnapshot(definition);
+    const active = selected.has(definition.key);
+    button.classList.toggle("is-selected", active);
+    button.title = snapshot.title;
+    button.setAttribute("aria-pressed", String(active));
+    button.setAttribute("aria-label", active ? `${definition.label} уже в шапке`
+      : choosePlace ? `Выбрать место для «${definition.label}»` : `Добавить ${definition.label} в шапку`);
+    setTextIfChanged(button.querySelector(".dashboard-catalog-copy span"), snapshot.value);
+    setTextIfChanged(button.querySelector(".dashboard-catalog-marker"), active ? "✓" : "+");
+  }
+}
+
+function buildDashboardCatalog(definitions) {
   const groups = [];
   for (const group of DASHBOARD_RESOURCE_GROUPS) {
     const section = document.createElement("section");
@@ -2685,58 +2823,53 @@ function renderDashboardCatalog() {
     const grid = document.createElement("div");
     grid.className = "dashboard-catalog-grid";
     for (const definition of definitions.filter((item) => item.group === group.key)) {
-      const snapshot = getDashboardResourceSnapshot(definition);
-      const active = selected.has(definition.key);
       const button = document.createElement("button");
       button.className = "dashboard-catalog-item";
       button.type = "button";
       button.draggable = true;
       button.dataset.catalogResource = definition.key;
-      button.classList.toggle("is-selected", active);
-      button.classList.toggle("is-full", isFull && !active);
-      button.setAttribute("aria-pressed", String(active));
-      button.setAttribute("aria-label", active
-        ? `${definition.label} уже в шапке`
-        : `Добавить ${definition.label} в выбранную плашку`);
       const icon = createDashboardResourceIcon(definition, "dashboard-catalog-icon");
       const copy = document.createElement("span");
       copy.className = "dashboard-catalog-copy";
       const name = document.createElement("strong");
       name.textContent = definition.label;
       const value = document.createElement("span");
-      value.textContent = snapshot.value;
       copy.append(name, value);
       const marker = document.createElement("span");
       marker.className = "dashboard-catalog-marker";
-      marker.textContent = active ? "✓" : "+";
       button.append(icon, copy, marker);
       grid.append(button);
     }
     section.append(heading, grid);
     groups.push(section);
   }
-  catalog.replaceChildren(...groups);
+  return groups;
+}
+
+function renderDashboardZone(target, slots, zone) {
+  if (!target) return;
+  for (const [index, slot] of slots.entries()) {
+    const current = target.children[index];
+    if (slot.length && current?.dataset.dashboardMetric === slot[0]) {
+      updateDashboardCard(current, getDashboardResourceDefinition(slot[0]));
+      continue;
+    }
+    if (!slot.length && current?.dataset.dashboardAddResource) continue;
+    const next = slot.length ? createDashboardResourceCard(slot, zone, index) : createDashboardAddCard(zone, index);
+    if (current) current.replaceWith(next);
+    else target.append(next);
+  }
+  while (target.children.length > slots.length) target.lastElementChild.remove();
 }
 
 function renderDashboardResources() {
+  if (state.dashboardResourceDrag) return;
   const target = $("#currency-all");
   const heroTarget = $("#dashboard-hero-slots");
   state.dashboardResourceSlots = normalizeDashboardSlots(state.dashboardResourceSlots, DASHBOARD_RESOURCE_SLOT_LIMIT, { keepEmpty: true });
   state.dashboardHeroSlots = normalizeDashboardSlots(state.dashboardHeroSlots, DASHBOARD_HERO_SLOT_LIMIT, { keepEmpty: true });
-  if (target) {
-    target.replaceChildren(...state.dashboardResourceSlots.map((slot, slotIndex) => (
-      slot.length > 0
-        ? createDashboardResourceCard(slot, "wallet", slotIndex)
-        : createDashboardAddCard("wallet", slotIndex)
-    )));
-  }
-  if (heroTarget) {
-    heroTarget.replaceChildren(...state.dashboardHeroSlots.map((slot, slotIndex) => (
-      slot.length > 0
-        ? createDashboardResourceCard(slot, "hero", slotIndex)
-        : createDashboardAddCard("hero", slotIndex)
-    )));
-  }
+  renderDashboardZone(target, state.dashboardResourceSlots, "wallet");
+  renderDashboardZone(heroTarget, state.dashboardHeroSlots, "hero");
   renderDashboardCatalog();
 }
 
@@ -2750,6 +2883,9 @@ function openDashboardResourceCatalog(target = null) {
     return;
   }
   state.dashboardCatalogTarget = target;
+  setDashboardCustomizerStatus(target
+    ? `${target.zone === "hero" ? "Верхний ряд" : "Ресурсы"} · место ${target.slotIndex + 1}. Выберите показатель.`
+    : "");
   details.open = true;
   renderDashboardCatalog();
   requestAnimationFrame(() => {
@@ -2812,6 +2948,7 @@ function handleDashboardDrop(event) {
     return;
   }
   event.preventDefault();
+  clearDashboardDragState();
   if (drag.source === "catalog") {
     const dropTarget = targetCard || addCard;
     const zone = dropTarget.dataset.dashboardZone || "wallet";
@@ -2838,13 +2975,65 @@ function handleDashboardDrop(event) {
   clearDashboardDragState();
 }
 
+function chooseDashboardPlacement(key) {
+  const definition = getDashboardResourceDefinition(key);
+  const dialog = $("#dashboard-placement");
+  if (!definition || !dialog || dialog.open) return;
+  const options = $("#dashboard-placement-options");
+  $("#dashboard-placement-title").textContent = `Куда добавить «${definition.label}»`;
+  options.replaceChildren();
+  for (const [zone, title] of [["hero", "Верхний ряд"], ["wallet", "Ресурсы"]]) {
+    const slots = getDashboardZoneSlots(zone);
+    const existing = findDashboardResourceSlot(slots, key);
+    const label = document.createElement("h3");
+    label.textContent = existing ? `${title} · уже добавлено` : title;
+    const row = document.createElement("div");
+    for (const [index, slot] of slots.entries()) {
+      const current = getDashboardResourceDefinition(slot[0]);
+      const button = document.createElement("button");
+      button.type = "button";
+      button.disabled = Boolean(existing);
+      button.dataset.dashboardPlace = `${zone}-${index}`;
+      const name = document.createElement("span");
+      name.textContent = current?.label || "Свободно";
+      if (current) button.append(createDashboardResourceIcon(current, "dashboard-catalog-icon"));
+      else button.className = "is-empty";
+      button.setAttribute("aria-label", `${title} · ${index + 1} · ${current ? "Заменить " + current.label : "Добавить"}`);
+      button.append(name);
+      button.addEventListener("click", () => {
+        dialog.close();
+        addDashboardResourceToSlot(key, zone, index);
+      });
+      row.append(button);
+    }
+    options.append(label, row);
+  }
+  dialog.showModal();
+}
+
 function initializeResourceDashboard() {
-  state.dashboardResourceSlots = readDashboardResourceSlots();
-  state.dashboardHeroSlots = readDashboardHeroSlots();
+  restoreDashboardSlots();
   const grid = $("#currency-all");
   const heroGrid = $("#dashboard-hero-slots");
   const catalog = $("#dashboard-resource-catalog");
+  $("#dashboard-resource-details").addEventListener("toggle", event => {
+    if (event.currentTarget.open) renderDashboardCatalog();
+    else {
+      state.dashboardCatalogTarget = null;
+      setDashboardCustomizerStatus("");
+    }
+  });
   const handleGridClick = (event) => {
+    const history = event.target.closest("[data-open-damage]");
+    if (history) {
+      const { period, scope } = getDashboardResourceDefinition(history.dataset.openDamage);
+      const pending = state.historyLoading;
+      state.historyView.selectWindow(period, scope === "self" ? "damage" : "bossDamage");
+      $("#dashboard-resource-details").open = false;
+      $("#history-tab-trigger").click();
+      if (pending === state.historyLoading) void handleFriendsDamageRefresh();
+      return;
+    }
     const remove = event.target.closest("[data-dashboard-remove-resource]");
     if (remove) {
       removeDashboardResourceFromSlot(
@@ -2875,6 +3064,11 @@ function initializeResourceDashboard() {
       return;
     }
     const target = state.dashboardCatalogTarget || { zone: "wallet", slotIndex: null };
+    if (!state.dashboardCatalogTarget && !state.dashboardResourceSlots.some(slot => !slot.length) &&
+      !findDashboardResourceSlot(state.dashboardResourceSlots, item.dataset.catalogResource)) {
+      chooseDashboardPlacement(item.dataset.catalogResource);
+      return;
+    }
     addDashboardResourceToSlot(item.dataset.catalogResource, target.zone, target.slotIndex);
   });
   catalog?.addEventListener("dragstart", handleDashboardDragStart);
@@ -2901,6 +3095,7 @@ function initializeResourceDashboard() {
 function createBossTalentsCard() {
   const card = document.createElement("div");
   card.className = "boss-talents-card-inner";
+  card.dataset.openTalents = "";
 
   const icon = document.createElement("img");
   icon.className = "boss-talents-icon";
@@ -2912,8 +3107,11 @@ function createBossTalentsCard() {
 
   const head = document.createElement("div");
   head.className = "boss-talents-head";
-  const label = document.createElement("span");
-  label.textContent = "Прогресс таланта";
+  const label = document.createElement("button");
+  label.type = "button";
+  label.dataset.openTalents = "";
+  label.setAttribute("aria-haspopup", "dialog");
+  label.textContent = "Таланты ↗";
   const unspent = document.createElement("strong");
   unspent.className = "boss-talents-unspent";
   head.append(label, unspent);
@@ -2955,7 +3153,8 @@ function renderBossTalents(talents) {
     return;
   }
   if (!talents || typeof talents !== "object") {
-    target.hidden = true;
+    target.hidden = false;
+    target.innerHTML = '<button type="button" class="text-button" data-open-talents aria-haspopup="dialog">Таланты ↗</button>';
     return;
   }
 
@@ -2977,7 +3176,7 @@ function renderBossTalents(talents) {
   const progress = card.querySelector(".boss-talents-progress");
   const progressFill = card.querySelector(".boss-talents-progress-fill");
 
-  setTextIfChanged(unspent, `${formatNumber(unspentPoints)} невложено`);
+  setTextIfChanged(unspent, `Свободно ${formatNumber(unspentPoints)}`);
   unspent.dataset.tone = unspentPoints > 0 ? "available" : "muted";
   progress.setAttribute("aria-valuenow", String(progressPercent));
   progress.setAttribute(
@@ -3028,7 +3227,7 @@ function renderHeaderVpi(vpi) {
   if (!active) {
     chip.title = "Общака нет";
     setTextIfChanged(status, "Общака нет");
-    setTextIfChanged(meta, "Ежедневные бонусы недоступны");
+    setTextIfChanged(meta, "Нет бонусов");
     setTextIfChanged(damage, "Игла недоступен");
     return;
   }
@@ -3120,12 +3319,10 @@ function initializeHeaderTrendSwitch() {
 }
 
 function getMoscowDateKey(date = new Date()) {
-  const parts = new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Europe/Moscow",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).formatToParts(date);
+  getMoscowDateKey.formatter ||= new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Europe/Moscow", year: "numeric", month: "2-digit", day: "2-digit",
+  });
+  const parts = getMoscowDateKey.formatter.formatToParts(date);
   const values = {};
   for (const part of parts) {
     if (part.type === "year" || part.type === "month" || part.type === "day") {
@@ -3469,6 +3666,8 @@ function resolveBossRunQueueHitTypes(entry) {
     return storedTypes;
   }
 
+  // A retired or withdrawn template must not reappear via its embedded copy.
+  if (entry.comboMode && entry.comboSource) return [];
   return normalizeBossRunQueueHitTypes(
     entry.hitTypes !== undefined ? entry.hitTypes : entry.types,
   );
@@ -3493,12 +3692,18 @@ function withBossRunQueueHitTypes(entry) {
   const hitTypes = resolveBossRunQueueHitTypes(entry);
   const finishWithNeedle = resolveBossRunQueueFinishWithNeedle(entry);
   const normalized = { ...entry };
+  const template = entry.comboMode && !entry.skipCombo && resolveBossComboTemplateForBossAndMode(entry);
+  delete normalized.comboSource;
+  if (entry.comboMode && !entry.skipCombo) {
+    if (template) normalized.comboSource = template.automatic ? "daily" : "manual";
+    else if (!hitTypes.length) normalized.comboSource = "daily";
+  }
   if (hitTypes.length > 0) {
     normalized.hitTypes = hitTypes;
   } else {
     delete normalized.hitTypes;
   }
-  if (finishWithNeedle) {
+  if (finishWithNeedle && hitTypes.length > 0) {
     normalized.finishWithNeedle = true;
   } else {
     delete normalized.finishWithNeedle;
@@ -3522,6 +3727,9 @@ function removeUnavailableBossRunQueueCombos() {
         .filter(Boolean),
     );
     if (availableModes.has(comboMode)) {
+      if (entry.comboSource === "daily" || entry.comboSource === "manual") {
+        return withBossRunQueueHitTypes(entry);
+      }
       return entry;
     }
     removed += 1;
@@ -3578,6 +3786,7 @@ function normalizeBossRunQueueEntry(rawEntry) {
     // into the empty ("Автоматически") mode while it is being decorated with task data.
     mode: mode || null,
     comboMode,
+    ...(comboMode && ["daily", "manual"].includes(rawEntry.comboSource) ? { comboSource: rawEntry.comboSource } : {}),
     label: label || `#${bossId}`,
     ...(queueItemId ? { queueItemId } : {}),
     ...(hitTypes.length > 0 ? { hitTypes } : {}),
@@ -3676,6 +3885,7 @@ function getBossAutomationQueueRevision(automation) {
 }
 
 function markBossRunQueueEdited() {
+  state.bossQueueFeedback = "";
   state.bossRunQueueLastLocalEditAt = Date.now();
   state.bossRunQueueSaveVersion += 1;
   return state.bossRunQueueSaveVersion;
@@ -3983,29 +4193,15 @@ function loadBossQueueSettings() {
   state.bossSmartQueueCollectionEnabled = settings.smartCollection;
   state.bossAuto.autoStartNext = settings.autoStartNext;
   applyBossQueueSettingsToControls();
+  BossDamageQueue.reset();
   return settings;
 }
 
 function collectBossAutomationPayload(overrides = {}, options = {}) {
   ensureBossRunQueueCurrentDate({ notify: true, refreshUi: true });
-  const intervalInput = $("#boss-auto-interval");
-  const autoRefreshToggle = $("#boss-auto-refresh");
-  const autoStartToggle = $("#boss-auto-start-next");
-  const intervalSec = Math.max(
-    5,
-    Number(
-      intervalInput
-        ? intervalInput.value
-        : state.bossAuto.intervalSec || BOSS_AUTO_REFRESH_DEFAULT_SEC,
-    ) || state.bossAuto.intervalSec || BOSS_AUTO_REFRESH_DEFAULT_SEC,
-  );
-
-  const payload = {
-    enabled: autoRefreshToggle ? autoRefreshToggle.checked : state.bossAuto.enabled,
-    autoStartNext: autoStartToggle ? autoStartToggle.checked : state.bossAuto.autoStartNext,
-    intervalSec,
-    ...overrides,
-  };
+  // Queue edits are independent of automation. Only send a preference on the
+  // explicit change event for that field, never from a cached dashboard.
+  const payload = { ...overrides };
   if (options.includeQueue !== false) {
     payload.queue = normalizeBossRunQueueEntries(state.bossRunQueue)
       .map((entry) => withBossRunQueueHitTypes(entry));
@@ -4018,9 +4214,17 @@ function applyBossAutomationState(automation, options = {}) {
   if (!automation || typeof automation !== "object") {
     return null;
   }
+  const accountId = state.auth?.auth?.selfUserId;
+  if (accountId && automation.accountId && String(automation.accountId) !== String(accountId)) return null;
 
+  const updateMs = getBossAutomationUpdatedAtMs(automation);
+  const owner = String(accountId || automation.accountId || "");
+  if (state.bossAuto.settingsOwner === owner && state.bossAuto.settingsUpdatedAt > updateMs) return null;
+  state.bossAuto.settingsOwner = owner;
+  state.bossAuto.settingsUpdatedAt = updateMs;
   const syncQueue = shouldApplyBossAutomationQueue(automation, options);
   if (syncQueue) {
+    if (getBossAutomationQueueRevision(automation) !== state.bossRunQueueServerRevision) state.bossQueueFeedback = "";
     const queueDate = getBossRunQueueStorageDateKey(automation) || getMoscowDateKey();
     state.bossRunQueueDateKey = queueDate;
     state.bossRunQueue = normalizeBossRunQueueEntries(automation.queue);
@@ -4066,13 +4270,13 @@ function applyBossAutomationState(automation, options = {}) {
     const intervalInput = $("#boss-auto-interval");
     const autoRefreshToggle = $("#boss-auto-refresh");
     const autoStartToggle = $("#boss-auto-start-next");
-    if (intervalInput) {
+    if (intervalInput && !intervalInput.disabled && document.activeElement !== intervalInput) {
       intervalInput.value = String(state.bossAuto.intervalSec);
     }
-    if (autoRefreshToggle) {
+    if (autoRefreshToggle && !autoRefreshToggle.disabled) {
       autoRefreshToggle.checked = state.bossAuto.enabled;
     }
-    if (autoStartToggle) {
+    if (autoStartToggle && !autoStartToggle.disabled) {
       autoStartToggle.checked = state.bossAuto.autoStartNext;
     }
   }
@@ -4188,6 +4392,7 @@ function normalizeBossComboTemplateRecord(rawRecord) {
     comboMode,
     sequence,
     finishWithNeedle: rawRecord.finishWithNeedle === true,
+    ...(rawRecord.dailyChoice === true ? { dailyChoice: true } : {}),
     updatedAt,
   };
 }
@@ -4276,8 +4481,10 @@ function ensureBossComboTemplatesCurrentDate(options = {}) {
     return false;
   }
 
-  const hadTemplates = Object.keys(state.bossComboTemplates || {}).length > 0;
+  const hadTemplates = Object.keys(state.bossComboTemplates || {}).length > 0 || Boolean(state.bossComboLibrary);
   state.bossComboDateKey = nowKey;
+  state.bossComboLibrary = null;
+  state.bossCatalogRefreshAt = 0;
   state.bossComboTemplates = {};
   persistBossComboTemplates();
 
@@ -4346,11 +4553,6 @@ function scheduleBossComboMidnightReset() {
   }, getMsUntilNextMoscowMidnight());
 }
 
-function getBossComboTemplateCount() {
-  ensureBossComboTemplatesCurrentDate({ notify: true, refreshUi: false });
-  return Object.keys(getEffectiveBossComboTemplates()).length;
-}
-
 function applyBossComboLibrary(library) {
   if (!library || library.mskDate !== getMoscowDateKey() || !Array.isArray(library.combos)) {
     state.bossComboLibrary = null;
@@ -4368,21 +4570,51 @@ function applyBossComboLibrary(library) {
     };
   }
   state.bossComboLibrary = { mskDate: library.mskDate, templates };
+  // The opt-in applies only to the exact published sequence the user saw.
+  // Forget it on correction or withdrawal, even if the old sequence returns.
+  let changed = false;
+  for (const [key, record] of Object.entries(state.bossComboTemplates || {})) {
+    if (!record.dailyChoice || JSON.stringify(record.sequence) === JSON.stringify(templates[key]?.sequence)) continue;
+    delete state.bossComboTemplates[key];
+    changed = true;
+  }
+  if (changed) persistBossComboTemplates();
 }
 
 function getEffectiveBossComboTemplates() {
-  const library = state.bossComboLibrary;
-  const automatic = library && library.mskDate === getMoscowDateKey() ? library.templates : {};
-  return { ...automatic, ...(state.bossComboTemplates || {}) };
+  const sources = { ...state.bossComboLibrary?.templates, ...state.bossComboTemplates };
+  const usable = {};
+  for (const [key, template] of Object.entries(sources)) {
+    const current = getBossComboTemplate(template.bossId, template.comboMode);
+    if (current) usable[key] = current;
+  }
+  return usable;
 }
 
 function getBossComboTemplate(bossId, comboMode) {
   ensureBossComboTemplatesCurrentDate({ notify: true, refreshUi: false });
   const key = buildBossComboTemplateKey(bossId, comboMode);
-  if (!key) {
-    return null;
+  if (!key) return null;
+  const library = state.bossComboLibrary;
+  const daily = library?.mskDate === getMoscowDateKey() ? library.templates[key] : null;
+  const bosses = state.bossDashboard?.queue?.bosses;
+  const candidate = bosses?.find((boss) => Number(boss.id) === Number(bossId));
+  const mode = normalizeBossComboMode(comboMode);
+  if (bosses && !candidate?.availableComboModes?.includes(mode)) return null;
+  const rule = candidate?.comboRules?.[mode];
+  const saved = state.bossComboTemplates?.[key];
+  // A finisher preference is never a fallback for withdrawn daily hits.
+  for (const template of [saved?.dailyChoice ? null : saved, daily]) {
+    if (!template?.sequence?.length) continue;
+    if (rule?.length && template.sequence.length !== Number(rule.length)) continue;
+    if (rule?.allowedSet === "free" && !template.sequence.every((hit) => BOSS_MELEE_ACTION_KEYS.has(hit))) continue;
+    if (template.automatic && saved?.dailyChoice && saved.finishWithNeedle
+      && JSON.stringify(saved.sequence) === JSON.stringify(template.sequence)) {
+      return { ...template, finishWithNeedle: true };
+    }
+    return template;
   }
-  return getEffectiveBossComboTemplates()[key] || null;
+  return null;
 }
 
 function hasBossComboTemplate(bossId, comboMode) {
@@ -4403,35 +4635,6 @@ function resolveBossComboTemplateForBossAndMode(options = {}) {
   return getBossComboTemplate(bossId, comboMode);
 }
 
-function getBossComboModesForBoss(bossId) {
-  ensureBossComboTemplatesCurrentDate({ notify: true, refreshUi: false });
-  const numericBossId = Number(bossId || 0);
-  if (!Number.isFinite(numericBossId) || numericBossId <= 0) {
-    return [];
-  }
-
-  const modes = new Set();
-  for (const template of Object.values(getEffectiveBossComboTemplates())) {
-    if (!template || Number(template.bossId) !== numericBossId) {
-      continue;
-    }
-    const modeKey = normalizeBossComboMode(template.comboMode);
-    if (modeKey) {
-      modes.add(modeKey);
-    }
-  }
-
-  const orderIndex = new Map(BOSS_COMBO_MODE_ORDER.map((value, index) => [value, index]));
-  return [...modes].sort((left, right) => {
-    const leftOrder = orderIndex.has(left) ? orderIndex.get(left) : Number.MAX_SAFE_INTEGER;
-    const rightOrder = orderIndex.has(right) ? orderIndex.get(right) : Number.MAX_SAFE_INTEGER;
-    if (leftOrder !== rightOrder) {
-      return leftOrder - rightOrder;
-    }
-    return left.localeCompare(right, "ru");
-  });
-}
-
 function getBossComboModeMarker(mode) {
   const modeKey = normalizeBossComboMode(mode);
   if (!modeKey) {
@@ -4441,22 +4644,6 @@ function getBossComboModeMarker(mode) {
     return BOSS_COMBO_MODE_MARKERS[modeKey];
   }
   return modeKey.slice(0, 1).toUpperCase();
-}
-
-function renderBossComboMarks(bossId) {
-  const modes = getBossComboModesForBoss(bossId);
-  if (modes.length === 0) {
-    return "";
-  }
-  return `
-    <div class="boss-combo-marks">
-      ${modes.map((mode) => `
-        <span class="boss-combo-mark" title="${escapeHtml(formatComboModeLabel(mode))}">
-          ${escapeHtml(getBossComboModeMarker(mode))}
-        </span>
-      `).join("")}
-    </div>
-  `;
 }
 
 function getBossAvatarUrl(bossId) {
@@ -4659,52 +4846,97 @@ function populateBossComboDialogModeSelect(options = {}) {
   }
 }
 
+function formatComboPublicationTime(value) {
+  const ms = Date.parse(value);
+  if (!Number.isFinite(ms)) return "";
+  formatComboPublicationTime.formatter ||= new Intl.DateTimeFormat("ru-RU", {
+    timeZone: "Europe/Moscow", hour: "2-digit", minute: "2-digit",
+  });
+  return formatComboPublicationTime.formatter.format(ms) + " МСК";
+}
+
+function updateBossComboEditorButtons() {
+  const input = $("#boss-combo-template-text");
+  const needle = $("#boss-combo-template-finish-with-needle");
+  const save = $("#boss-combo-template-save");
+  const load = $("#boss-combo-template-load");
+  const remove = $("#boss-combo-template-delete");
+  const saved = state.bossComboTemplates[input.dataset.templateKey];
+  const draft = input.value !== input.dataset.appliedText
+    || String(needle.checked) !== input.dataset.appliedNeedle;
+  const apply = state.bossComboDialogApplyToMainSelection !== false;
+  save.disabled = !input.dataset.templateKey || !input.value.trim() || (!draft && !apply);
+  save.textContent = apply ? draft ? "Сохранить и применить" : "Применить" : "Сохранить";
+  load.hidden = !draft;
+  load.textContent = input.dataset.appliedText ? "Отменить правки" : "Очистить";
+  remove.hidden = !saved;
+  remove.textContent = saved?.dailyChoice ? "Убрать добивание" : "Удалить свой шаблон";
+}
+
 function refreshBossComboDialogMeta(options = {}) {
   const input = $("#boss-combo-template-text");
   const finishWithNeedle = $("#boss-combo-template-finish-with-needle");
   const { bossId, comboMode } = getBossComboDialogSelection();
-  const count = getBossComboTemplateCount();
-  if (!bossId || !comboMode) {
-    if (options.fillTextarea && input) {
-      input.value = "";
-    }
-    if (options.fillTextarea && finishWithNeedle) {
-      finishWithNeedle.checked = false;
-    }
-    setBossComboDialogNote(`Выберите босса и режим комбо. Сохранено шаблонов: ${count}.`);
-    return;
-  }
-
+  const rule = getBossQueueCandidateMap().get(bossId)?.comboRules?.[comboMode];
+  const key = buildBossComboTemplateKey(bossId, comboMode) || "";
   const template = getBossComboTemplate(bossId, comboMode);
-  if (!template) {
-    if (options.fillTextarea && input) {
-      input.value = "";
-    }
-    if (options.fillTextarea && finishWithNeedle) {
-      finishWithNeedle.checked = false;
-    }
-    setBossComboDialogNote(
-      `No saved combo for #${bossId} / ${formatComboModeLabel(comboMode)}. Saved templates: ${count}.`,
-    );
+  const hits = template ? formatBossComboSequence(template.sequence) : "";
+  const reset = options.fillTextarea || input.dataset.templateKey !== key;
+  const changed = !reset && hits !== input.dataset.appliedText;
+  const editing = !reset && input.value !== input.dataset.appliedText;
+  // Background refresh follows corrections and retractions, while keeping
+  // a typed override visible. A stale finisher never carries to new hits.
+  if (reset || changed) {
+    input.dataset.templateKey = key;
+    input.dataset.appliedText = hits;
+    input.dataset.appliedNeedle = String(template?.finishWithNeedle === true);
+    if (!editing) input.value = hits;
+    finishWithNeedle.checked = template?.finishWithNeedle === true;
+    input.dataset.updatedDuringEdit = String(changed && editing);
+  }
+  updateBossComboEditorButtons();
+  $("#boss-combo-template-rule").textContent = [
+    "Удары по порядку", rule?.length && "нужно " + rule.length,
+    rule?.allowedSet === "free" && "только рукопашные",
+  ].filter(Boolean).join(" · ");
+  if (!bossId || !comboMode) {
+    setBossComboDialogNote("Выберите босса и режим комбо.");
     return;
   }
-
-  if (options.fillTextarea && input) {
-    input.value = formatBossComboSequence(template.sequence);
+  if (input.dataset.updatedDuringEdit === "true" && editing) {
+    setBossComboDialogNote("Комбо обновилось, ваш черновик оставлен в поле. При сохранении он станет ручным шаблоном на сегодня.");
+    return;
   }
-  if (options.fillTextarea && finishWithNeedle) {
-    finishWithNeedle.checked = template.finishWithNeedle === true;
+  if (!template) {
+    setBossComboDialogNote("Готовых ударов на сегодня пока нет. Можно ввести свои.");
+    return;
   }
-  const needleSuffix = template.finishWithNeedle ? " · добитие Иглой" : "";
-  setBossComboDialogNote(
-    `${template.automatic ? "Автозагрузка" : "Сохранено вручную"}: ${formatNumber(template.sequence.length)} ударов для #${bossId} / ${formatComboModeLabel(comboMode)}${needleSuffix}.`,
-    "success",
-  );
+  const time = formatComboPublicationTime(template.updatedAt);
+  const source = template.automatic ? "Автозагрузка" : "Сохранено вручную";
+  setBossComboDialogNote([
+    source, time, `Ударов ${formatNumber(template.sequence.length)}`,
+    template.finishWithNeedle && "Добитие Иглой",
+  ].filter(Boolean).join(" · "), "success");
 }
 
 function applyBossComboSequenceToQueue(sequence) {
   state.bossQueue = buildBossQueueFromTypes(sequence);
+  state.bossQueueAppliedTemplate = JSON.stringify(state.bossQueue);
   renderBossAttackQueue();
+}
+
+function syncDashboardComboAttackQueue() {
+  const bossId = Number($("#boss-select")?.value);
+  const comboMode = $("#boss-combo-mode")?.value || "";
+  const template = getBossComboTemplate(bossId, comboMode);
+  const key = JSON.stringify([bossId, comboMode, template?.sequence || []]);
+  if (key === state.bossQueueTemplateKey) return;
+  state.bossQueueTemplateKey = key;
+  // Only refresh a sequence that we filled. Preserve a hand-built attack list.
+  if (!state.bossQueue.length || JSON.stringify(state.bossQueue) === state.bossQueueAppliedTemplate) {
+    state.bossQueue = buildBossQueueFromTypes(template?.sequence || []);
+    state.bossQueueAppliedTemplate = JSON.stringify(state.bossQueue);
+  }
 }
 
 function applyBossComboDialogTemplateToMainSelection(bossId, comboMode, sequence) {
@@ -4765,42 +4997,65 @@ function applyStoredComboTemplateForMainSelection(options = {}) {
   return true;
 }
 
+function saveBossComboTemplate(record) {
+  const key = buildBossComboTemplateKey(record.bossId, record.comboMode);
+  const library = state.bossComboLibrary;
+  const daily = library?.mskDate === getMoscowDateKey() ? library.templates[key] : null;
+  const followsDaily = daily && JSON.stringify(daily.sequence) === JSON.stringify(record.sequence);
+  if (!followsDaily) state.bossComboTemplates[key] = record;
+  else if (record.finishWithNeedle) state.bossComboTemplates[key] = { ...record, dailyChoice: true };
+  else delete state.bossComboTemplates[key];
+  persistBossComboTemplates();
+  return Boolean(followsDaily);
+}
+
 function handleBossComboDialogSave() {
   const input = $("#boss-combo-template-text");
   const finishWithNeedle = $("#boss-combo-template-finish-with-needle");
   const { bossId, comboMode } = getBossComboDialogSelection();
   if (!bossId || !comboMode) {
-    setBossComboDialogNote("Select boss and combo mode before save.", "danger");
+    setBossComboDialogNote("Выберите босса и режим комбо.", "danger");
     return;
   }
 
   const parsed = parseBossComboSequence(input ? input.value : "");
   if (parsed.sequence.length === 0) {
-    setBossComboDialogNote("Combo list is empty or has unsupported actions.", "danger");
+    setBossComboDialogNote("Введите последовательность ударов.", "danger");
     return;
   }
   if (parsed.unknown.length > 0) {
     const preview = parsed.unknown.slice(0, 6).join(", ");
     const suffix = parsed.unknown.length > 6 ? "..." : "";
-    setBossComboDialogNote(`Unknown actions: ${preview}${suffix}`, "danger");
+    setBossComboDialogNote(`Неизвестные удары · ${preview}${suffix}`, "danger");
+    return;
+  }
+
+  const rule = getBossQueueCandidateMap().get(bossId)?.comboRules?.[comboMode];
+  const warnings = [];
+  if (rule?.length && parsed.sequence.length !== rule.length) {
+    warnings.push(`В комбо ${rule.length} ударов. Вы указали ${parsed.sequence.length}.`);
+  }
+  if (rule?.allowedSet === "free" && parsed.sequence.some((hit) => !BOSS_MELEE_ACTION_KEYS.has(hit))) {
+    warnings.push("Для этого комбо игра засчитывает только рукопашные удары.");
+  }
+  if (!collectBossComboDialogModeOptions(bossId).includes(comboMode)) {
+    warnings.push("Этот режим больше недоступен. Выберите другой.");
+  }
+  if (warnings.length) {
+    setBossComboDialogNote(warnings.join(" "), "danger");
     return;
   }
 
   ensureBossComboTemplatesCurrentDate({ notify: true, refreshUi: true });
-  const key = buildBossComboTemplateKey(bossId, comboMode);
-  state.bossComboTemplates[key] = {
+  const followsDaily = saveBossComboTemplate({
     bossId,
     comboMode,
     sequence: [...parsed.sequence],
     finishWithNeedle: Boolean(finishWithNeedle && finishWithNeedle.checked),
     updatedAt: new Date().toISOString(),
-  };
-  persistBossComboTemplates();
+  });
   syncBossRunQueueNeedleFinisher(bossId, comboMode, Boolean(finishWithNeedle && finishWithNeedle.checked));
-
-  if (input) {
-    input.value = formatBossComboSequence(parsed.sequence);
-  }
+  refreshBossComboDialogMeta({ fillTextarea: true });
   const appliedToMainSelection = applyBossComboDialogTemplateToMainSelection(
     bossId,
     comboMode,
@@ -4808,57 +5063,29 @@ function handleBossComboDialogSave() {
   );
   renderBossComboTemplateDependents();
   setBossComboDialogNote(
-    `${appliedToMainSelection ? "Saved and applied" : "Saved"}: ${formatNumber(parsed.sequence.length)} hits for #${bossId} / ${formatComboModeLabel(comboMode)}` +
-      `${finishWithNeedle && finishWithNeedle.checked ? " · добитие Иглой" : ""}.`,
+    `${appliedToMainSelection ? "Сохранено и применено" : "Сохранено"} · ударов ${formatNumber(parsed.sequence.length)} · № ${bossId} / ${formatComboModeLabel(comboMode)}` +
+      `${finishWithNeedle && finishWithNeedle.checked ? " · добитие Иглой" : ""} · ${followsDaily ? "автообновление включено" : "ручная правка на сегодня"}.`,
     "success",
   );
   appendLog("Boss combo template saved", `#${bossId} / ${comboMode} (${parsed.sequence.length} hits)`);
 }
 
 function handleBossComboDialogLoad() {
-  const input = $("#boss-combo-template-text");
-  const finishWithNeedle = $("#boss-combo-template-finish-with-needle");
-  const { bossId, comboMode } = getBossComboDialogSelection();
-  if (!bossId || !comboMode) {
-    setBossComboDialogNote("Select boss and combo mode before load.", "danger");
-    return;
-  }
-
-  const template = getBossComboTemplate(bossId, comboMode);
-  if (!template) {
-    setBossComboDialogNote(`No saved combo for #${bossId} / ${formatComboModeLabel(comboMode)}.`, "danger");
-    return;
-  }
-
-  if (input) {
-    input.value = formatBossComboSequence(template.sequence);
-  }
-  if (finishWithNeedle) {
-    finishWithNeedle.checked = template.finishWithNeedle === true;
-  }
-  const appliedToMainSelection = applyBossComboDialogTemplateToMainSelection(
-    bossId,
-    comboMode,
-    template.sequence,
-  );
-  setBossComboDialogNote(
-    `${appliedToMainSelection ? "Loaded and applied" : "Loaded"} combo: ${formatNumber(template.sequence.length)} hits for #${bossId} / ${formatComboModeLabel(comboMode)}.`,
-    "success",
-  );
-  appendLog("Boss combo template loaded", `#${bossId} / ${comboMode}`);
+  // Undo the draft in this dialog only. Applying it is an explicit action.
+  refreshBossComboDialogMeta({ fillTextarea: true });
 }
 
 function handleBossComboDialogDelete() {
   const { bossId, comboMode } = getBossComboDialogSelection();
   if (!bossId || !comboMode) {
-    setBossComboDialogNote("Select boss and combo mode before delete.", "danger");
+    setBossComboDialogNote("Выберите босса и режим комбо.", "danger");
     return;
   }
   const key = buildBossComboTemplateKey(bossId, comboMode);
   if (!key || !state.bossComboTemplates[key]) {
     setBossComboDialogNote(getBossComboTemplate(bossId, comboMode)?.automatic
       ? "Это комбо загружено автоматически. Его можно изменить и сохранить как ручное."
-      : `No saved combo for #${bossId} / ${formatComboModeLabel(comboMode)}.`, "danger");
+      : `Для № ${bossId} / ${formatComboModeLabel(comboMode)} ещё нет шаблона.`, "danger");
     return;
   }
 
@@ -4873,7 +5100,7 @@ function handleBossComboDialogDelete() {
   refreshBossComboDialogMeta({ fillTextarea: true });
   setBossComboDialogNote(getBossComboTemplate(bossId, comboMode)?.automatic
     ? "Ручная правка удалена, используется автоматически загруженное комбо."
-    : `Deleted combo for #${bossId} / ${formatComboModeLabel(comboMode)}.`);
+    : `Шаблон № ${bossId} / ${formatComboModeLabel(comboMode)} удалён.`);
   appendLog("Boss combo template deleted", `#${bossId} / ${comboMode}`);
 }
 
@@ -4984,6 +5211,16 @@ function setAuthGateMessage(message, tone = "") {
   }
 }
 
+function showAuthGateReason(payload) {
+  const reason = payload?.reason || payload?.auth?.reason;
+  if (reason === "session-file-missing") {
+    setAuthGateMessage("Сессии пока нет. После входа Pbot сохранит аккаунт на этом компьютере.");
+  } else {
+    const text = reason === "refresh-failed" ? "Не удалось обновить сессию" : getAuthReasonLabel(reason);
+    setAuthGateMessage(text.charAt(0).toUpperCase() + text.slice(1) + ". Войди заново.", "error");
+  }
+}
+
 function setAuthGateControlsDisabled(disabled) {
   [
     "#auth-gate-account-select",
@@ -5002,27 +5239,37 @@ function setAuthGateControlsDisabled(disabled) {
   });
 }
 
-function showAuthGate(payload) {
-  if (state.authGateActive) return;
-  const loader = $("#initial-loader");
-  const authGate = $("#auth-gate");
-  const shell = $(".app-shell");
-
+function pausePanelRequests() {
   state.authGateActive = true;
+  if (document.body.classList.contains("journal-open")) setJournalDrawerOpen(false);
+  clearTimeout(state.aboutSponsorsRetryTimer);
+  state.aboutSponsorsRetryTimer = null;
+  clearTimeout(state.friendDiscoveryTimer);
+  state.friendDiscoveryTimer = null;
+  for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
   state.pageLoadingEnabled = false;
   state.pagePrefetchGeneration += 1;
-  for (const key of ["economyPollTimerId", "headerExtrasPollTimerId", "zarubaPollTimerId", "bagsRefreshTimerId", "friendsBatchPollTimerId", "authStatusTimerId"]) {
+  for (const key of ["economyPollTimerId", "headerExtrasPollTimerId", "zarubaPollTimerId", "bagsRefreshTimerId",
+    "friendsBatchPollTimerId", "authStatusTimerId", "prisonCountdownTimerId", "bossCountdownTimerId"]) {
     if (state[key]) {
       clearInterval(state[key]);
       state[key] = null;
     }
   }
-  for (const runtime of [state.bossAuto, state.friendsAutoAccept, state.autoRun]) {
+  for (const runtime of [state.bossAuto, state.friendsAutoAccept]) {
     if (runtime && runtime.timerId) {
       clearInterval(runtime.timerId);
       runtime.timerId = null;
     }
   }
+}
+
+function showAuthGate(payload) {
+  if (state.authGateActive) return;
+  const loader = $("#initial-loader");
+  const authGate = $("#auth-gate");
+  const shell = $(".app-shell");
+  pausePanelRequests();
   renderAuthStatus(payload);
   document.body.classList.remove("app-loading", "app-ready", "app-load-error");
   document.body.classList.add("app-auth-required");
@@ -5040,14 +5287,82 @@ function showAuthGate(payload) {
     authGate.setAttribute("aria-hidden", "false");
   }
 
-  const reason = getAuthReasonLabel(payload && (payload.reason || (payload.auth && payload.auth.reason)));
-  setAuthGateMessage(`Нужен вход: ${reason}.`, "error");
+  showAuthGateReason(payload);
+  updateSavedAuthAccountSwitchButtons();
   window.setTimeout(() => {
-    $('#auth-gate .auth-method-panel:not([hidden]) input, #auth-gate .auth-method-panel:not([hidden]) textarea')?.focus({ preventScroll: true });
+    const saved = $("#auth-gate-account-select");
+    const focus = saved.value && !$("#auth-gate-saved").hidden ? saved
+      : $('#auth-gate .auth-method-panel:not([hidden]) input, #auth-gate .auth-method-panel:not([hidden]) textarea');
+    focus?.focus({ preventScroll: true });
   }, 0);
 }
 
+function renderSystemVersion(serverVersion) {
+  const uiVersion = $('meta[name="pbot-version"]').content;
+  const note = $("#system-version-note");
+  $("#system-version").textContent = `Pbot ${uiVersion} · порт ${location.port}`;
+  note.hidden = serverVersion === uiVersion;
+  note.textContent = note.hidden ? "" : `${serverVersion ? `Сервер ${serverVersion}` : "Сервер без номера версии"} · интерфейс ${uiVersion}. Когда можно будет прервать автоматику, перезапустите этот экземпляр и обновите страницу.`;
+}
+
 function renderAuthStatus(payload) {
+  const previousAccountId = String(state.auth?.auth?.selfUserId || "");
+  const nextAccountId = String(payload?.auth?.selfUserId || "");
+  if (previousAccountId !== nextAccountId) {
+    $("#talent-dialog")?.close();
+    state.personalBossHistoryRequestVersion++;
+    state.historyLoading = null;
+    let includeFinishes = true;
+    try {
+      if (nextAccountId) includeFinishes = localStorage.getItem(buildAccountStorageKey("pbot.history.finishes", nextAccountId)) !== "false";
+    } catch { /* Local storage may be disabled. */ }
+    state.historyView?.reset(includeFinishes);
+    state.prisonDetailRequest++;
+    state.prisonDetail = null;
+    state.prisonRefreshRequest++;
+    state.prisonCosts = null;
+    state.prisonAutomation = null;
+    state.prisonDashboard = null;
+    state.prisonBusinessMessage = "";
+    state.prisonFormDirty = false;
+    PrisonParts.reset();
+    $("#prison-profit-feedback").hidden = true;
+    $("#prison-master-feedback").hidden = true;
+    state.aboutSponsorFriendStatusesLoaded = false;
+    state.aboutSponsorFriendStatuses.clear();
+    state.aboutSponsorInvitesRunning.clear();
+    if (previousAccountId) {
+      state.logs = [];
+      state.journal.lastHidden = [];
+      state.journal.dismissedKeys.clear();
+      $("#journal-list")?.replaceChildren();
+      resetJournalFilters("current");
+      state.economy = null;
+      state.economyRevision++;
+      resetProfileActions();
+      resetVorkutaBoxes();
+      state.headerExtras = null;
+      state.headerExtrasRefreshRunning = false;
+      state.economyRefreshRunning = false;
+      $("#currency-all")?.replaceChildren();
+      renderHeaderVpi(null);
+      renderDashboardResources();
+      state.bagsRefreshRequest++;
+      state.bagsRefreshPromise = null;
+      state.bagsDashboard = null;
+      state.bagsFamily = "zaruba";
+      state.bagsZarubaMode = null;
+      state.bagsGameMode = null;
+      state.bagsActionPending = false;
+      state.bagsLastReward = null;
+    }
+    resetFriendWorkspace();
+    resetShodnyak();
+    Season.reset();
+    Pobeg.reset();
+    resetLetsCook();
+    resetZarubaDashboard();
+  }
   state.auth = payload;
   const auth = payload && payload.auth ? payload.auth : {};
   const selfUserId = auth.selfUserId ? String(auth.selfUserId) : "";
@@ -5105,17 +5420,20 @@ function normalizeJournalSource(value) {
 
 function getActiveJournalSource() {
   const activeTab = document.querySelector(".tab-button.is-active")?.dataset.tab;
+  if (activeTab === "misc" && state.activeMiscSection === "events") return "events";
   return normalizeJournalSource(activeTab || state.journal.currentSource || "system");
 }
 
 function inferJournalSource(message) {
   const text = String(message || "").toLowerCase();
   const groups = [
-    ["bosses", /boss|босс|attack queue|attack queue|игл[аы]|комбо|combo|оружи|выход из боя/],
-    ["prison", /prison|тюрьм|общак|подогрев|вещи мастера|ручной проход|auto-run|цель выбрана|дефолтная цель/],
-    ["friends", /friend|друз|приглаш|заявк|статистика урона|ids?\b|автоприём/],
+    ["zaruba", /заруб|zaruba/],
+    ["events", /пора варить|lets.?cook|бодряк|шкаф|варщик|барыг|смотрящ|сходняк|shodnyak/],
+    ["bosses", /boss|босс|attack queue|игл[аы]|комбо|combo|оружи|выход из боя|ящик воркуты/],
+    ["prison", /prison|тюрьм|общак|вещи мастера|ручной проход|auto-run|цель выбрана|дефолтная цель/],
+    ["friends-damage", /статистика урона|история боёв|личная история/],
+    ["friends", /friend|друз|приглаш|заявк|ids?\b|автоприём|подогрев|podogrev/],
     ["misc", /разное|делюг|нычк|впар|посыл|баул|контейнер|автоплей|мини-игр|фартов|коллекция вещей/],
-    ["events", /пора варить|lets.?cook|бодряк|шкаф|варщик|барыг|смотрящ/],
     ["system", /server|сервер|auth|авторизац|запуск заверш|ошибка запуска|фонов|startup|сессия|session/],
   ];
   const match = groups.find(([, pattern]) => pattern.test(text));
@@ -5130,7 +5448,7 @@ function inferJournalKind(message, meta, source) {
   if (/награ|reward|выпал|получен|собран|открыт|комбо.*итог/.test(text)) {
     return "reward";
   }
-  return source === "system" ? "action" : "action";
+  return "action";
 }
 
 function normalizeJournalKind(value, message, meta, source) {
@@ -5179,11 +5497,16 @@ function upsertJournalEntry(entry) {
   return normalized;
 }
 
+function journalSearchText(value) {
+  return String(value || "").trim().toLowerCase().replace(/ё/g, "е")
+    .replace(/(\d)\s+(?=\d)/g, "$1").replace(/\s+/g, " ");
+}
+
 function getJournalFilters() {
   return {
     source: $("#journal-source-filter")?.value || "current",
     kind: $("#journal-kind-filter")?.value || "all",
-    search: String($("#journal-search")?.value || "").trim().toLowerCase(),
+    search: journalSearchText($("#journal-search")?.value),
     currentSource: state.journal.currentSource || getActiveJournalSource(),
   };
 }
@@ -5220,7 +5543,7 @@ function journalEntryMatchesFilters(entry, filters = {}) {
         return `${typeLabel} ${item.label || ""} ${item.amount || ""}`;
       })
       .join(" ");
-    const haystack = `${entry.message || ""} ${entry.meta || ""} ${rewardText}`.toLowerCase();
+    const haystack = journalSearchText(`${entry.message || ""} ${entry.meta || ""} ${rewardText}`);
     if (!haystack.includes(filters.search)) {
       return false;
     }
@@ -5332,9 +5655,9 @@ function renderJournalEntry(entry) {
 
 function renderLog() {
   // Keep collecting bounded history, but build its DOM only when it is visible.
+  const count = $("#journal-count");
+  if (count) setTextIfChanged(count, formatNumber(state.logs.length));
   if (document.hidden || !document.body.classList.contains("journal-open")) {
-    const count = $("#journal-count");
-    if (count) count.textContent = formatNumber(state.logs.length);
     return;
   }
   const target = $("#journal-list");
@@ -5345,27 +5668,32 @@ function renderLog() {
   const items = state.logs
     .filter((entry) => journalEntryMatchesFilters(entry, filters))
     .sort((left, right) => Date.parse(right.at || "") - Date.parse(left.at || ""));
-  const count = $("#journal-count");
-  if (count) {
-    count.textContent = formatNumber(items.length);
-  }
   const sourceLabel = filters.source === "current"
     ? JOURNAL_SOURCE_META[filters.currentSource]?.label || "текущей вкладки"
     : filters.source === "all"
-      ? "всех разделов"
+      ? "Все разделы"
       : JOURNAL_SOURCE_META[filters.source]?.label || "выбранного раздела";
   const note = $("#journal-context-note");
   if (note) {
-    note.textContent = `События: ${sourceLabel.toLowerCase()} · найдено ${formatNumber(items.length)}`;
+    note.textContent = `${sourceLabel} · ${formatNumber(items.length)} из ${formatNumber(state.logs.length)}`;
   }
-  target.innerHTML = items.length > 0
+  $("#journal-clear-btn").disabled = items.length === 0;
+  $("#journal-all-btn").hidden = filters.source === "all" && filters.kind === "all" && !filters.search;
+  const undo = $("#journal-undo-btn");
+  undo.hidden = !state.journal.lastHidden.length;
+  if (!undo.hidden) undo.textContent = `Вернуть скрытые (${formatNumber(state.journal.lastHidden.length)})`;
+  const markup = items.length > 0
     ? items.map(renderJournalEntry).join("")
     : `
       <div class="journal-empty">
-        <strong>Здесь пока тихо</strong>
-        <span>Попробуй другой источник, тип события или сбрось поиск.</span>
+        <strong>${state.logs.length ? "Нет совпадений" : "Журнал пуст"}</strong>
+        <span>${state.logs.length ? "Проверьте фильтры или покажите все события." : "Здесь появятся действия, награды и ошибки."}</span>
       </div>
     `;
+  if (state.journal.lastMarkup !== markup || !target.childElementCount) {
+    state.journal.lastMarkup = markup;
+    target.innerHTML = markup;
+  }
 }
 
 function appendLog(message, meta, options = {}) {
@@ -5440,6 +5768,7 @@ function appendDiagnosticError(source, error) {
 }
 
 async function apiRequest(method, url, payload, requestOptions = {}) {
+  if (state.serverStopped) throw new Error("Экземпляр Pbot остановлен.");
   if (state.authGateActive && !/^\/api\/(?:auth\/|meta$|system\/)/.test(url)) {
     const error = new Error("Игровая сессия истекла. Войди снова.");
     error.code = "AUTH_REQUIRED";
@@ -5461,7 +5790,13 @@ async function apiRequest(method, url, payload, requestOptions = {}) {
 
     if (payload !== undefined) {
       options.headers["Content-Type"] = "application/json";
-      options.body = JSON.stringify(payload);
+      const currentAccount = state.auth?.auth?.selfUserId;
+      const identifyAction = method === "POST" && currentAccount && (url.startsWith("/api/bosses/")
+        || url.startsWith("/api/zaruba/") || url.startsWith("/api/misc/")
+        || url.startsWith("/api/prison/") || url.startsWith("/api/player/business/"));
+      options.body = JSON.stringify(identifyAction
+        ? { expectedAccountId: String(currentAccount), ...payload }
+        : payload);
     }
 
     if (controller) {
@@ -5566,33 +5901,72 @@ async function refreshInstanceList() {
   const payload = await apiRequest("GET", "/api/system/instances", undefined, { timeoutMs: 5000 });
   for (const select of document.querySelectorAll("[data-instance-select]")) {
     const previous = select.value || "new";
-    select.innerHTML = '<option value="new">＋ Новый экземпляр — отдельная сессия</option>'
-      + payload.instances.map((instance) => `<option value="${instance.port}">${escapeHtml(instance.label)}${instance.current ? " · текущий" : ""}</option>`).join("");
-    select.value = previous === "new" || payload.instances.some((item) => String(item.port) === previous) ? previous : "new";
+    syncSelectOptions(select, [
+      { value: "new", label: "＋ Новый экземпляр — отдельная сессия" },
+      ...payload.instances.map(instance => ({
+        value: String(instance.port), label: instance.label + (instance.current ? " · текущий" : ""),
+        disabled: instance.current,
+      })),
+    ]);
+    const stillExists = payload.instances.some(item => String(item.port) === previous && !item.current);
+    select.value = stillExists ? previous : "new";
   }
 }
 
-async function handleServerShutdown() {
-  const button = $("#server-shutdown-btn");
-  if (!button || !window.confirm("Остановить этот экземпляр Pbot и его автоматику? Остальные экземпляры продолжат работу.")) {
-    return;
+function showStoppedPanel() {
+  state.serverStopped = true;
+  pausePanelRequests();
+  for (const node of document.querySelectorAll("#auth-gate textarea, #auth-gate input, .auth-card textarea, .auth-card input")) node.value = "";
+  document.title = "Pbot остановлен";
+  document.body.classList.add("pbot-stopped");
+  const port = location.port;
+  $("#pbot-restart-note").textContent = port === "4311"
+    ? "Чтобы вернуться, запустите start-ui.bat из этой же папки."
+    : `Чтобы вернуться, откройте «Система» в работающей панели и выберите экземпляр на порту ${port}.`;
+  $("#pbot-stopped").hidden = false;
+  $("#pbot-reconnect").focus();
+}
+
+async function reconnectStoppedPanel() {
+  const button = $("#pbot-reconnect");
+  if (button.disabled) return;
+  button.disabled = true;
+  try {
+    const response = await fetch("/api/meta", { cache: "no-store", signal: AbortSignal.timeout(3000) });
+    const data = (await response.json()).data;
+    if (!response.ok || !data?.instance || (state.instanceId && data.instance.instanceId !== state.instanceId)) {
+      throw new Error("instance unavailable");
+    }
+    location.reload();
+  } catch {
+    const status = $("#pbot-stopped-status");
+    status.textContent = "Этот экземпляр ещё недоступен. Сначала запустите его.";
+    status.hidden = false;
+    button.disabled = false;
   }
+}
+
+async function handleServerShutdown(event) {
+  const button = event.currentTarget;
+  if (button.disabled || !window.confirm(`Остановить Pbot на порту ${location.port} и его автоматику? Остальные экземпляры продолжат работу.`)) return;
 
   const originalLabel = button.textContent;
   button.disabled = true;
-  button.textContent = "Stopping...";
+  button.textContent = "Останавливаю…";
   setServerStatus("stopping server", "busy");
 
   try {
-    await apiRequest("POST", "/api/system/shutdown");
+    await apiRequest("POST", "/api/system/shutdown", { instanceId: state.instanceId });
     appendLog("Server shutdown", "The local server is stopping");
     setServerStatus("server stopped", "ok");
+    showStoppedPanel();
     window.setTimeout(() => window.close(), 400);
   } catch (error) {
     button.disabled = false;
     button.textContent = originalLabel;
     setServerStatus("server shutdown error", "error");
     appendLog("Server shutdown failed", error.message || "error");
+    if (state.authGateActive) setAuthGateMessage(error.message || "Не удалось остановить Pbot.", "error");
   }
 }
 
@@ -5608,21 +5982,6 @@ function setServerStatus(text, tone = "ok") {
   setTextIfChanged(node, stableText);
   node.dataset.tone = stableTone;
   setTextIfChanged(activity, tone === "error" ? text : "Подключено");
-}
-
-function selectedSources() {
-  return [...document.querySelectorAll('input[name="friends-source"]:checked')].map((input) => input.value);
-}
-
-function populateSourcePicks() {
-  const markup = SOURCE_OPTIONS.map((item, index) => `
-    <label class="source-chip">
-      <input type="checkbox" name="friends-source" value="${item.key}" ${index < 4 ? "checked" : ""}>
-      <span>${escapeHtml(item.label)}</span>
-    </label>
-  `).join("");
-
-  $("#friends-source-picks").innerHTML = markup;
 }
 
 function initializeDrawerNavigation() {
@@ -5683,6 +6042,14 @@ function bindAuthMethodTabs() {
   });
 }
 
+function showWorkspaceStart() {
+  const menu = $("#main-menu");
+  const workspace = $("#workspace");
+  if (workspace && menu && workspace.getBoundingClientRect().top < menu.getBoundingClientRect().bottom) {
+    workspace.scrollIntoView({ block: "start" });
+  }
+}
+
 function bindTabs() {
   const buttons = [...document.querySelectorAll(".tab-button")];
   const panels = [...document.querySelectorAll(".tab-panel")];
@@ -5715,8 +6082,11 @@ function bindTabs() {
       buttons.forEach((item) => item.classList.toggle("is-active", item === button));
       panels.forEach((panel) => panel.classList.toggle("is-active", panel.dataset.panel === tab));
       sync();
+      showWorkspaceStart();
       syncJournalContext(tab === "misc" && state.activeMiscSection === "events" ? "events" : tab);
-      void loadActiveTabPage(tab).catch(() => null);
+      void loadActiveTabPage(tab).then(() => {
+        if (tab === "about" && !state.aboutSponsorFriendStatusesLoaded) return refreshAboutSponsorFriendStatuses();
+      }).catch(() => null);
       if (tab === "system") void refreshInstanceList().catch(() => {});
       const eventsSectionActive = tab === "misc" && state.activeMiscSection === "events";
       if (!eventsSectionActive && state.letsCookPollTimerId) {
@@ -5768,7 +6138,7 @@ function normalizeAboutSponsorTier(value) {
   return aliases[normalized] || null;
 }
 
-function normalizeAboutSponsors(payload) {
+function normalizeAboutSponsors(payload, previousNames = new Map()) {
   const source = Array.isArray(payload)
     ? payload
     : payload && Array.isArray(payload.sponsors)
@@ -5779,14 +6149,16 @@ function normalizeAboutSponsors(payload) {
 
   for (const item of source) {
     const userId = String(item && (item.userId ?? item.gameUserId ?? item.id) || "").trim();
-    const nickname = String(item && (item.nickname ?? item.displayName ?? item.nick) || "").trim()
+    const rawName = String(item && (item.nickname ?? item.displayName ?? item.nick) || "").trim()
       || `ID ${userId}`;
     const tier = normalizeAboutSponsorTier(item && (item.tier ?? item.level));
+    const savedName = /^ID \d+$/.test(rawName) && previousNames.get(userId);
+    const nickname = savedName || rawName;
     if (!/^\d+$/.test(userId) || !nickname || !tier || seen.has(userId)) {
       continue;
     }
     seen.add(userId);
-    sponsors.push({ userId, nickname, tier });
+    sponsors.push({ userId, nickname, tier, nameCached: Boolean(savedName || item.nameCached) });
   }
 
   return sponsors.sort((left, right) => {
@@ -5796,6 +6168,7 @@ function normalizeAboutSponsors(payload) {
 }
 
 function aboutSponsorStatusMeta(status) {
+  if (status === "profile-error") return { icon: "?", label: "Ник недоступен. Обновите список.", disabled: true };
   if (status === "profile-loading") {
     return { icon: "…", label: "Загружаем ник", disabled: true };
   }
@@ -5805,16 +6178,18 @@ function aboutSponsorStatusMeta(status) {
   if (status === "friend") {
     return { icon: "✓", label: "Уже в друзьях", disabled: true };
   }
+  if (status === "full") return { icon: "−", label: "У игрока уже 5 000 друзей", disabled: true };
   if (status === "requested") {
     return { icon: "↗", label: "Заявка отправлена", disabled: true };
   }
   if (status === "incoming") {
-    return { icon: "↙", label: "Есть входящая заявка", disabled: true };
+    return { icon: "↙", label: "Открыть во входящих заявках", disabled: false };
   }
   if (status === "loading") {
     return { icon: "…", label: "Отправляем заявку", disabled: true };
   }
-  return { icon: "+", label: "Добавить в друзья", disabled: false };
+  if (status === "available") return { icon: "+", label: "Добавить в друзья", disabled: false };
+  return { icon: status === "checking" ? "…" : "?", label: status === "checking" ? "Проверяем дружбу" : "Статус дружбы неизвестен. Обновите список.", disabled: true };
 }
 
 let authoritySponsorGlowFrameId = 0;
@@ -5863,14 +6238,14 @@ function handleAuthoritySponsorPointerOut(event) {
   scheduleAuthoritySponsorGlow(card, card.clientWidth / 2, card.clientHeight / 2, 0);
 }
 
-function renderAboutSponsorFilters() {
+function renderAboutSponsorFilters(matches) {
   const target = $("#about-sponsor-filters");
   if (!target) {
     return;
   }
   const counts = new Map(ABOUT_SPONSOR_FILTERS.map((item) => [item.key, 0]));
-  counts.set("all", state.aboutSponsors.length);
-  for (const sponsor of state.aboutSponsors) {
+  counts.set("all", matches.length);
+  for (const sponsor of matches) {
     counts.set(sponsor.tier, (counts.get(sponsor.tier) || 0) + 1);
   }
   target.innerHTML = ABOUT_SPONSOR_FILTERS.map((filter) => {
@@ -5902,28 +6277,46 @@ function renderAboutSponsors() {
   if (!target) {
     return;
   }
-  renderAboutSponsorFilters();
-  const visibleSponsors = state.aboutSponsorFilter === "all"
-    ? state.aboutSponsors
-    : state.aboutSponsors.filter((sponsor) => sponsor.tier === state.aboutSponsorFilter);
-
+  const search = wearableCollectionSearchText($("#about-sponsor-query").value).replace(/^(?:id|[№#])\s*(?=\d)/i, "");
+  const matches = !search ? state.aboutSponsors : state.aboutSponsors.filter(sponsor =>
+    wearableCollectionSearchText(sponsor.nickname).includes(search) || String(sponsor.userId).includes(search));
+  renderAboutSponsorFilters(matches);
+  const visibleSponsors = matches.filter(sponsor =>
+    state.aboutSponsorFilter === "all" || sponsor.tier === state.aboutSponsorFilter);
+  const checking = state.aboutSponsorFriendStatusesLoading || Boolean(state.aboutSponsorsLoadPromise);
+  const unknown = visibleSponsors.some(sponsor => !state.aboutSponsorFriendStatuses.get(sponsor.userId)
+    || state.aboutSponsorFriendStatuses.get(sponsor.userId) === "unknown");
+  $("#about-sponsors-refresh").disabled = checking;
+  const retrying = Boolean(state.aboutSponsorsRetryTimer || state.aboutSponsorsLoadPromise);
+  const notices = [];
+  if (state.aboutSponsorsLoadError || state.aboutSponsorsStale) {
+    notices.push(state.aboutSponsors.length || state.aboutSponsorsStale ? "Показан сохранённый список" : "Список недоступен");
+  }
+  if (visibleSponsors.some(s => s.nameCached)) notices.push("Часть ников из кеша");
+  if (!retrying && visibleSponsors.some(s => /^ID \d+$/.test(s.nickname))) notices.push("Не все ники доступны");
+  if (unknown) notices.push("Для части игроков статус дружбы неизвестен");
+  $("#about-sponsors-status").textContent = checking ? "Обновляем список…"
+    : notices.join(" · ") || `Игроков: ${formatNumber(visibleSponsors.length)}`;
   if (visibleSponsors.length === 0) {
-    target.innerHTML = '<div class="about-sponsors-empty">Пока никто не подогрел проект</div>';
+    const message = state.aboutSponsorsLoadError && !state.aboutSponsors.length ? "Не удалось получить список. Повторите обновление."
+      : checking ? "Загрузка…" : search || state.aboutSponsorFilter !== "all"
+        ? "Никого не нашли. Проверьте ник, ID или выбранную категорию." : "Пока никто не подогрел проект";
+    target.innerHTML = `<div class="about-sponsors-empty">${escapeHtml(message)}</div>`;
     return;
   }
 
   target.innerHTML = visibleSponsors.map((sponsor) => {
     const tier = ABOUT_SPONSOR_TIERS[sponsor.tier];
     const nicknameResolved = !/^ID \d+$/.test(String(sponsor.nickname || ""));
-    const sponsorName = nicknameResolved ? sponsor.nickname : "Загружаем ник…";
+    const sponsorName = nicknameResolved ? sponsor.nickname : retrying ? "Загружаем ник…" : "Ник недоступен";
     const selfUserId = String(state.auth && state.auth.auth && state.auth.auth.selfUserId || "");
     const status = !nicknameResolved
-      ? "profile-loading"
+      ? retrying ? "profile-loading" : "profile-error"
       : selfUserId && sponsor.userId === selfUserId
       ? "self"
       : state.aboutSponsorInvitesRunning.has(sponsor.userId)
       ? "loading"
-      : state.aboutSponsorFriendStatuses.get(sponsor.userId) || "available";
+      : checking ? "checking" : state.aboutSponsorFriendStatuses.get(sponsor.userId) || "unknown";
     const statusMeta = aboutSponsorStatusMeta(status);
     const authorityEffects = sponsor.tier === "authority"
       ? '<span class="about-sponsor-authority-border-glow" aria-hidden="true"></span><span class="about-sponsor-authority-glare" aria-hidden="true"></span>'
@@ -5951,18 +6344,18 @@ function renderAboutSponsors() {
 }
 
 function hasUnresolvedAboutSponsorNames() {
-  return state.aboutSponsors.some((sponsor) => /^ID \d+$/.test(String(sponsor.nickname || "")));
+  return state.aboutSponsors.some((sponsor) => sponsor.nameCached || /^ID \d+$/.test(String(sponsor.nickname || "")));
 }
 
 function scheduleAboutSponsorsRetry() {
-  if (!hasUnresolvedAboutSponsorNames() || state.aboutSponsorsRetryTimer || state.aboutSponsorsRetryCount >= 6) {
+  if (state.authGateActive || !hasUnresolvedAboutSponsorNames() || state.aboutSponsorsRetryTimer || state.aboutSponsorsRetryCount >= 3) {
     return;
   }
   const delayMs = Math.min(15_000, 2_000 * (state.aboutSponsorsRetryCount + 1));
   state.aboutSponsorsRetryCount += 1;
   state.aboutSponsorsRetryTimer = window.setTimeout(() => {
     state.aboutSponsorsRetryTimer = null;
-    void loadAboutSponsors({ force: true }).catch(() => {});
+    void loadAboutSponsors({ force: true }).then(refreshAboutSponsorFriendStatuses).catch(() => {});
   }, delayMs);
 }
 
@@ -5974,40 +6367,48 @@ async function loadAboutSponsors(options = {}) {
     return state.aboutSponsorsLoadPromise;
   }
 
+  if (options.refresh) {
+    clearTimeout(state.aboutSponsorsRetryTimer);
+    state.aboutSponsorsRetryTimer = null;
+    state.aboutSponsorsRetryCount = 0;
+  }
   state.aboutSponsorsLoadPromise = (async () => {
     let loadError = null;
     try {
-      const payload = await apiRequest("GET", "/api/about/sponsors");
+      const payload = options.refresh ? await apiRequest("GET", "/api/about/sponsors?refresh=1")
+        : await apiRequest("GET", "/api/about/sponsors");
+      const previousIds = new Set(state.aboutSponsors.map(sponsor => sponsor.userId));
       const previousNames = new Map(state.aboutSponsors
         .filter((sponsor) => !/^ID \d+$/.test(String(sponsor.nickname || "")))
         .map((sponsor) => [sponsor.userId, sponsor.nickname]));
-      state.aboutSponsors = normalizeAboutSponsors(payload).map((sponsor) => ({
-        ...sponsor,
-        nickname: /^ID \d+$/.test(sponsor.nickname) && previousNames.has(sponsor.userId)
-          ? previousNames.get(sponsor.userId)
-          : sponsor.nickname,
-      }));
-      state.aboutSponsorFriendStatusesLoaded = false;
+      state.aboutSponsors = normalizeAboutSponsors(payload, previousNames);
+      if (options.refresh || previousIds.size !== state.aboutSponsors.length
+        || state.aboutSponsors.some(sponsor => !previousIds.has(sponsor.userId))) {
+        state.aboutSponsorFriendStatusesLoaded = false;
+      }
+      state.aboutSponsorsStale = payload?.stale === true;
       state.aboutSponsorsLoadError = null;
     } catch (error) {
       loadError = error;
       state.aboutSponsorsLoadError = error;
-      state.aboutSponsors = [];
       appendDiagnosticError("system", error);
     } finally {
       state.aboutSponsorsLoaded = true;
       state.aboutSponsorsLoadPromise = null;
-      renderAboutSponsors();
       if (hasUnresolvedAboutSponsorNames()) {
         scheduleAboutSponsorsRetry();
       } else {
+        clearTimeout(state.aboutSponsorsRetryTimer);
+        state.aboutSponsorsRetryTimer = null;
         state.aboutSponsorsRetryCount = 0;
       }
+      renderAboutSponsors();
     }
     if (loadError) throw loadError;
     return state.aboutSponsors;
   })();
 
+  renderAboutSponsors();
   return state.aboutSponsorsLoadPromise;
 }
 
@@ -6020,17 +6421,21 @@ async function refreshAboutSponsorFriendStatuses() {
     return;
   }
   state.aboutSponsorFriendStatusesLoading = true;
+  const account = friendAccountId();
+  renderAboutSponsors();
   try {
-    const ids = state.aboutSponsors.map((sponsor) => sponsor.userId).join(",");
-    const payload = await apiRequest("GET", `/api/friends/status?ids=${encodeURIComponent(ids)}`);
-    const statuses = payload && payload.statuses && typeof payload.statuses === "object"
-      ? payload.statuses
-      : {};
-    state.aboutSponsorFriendStatuses = new Map(
-      Object.entries(statuses).map(([userId, status]) => [String(userId), String(status)]),
-    );
+    const statuses = new Map();
+    const ids = state.aboutSponsors.map(sponsor => sponsor.userId);
+    for (let offset = 0; offset < ids.length; offset += 250) {
+      const batch = ids.slice(offset, offset + 250).join(",");
+      const payload = await apiRequest("GET", `/api/friends/status?ids=${encodeURIComponent(batch)}`);
+      if (account !== friendAccountId()) return;
+      for (const [userId, status] of Object.entries(payload?.statuses || {})) statuses.set(userId, String(status));
+    }
+    state.aboutSponsorFriendStatuses = statuses;
     state.aboutSponsorFriendStatusesLoaded = true;
   } catch (error) {
+    if (account === friendAccountId()) state.aboutSponsorFriendStatuses.clear();
     appendDiagnosticError("friends", error);
   } finally {
     state.aboutSponsorFriendStatusesLoading = false;
@@ -6049,18 +6454,38 @@ async function handleAboutSponsorInvite(event) {
     return;
   }
 
+  const account = friendAccountId();
+  const status = state.aboutSponsorFriendStatuses.get(userId);
+  if (!account || !state.aboutSponsorFriendStatusesLoaded || state.aboutSponsorFriendStatusesLoading) return;
+  if (status === "incoming") {
+    $("#friends-tab-trigger").click();
+    showFriendView("requests", "incoming");
+    resetDirectoryFields();
+    $("#player-directory-search").value = "ID " + userId;
+    changeDirectoryFilters();
+    return;
+  }
+  if (status !== "available" || account === userId) return;
   state.aboutSponsorInvitesRunning.add(userId);
   renderAboutSponsors();
   try {
     const payload = await apiRequest("POST", "/api/friends/invite-users", {
       source: "about_sponsors",
+      expectedAccountId: account,
       max: 1,
       delayMs: 0,
       excludeSelf: true,
       targets: [{ userId: sponsor.userId, nickname: sponsor.nickname }],
     });
+    if (account !== friendAccountId()) return;
     const result = Array.isArray(payload.results) ? payload.results[0] : null;
-    if (Number(payload.skippedExisting || 0) > 0) {
+    if (Number(payload.skippedIncoming) > 0) {
+      state.aboutSponsorFriendStatuses.set(userId, "incoming");
+    } else if (payload.skippedFull) {
+      state.aboutSponsorFriendStatuses.set(userId, "full");
+    } else if (Number(payload.skippedSent) > 0) {
+      state.aboutSponsorFriendStatuses.set(userId, "requested");
+    } else if (Number(payload.skippedExisting || 0) > 0) {
       state.aboutSponsorFriendStatuses.set(userId, "friend");
     } else if (result && result.ok) {
       state.aboutSponsorFriendStatuses.set(userId, "requested");
@@ -6077,6 +6502,16 @@ async function handleAboutSponsorInvite(event) {
 }
 
 function initializeAboutSponsors() {
+  $("#about-sponsor-query").addEventListener("input", renderAboutSponsors);
+  $("#about-sponsors-refresh").addEventListener("click", async event => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    try {
+      await loadAboutSponsors({ force: true, refresh: true });
+      await refreshAboutSponsorFriendStatuses();
+    } catch { /* The list includes a retry action when unavailable. */ }
+    finally { button.disabled = false; }
+  });
   $("#about-sponsor-filters")?.addEventListener("click", (event) => {
     const button = event.target.closest("[data-about-sponsor-filter]");
     if (!button) {
@@ -6162,40 +6597,21 @@ function initializeMiscSectionDropdown() {
     titlePrefix: "Разное",
     onSelect(selectedSection) {
       state.activeMiscSection = selectedSection;
+      if ($("#misc-tab-trigger").classList.contains("is-active")) showWorkspaceStart();
       syncJournalContext(selectedSection === "events" ? "events" : "misc");
       if (selectedSection !== "events" && state.letsCookPollTimerId) {
         clearTimeout(state.letsCookPollTimerId);
         state.letsCookPollTimerId = null;
       }
       if (state.pageLoadingEnabled) {
-        void ensurePageLoaded(miscSectionPageKey(selectedSection)).catch(() => null);
+        // A game may have earned or spent matches since the last visit.
+        if (selectedSection === "bags" && state.bagsFamily === "games") getPageLoadEntry("bags").loadedAt = null;
+        void ensurePageLoaded(miscSectionPageKey(selectedSection), { refreshIfStale: true }).catch(() => null);
       }
     },
   });
 }
 
-function initializeFriendsSectionDropdown() {
-  initializeSectionDropdown({
-    dropdownSelector: "#friends-tab-dropdown",
-    triggerSelector: "#friends-tab-trigger",
-    toggleSelector: "#friends-tab-toggle",
-    triggerLabelSelector: "#friends-tab-label",
-    menuSelector: "#friends-section-menu",
-    itemSelector: "[data-friends-section]",
-    panelSelector: ".friends-section-panel",
-    sectionDataKey: "friendsSection",
-    defaultSection: "friends",
-    defaultLabel: "Друзья",
-    titlePrefix: "Друзья",
-    onSelect(selectedSection) {
-      state.activeFriendsSection = selectedSection;
-      if (state.pageLoadingEnabled) {
-        const key = selectedSection === "damage" ? "friends-damage" : "friends-main";
-        void ensurePageLoaded(key).catch(() => null);
-      }
-    },
-  });
-}
 
 function renderInteractionTypes() {
   const select = $("#friends-action-type");
@@ -6221,20 +6637,8 @@ function updateFriendsActionNote() {
   const action = $("#friends-action-type").value;
   const meta = INTERACTION_ACTION_META[action];
   $("#friends-action-note").textContent = meta
-    ? meta.note
-    : "Цели выбираются из топ-10 000 по недельному урону.";
-}
-
-function collectFriendsOptions() {
-  return {
-    limit: Number($("#friends-collect-limit").value || 100),
-    max: Number($("#friends-invite-max").value || 50),
-    delayMs: Number($("#friends-invite-delay").value || 0),
-    sources: selectedSources(),
-    excludeSelf: $("#friends-exclude-self").checked,
-    dryRun: false,
-    resetProgress: Boolean($("#friends-reset-progress") && $("#friends-reset-progress").checked),
-  };
+    ? meta.note + (action === "Fight" ? " На всю пачку до " + formatNumber(100 * Number($("#friends-action-count").value || 0)) + " папирос." : "")
+    : "Цели выбираются из списка друзей по авторитету.";
 }
 
 function readOptionalNumberInput(selector) {
@@ -6256,41 +6660,49 @@ function collectFriendsCriteriaOptions() {
 
 function collectFriendsBatchOptions() {
   return {
-    max: Number($("#friends-invite-max").value || 50),
-    delayMs: Number($("#friends-invite-delay").value || 0),
-    dryRun: false,
+    max: Number($("#friends-accept-max").value),
+    delayMs: Number($("#friends-maintenance-delay").value || 0),
     ...collectFriendsCriteriaOptions(),
   };
 }
 
 function collectFriendsCleanupOptions() {
   return {
-    max: Number($("#friends-cleanup-max").value || 50),
-    delayMs: Number($("#friends-invite-delay").value || 0),
-    dryRun: false,
-    ...collectFriendsCriteriaOptions(),
+    minTalents: readOptionalNumberInput("#friends-cleanup-talents"),
+    minAuthority: readOptionalNumberInput("#friends-cleanup-authority"),
+    minWeeklyDamage: $("#friends-cleanup-damage").disabled ? null : readOptionalNumberInput("#friends-cleanup-damage"),
+    delayMs: Math.max(600, Number($("#friends-cleanup-delay").value) || 600),
+    max: Number($("#friends-cleanup-max").value),
+    forceRefresh: !$("#friends-force-refresh").disabled && $("#friends-force-refresh").checked,
   };
 }
 
 function collectFriendsActionOptions() {
   return {
-    max: Number($("#friends-action-count").value || 100),
+    max: Number($("#friends-action-count").value),
     delayMs: Number($("#friends-action-delay").value || 0),
     type: $("#friends-action-type").value,
     dryRun: false,
   };
 }
 
+function showWalletFreshness(stale = false) {
+  state.economyStale = stale;
+  if (state.activeMiscSection === "events") Season.render();
+  renderProfileStatus();
+  renderVorkutaBalance();
+  const time = state.economy?.updatedAt;
+  const note = $("#wallet-updated");
+  setTextIfChanged(note, stale
+    ? time ? `Последние данные · ${formatDate(time)}` : "Балансы временно недоступны"
+    : time ? `Обновлено в ${formatJournalEntryTime(time)}` : "Балансы загружены");
+  note.classList.toggle("is-stale", stale);
+  $("#wallet-retry").hidden = !stale;
+}
+
 function renderEconomyStatus(payload) {
   state.economy = payload;
-  setTextIfChanged(
-    $("#wallet-updated"),
-    payload.stale
-      ? `Сохранённые данные · ${payload.updatedAt ? formatDate(payload.updatedAt) : "время неизвестно"}`
-      : payload.updatedAt
-        ? "В реальном времени · обновление каждые 15 сек."
-        : "Балансы загружены",
-  );
+  showWalletFreshness(Boolean(payload.stale));
   renderAllCurrencies();
   renderBossTalents(payload.talents);
   renderPrisonAutomationProgress();
@@ -6298,6 +6710,7 @@ function renderEconomyStatus(payload) {
 }
 
 function renderEconomyUnavailable() {
+  showWalletFreshness(true);
   if (state.economy) {
     return;
   }
@@ -6315,90 +6728,8 @@ function renderEconomyUnavailable() {
   }
 }
 
-function renderFriendsCollectedLegacy(payload) {
-  state.friendsCollected = payload;
-  $("#self-user-id").textContent = payload.selfUserId || "—";
-
-  const collected = payload.collected;
-  const progress = state.friendsResult && state.friendsResult.progress
-    ? state.friendsResult.progress
-    : null;
-  const processedSet = new Set(
-    progress && Array.isArray(progress.processedUserIds)
-      ? progress.processedUserIds.map((value) => String(value))
-      : [],
-  );
-  const nextSet = new Set(
-    progress && Array.isArray(progress.nextUserIds)
-      ? progress.nextUserIds.map((value) => String(value))
-      : [],
-  );
-  const resolveProgressStatus = (userId) => {
-    const key = String(userId);
-    if (processedSet.has(key)) {
-      return buildBadge("processed", "success");
-    }
-    if (nextSet.has(key)) {
-      return buildBadge("next", "neutral");
-    }
-    if (progress) {
-      return buildBadge("pending", "neutral");
-    }
-    return "—";
-  };
-  const perSource = Object.entries(collected.sources).map(([key, value]) => ({
-    label: key,
-    value: formatNumber(value.total),
-  }));
-
-  renderStatGrid($("#friends-summary"), [
-    { label: "Unique IDs", value: formatNumber(collected.uniqueIds.total) },
-    ...perSource.slice(0, 5),
-  ]);
-
-  $("#friends-collected-body").innerHTML = collected.uniqueIds.values.slice(0, 40).map((item) => `
-    <tr>
-      <td>${escapeHtml(item.userId)}</td>
-      <td>${escapeHtml(item.nickname || "—")}</td>
-      <td>${escapeHtml(item.sources.join(", "))}</td>
-      <td>${escapeHtml(item.bestRank ?? "—")}</td>
-      <td>${resolveProgressStatus(item.userId)}</td>
-    </tr>
-  `).join("");
-}
-
-function renderFriendsCollected(payload) {
-  state.friendsCollected = payload;
-  $("#self-user-id").textContent = payload.selfUserId || "-";
-
-  const collected = payload && payload.collected ? payload.collected : { uniqueIds: { total: 0 } };
-  renderStatGrid($("#friends-summary"), [
-    { label: "Найдено новых ID", value: formatNumber(collected.uniqueIds.total) },
-  ]);
-}
-
-function renderFriendsActionSummary(payload = state.friendsSummary) {
-  const target = $("#friends-action-summary");
-  if (!target) {
-    return;
-  }
-  const summary = payload || {};
-  const items = [
-    { label: "Друзей", value: summary.friendsTotal === null || summary.friendsTotal === undefined ? "-" : formatNumber(summary.friendsTotal) },
-  ];
-  if (summary.authorityProfilesTotal !== undefined && summary.authorityProfilesTotal !== null) {
-    items.push({ label: "Профилей загружено", value: formatNumber(summary.authorityProfilesTotal) });
-  }
-  if (summary.authorityProfilesMissing !== undefined && summary.authorityProfilesMissing !== null) {
-    items.push({ label: "Без данных", value: formatNumber(summary.authorityProfilesMissing) });
-  }
-  if (summary.refreshedAt) {
-    items.push({ label: "Обновлено", value: formatDate(summary.refreshedAt) });
-  }
-  renderStatGrid(target, items);
-}
-
 function formatBatchDuration(value) {
+  if (value == null) return "—";
   const ms = Number(value);
   if (!Number.isFinite(ms) || ms < 0) {
     return "-";
@@ -6407,6 +6738,8 @@ function formatBatchDuration(value) {
     return `${Math.round(ms)} мс`;
   }
   const seconds = Math.ceil(ms / 1000);
+  if (seconds >= 86_400) return `${Math.floor(seconds / 86_400)} д. ${Math.floor(seconds / 3600) % 24} ч.`;
+  if (seconds >= 3600) return `${Math.floor(seconds / 3600)} ч. ${Math.floor(seconds / 60) % 60} мин.`;
   if (seconds < 60) {
     return `${seconds} сек.`;
   }
@@ -6420,7 +6753,8 @@ function renderFriendsBatchProgress(payload) {
   if (targets.length === 0) {
     return;
   }
-  if (!progress) {
+  if (!progress || (progress.listGroup && !["running", "cancelling"].includes(progress.status))
+    || (progress.status === "completed" && ["collect", "profiles", "talents", "beard", "invites"].includes(progress.kind))) {
     targets.forEach((target) => {
       target.innerHTML = "";
     });
@@ -6432,43 +6766,55 @@ function renderFriendsBatchProgress(payload) {
   const ratio = total !== null && total !== undefined && total > 0
     ? Math.min(100, Math.round((completed / total) * 100))
     : 0;
-  const rate = Number(progress.ratePerSecond);
-  const rateLabel = Number.isFinite(rate) && rate > 0
-    ? `${rate.toFixed(2).replace(".", ",")} в сек.`
-    : "измеряется";
-  const profileProgress = progress.profilePagesTotal
-    ? `${formatNumber(progress.profilePagesLoaded || 0)} / ${formatNumber(progress.profilePagesTotal)}`
-    : progress.profilePagesLoaded
-      ? formatNumber(progress.profilePagesLoaded)
-      : "-";
-  const kindLabel = FRIENDS_BATCH_KIND_LABELS[progress.kind] || translateUiText(progress.kind || "Массовая операция");
-  const stageLabel = FRIENDS_BATCH_STAGE_LABELS[progress.stage] || translateUiText(progress.stage || "Подготовка");
-  const statusLabel = FRIENDS_BATCH_STATUS_LABELS[progress.status] || translateUiText(progress.status || "Выполняется");
-  const isIndeterminate = progress.status === "running" && (total === null || total === undefined);
+  const kindLabel = FRIENDS_BATCH_KIND_LABELS[progress.kind] || "Друзья";
+  const stageLabel = progress.achievements && progress.stage === "Reading talents"
+    ? "Чтение достижений и талантов" : FRIENDS_BATCH_STAGE_LABELS[progress.stage] || "Подготовка";
+  const running = progress.status === "running";
+  const statusLabel = FRIENDS_BATCH_STATUS_LABELS[progress.status] || "Выполняется";
+  const isIndeterminate = running && total == null;
+  const notes = [];
+  if (total != null) notes.push((progress.listGroup ? "Списков " : "Обработано ") + formatNumber(completed) + " из " + formatNumber(total));
+  if (["talents", "beard"].includes(progress.kind) && completed >= 2 && progress.ratePerSecond) {
+    notes.push("Скорость " + progress.ratePerSecond.toLocaleString("ru-RU", { maximumFractionDigits: 2 })
+      + (progress.kind === "beard" ? " профилей/с" : " дел/с"));
+  }
+  if (progress.listGroup) {
+    if (progress.currentSource) notes.push(progress.currentSource.startsWith("guild:") ? "Составы бригад" : friendSourceLabel(progress.currentSource));
+  } else if (progress.total != null) {
+    if (progress.okCount) notes.push("Успешно " + formatNumber(progress.okCount));
+    if (progress.failCount) notes.push((["talents", "beard"].includes(progress.kind) ? "Нет данных " : "Ошибок ") + formatNumber(progress.failCount));
+    if (progress.skippedCount) notes.push("Пропущено " + formatNumber(progress.skippedCount));
+  } else {
+    if (progress.talentTotalsLoaded) notes.push("Проверено личных дел " + formatNumber(progress.talentTotalsLoaded));
+    else if (progress.incomingRequestsLoaded) notes.push("Получено заявок " + formatNumber(progress.incomingRequestsLoaded));
+    else if (progress.authorityProfilesTotal) notes.push("Проверено друзей " + formatNumber(progress.authorityProfilesTotal));
+    else if (progress.profilePagesLoaded) notes.push("Просмотрено страниц " + formatNumber(progress.profilePagesLoaded));
+    if (progress.currentSource) notes.push(friendSourceLabel(progress.currentSource));
+  }
+  if (running && !progress.listGroup && progress.estimatedRemainingMs > 0) notes.push("Осталось ≈ " + formatBatchDuration(progress.estimatedRemainingMs));
   const markup = `
-    <div class="friends-batch-head">
-      <strong>${escapeHtml(kindLabel)}</strong>
-      ${buildBadge(statusLabel, progress.status === "failed" ? "danger" : progress.status === "completed" ? "success" : "neutral")}
-      ${progress.status === "running" ? `<button class="text-button text-button-danger" type="button" data-friends-batch-cancel="${progress.id}">Отменить</button>` : ""}
-    </div>
-    <p>${escapeHtml(stageLabel)}${progress.currentTarget ? ` · цель #${escapeHtml(progress.currentTarget)}` : ""}</p>
     <div class="friends-batch-track${isIndeterminate ? " is-indeterminate" : ""}" role="progressbar" aria-label="Прогресс массовой операции" aria-valuemin="0" aria-valuemax="100"${isIndeterminate ? "" : ` aria-valuenow="${ratio}"`}><span style="width:${isIndeterminate ? 36 : ratio}%"></span></div>
-    <div class="friends-batch-meta">
-      <span>${total === null || total === undefined ? "Подготовка списка" : `Обработано ${formatNumber(completed)} из ${formatNumber(total)}`}</span>
-      <span>Успешно ${formatNumber(progress.okCount || 0)} · ошибок ${formatNumber(progress.failCount || 0)}</span>
-      <span>Скорость: ${rateLabel}</span>
-      <span>Осталось: ${formatBatchDuration(progress.estimatedRemainingMs)}</span>
-      ${progress.friendsTotal !== null && progress.friendsTotal !== undefined ? `<span>Друзей: ${formatNumber(progress.friendsTotal)}</span>` : ""}
-      ${progress.profilePagesLoaded ? `<span>Запросов страниц: ${profileProgress}</span>` : ""}
-      ${progress.profileScanPage !== null && progress.profileScanPage !== undefined && progress.profileLastPage !== null && progress.profileLastPage !== undefined ? `<span>Проверяется страница ${formatNumber(progress.profileScanPage + 1)} из ${formatNumber(progress.profileLastPage + 1)}, с конца</span>` : ""}
-      ${progress.incomingRequestsLoaded !== null && progress.incomingRequestsLoaded !== undefined ? `<span>Заявок найдено: ${formatNumber(progress.incomingRequestsLoaded)}</span>` : ""}
-      ${progress.talentTotalsTotal !== null && progress.talentTotalsTotal !== undefined ? `<span>Таланты проверены: ${formatNumber(progress.talentTotalsLoaded || 0)} из ${formatNumber(progress.talentTotalsTotal)}</span>` : ""}
-      ${(progress.talentTotalsTotal === null || progress.talentTotalsTotal === undefined) && progress.talentTotalsLoaded ? `<span>Личных дел проверено: ${formatNumber(progress.talentTotalsLoaded)}</span>` : ""}
-    </div>
+    <div class="friends-batch-meta">${notes.map((text) => `<span>${escapeHtml(text)}</span>`).join("")}</div>
     ${progress.error ? `<p class="friends-batch-error">${escapeHtml(translateUiText(progress.error))}</p>` : ""}
   `;
   targets.forEach((target) => {
-    target.innerHTML = markup;
+    // Keep the stop control mounted through polling, including between
+    // pointerdown and click. Results are already in the current task.
+    if (progress.status === "completed") {
+      target.replaceChildren();
+      return;
+    }
+    const header = target.querySelector(".friends-batch-head");
+    const key = String(progress.id) + "-" + progress.status;
+    if (header?.dataset.batch !== key) {
+      target.innerHTML = `<div class="friends-batch-head" data-batch="${escapeHtml(key)}">
+        <strong></strong>
+        ${running ? `<button class="text-button text-button-danger" type="button" data-friends-batch-cancel="${Number(progress.id)}">Остановить</button>`
+          : buildBadge(statusLabel, progress.status === "failed" ? "danger" : "neutral")}
+      </div><div class="friends-batch-info"></div>`;
+    }
+    target.querySelector(".friends-batch-head strong").textContent = running ? stageLabel : kindLabel;
+    target.querySelector(".friends-batch-info").innerHTML = markup;
   });
 }
 
@@ -6489,541 +6835,36 @@ function renderFriendsResult(payload) {
   }
 }
 
-function formatDamageValue(value) {
-  if (value === null || value === undefined || value === "") {
-    return "-";
-  }
-  return formatNumber(value);
-}
-
-function formatDamageShare(value) {
-  const numeric = Number(value);
-  if (!Number.isFinite(numeric)) {
-    return "-";
-  }
-  return `${numeric.toFixed(2)}%`;
-}
-
-function formatDamageSnapshotRef(snapshot) {
-  if (!snapshot) {
-    return "-";
-  }
-  const parts = [];
-  if (snapshot.generatedAt) {
-    const date = new Date(snapshot.generatedAt);
-    parts.push(Number.isNaN(date.getTime())
-      ? String(snapshot.generatedAt)
-      : date.toLocaleString("ru-RU", {
-          day: "2-digit",
-          month: "2-digit",
-          hour: "2-digit",
-          minute: "2-digit",
-        }));
-  }
-  if (snapshot.snapshotKind) {
-    const snapshotKindLabels = {
-      manual: "ручной снимок",
-      hourly: "часовой снимок",
-      boundary: "контрольный снимок",
-      startup: "снимок при запуске",
-    };
-    parts.push(snapshotKindLabels[snapshot.snapshotKind] || translateUiText(String(snapshot.snapshotKind).replaceAll("_", " ")));
-  }
-  return parts.length > 0 ? parts.join(" · ") : "-";
-}
-
-function summarizeDamageError(error) {
-  const message = error && error.message ? error.message : String(error || "Неизвестная ошибка");
-  if (message.includes("No baseline damage snapshot")) {
-    return "Нужен контрольный снимок за предыдущий день.";
-  }
-  if (message.includes("No previous damage snapshot")) {
-    return "Нужен более ранний сохранённый снимок.";
-  }
-  if (message.includes("No saved damage snapshot")) {
-    return "Сохранённых снимков урона пока нет.";
-  }
-  if (message.includes("No damage snapshot available")) {
-    return "Доступных снимков урона пока нет.";
-  }
-  return translateUiText(message);
-}
-
-function summarizeDamageCollection(report) {
-  const reason = report && report.collection ? report.collection.reason : null;
-  if (reason === "hourly_baseline_missing") {
-    return "Собираем часовую базу. Корректное сравнение появится через 45–90 минут сохранённой истории.";
-  }
-  if (reason === "daily_baseline_missing") {
-    return "Собираем дневную базу. Оставьте локальный сервер включённым, чтобы сохранить снимок около полуночи.";
-  }
-  return "История урона собирает данные для корректного сравнения.";
-}
-
-function formatDamageWindow(window) {
-  if (!window || !Number.isFinite(Number(window.elapsedMinutes))) {
-    return "-";
-  }
-  const minutes = Math.max(0, Math.round(Number(window.elapsedMinutes)));
-  const hours = Math.floor(minutes / 60);
-  const restMinutes = minutes % 60;
-  return hours > 0 ? `${hours} ч. ${restMinutes} мин.` : `${restMinutes} мин.`;
-}
-
-function getDamageInviteCandidates(period, limit = DAMAGE_INVITE_TOP_LIMIT, scope = state.friendsDamageScope) {
-  const report = state.friendsDamageReports[period];
-  const topKey = scope === "guild" ? "topGuild" : "topAll";
-  const rows = report && report.summary && Array.isArray(report.summary[topKey])
-    ? report.summary[topKey].slice(0, limit)
-    : [];
-  const selfUserId = report && report.selfUserId ? String(report.selfUserId) : "";
-  const seen = new Set();
-  const candidates = [];
-
-  for (const row of rows) {
-    const userId = row && row.userId ? String(row.userId) : "";
-    if (!userId || seen.has(userId) || row.isFriend || (selfUserId && userId === selfUserId)) {
-      continue;
-    }
-    seen.add(userId);
-    candidates.push(row);
-    if (candidates.length >= limit) {
-      break;
-    }
-  }
-
-  return candidates;
-}
-
-function renderDamageTopList(title, rows, metricKey) {
-  const items = Array.isArray(rows) ? rows.slice(0, 5) : [];
-  const content = items.length > 0
-    ? `<ol>${items.map((row) => {
-        const labelParts = [];
-        if (row && row.rank !== null && row.rank !== undefined) {
-          labelParts.push(`#${row.rank}`);
-        }
-        labelParts.push(row && row.nickname ? row.nickname : row && row.userId ? row.userId : "Неизвестный игрок");
-        return `
-          <li>
-            <span>${escapeHtml(labelParts.join(" "))}</span>
-            <strong>${escapeHtml(formatDamageValue(row ? row[metricKey] : null))}</strong>
-          </li>
-        `;
-      }).join("")}</ol>`
-    : '<p class="muted">За этот период урона нет.</p>';
-  return `
-    <section class="friends-damage-toplist">
-      <h4>${escapeHtml(title)}</h4>
-      ${content}
-    </section>
-  `;
-}
-
-function renderFriendsDamagePanel(period, report, error) {
-  const meta = DAMAGE_PERIOD_META[period] || {
-    label: period,
-    metricKey: "deltaDamage",
-  };
-  const isGuildScope = state.friendsDamageScope === "guild";
-  const title = isGuildScope ? `Бригада · ${meta.label.toLowerCase()}` : meta.label;
-  const message = error ? summarizeDamageError(error) : "";
-  const canInviteDamageTop = DAMAGE_PERIOD_ORDER.includes(period);
-  const inviteScope = isGuildScope ? "guild" : "overall";
-  const inviteCandidates = canInviteDamageTop ? getDamageInviteCandidates(period, DAMAGE_INVITE_TOP_LIMIT, inviteScope) : [];
-  const inviteRunning = canInviteDamageTop ? Boolean(state.friendsDamageInviteRunning[period]) : false;
-
-  if (!report || report.available === false) {
-    const collectingMessage = report && report.available === false
-      ? summarizeDamageCollection(report)
-      : message || "Обновите блок после начала сбора истории урона.";
-    return `
-      <article class="mini-card friends-damage-card">
-        <div class="friends-damage-head">
-          <div>
-            <h3>${escapeHtml(title)}</h3>
-            <p>${escapeHtml(report && report.dayKey ? report.dayKey : "Ожидание достаточного периода")}</p>
-          </div>
-          <div class="friends-damage-badges">${buildBadge(error ? "Нет данных" : "Сбор данных", error ? "danger" : "neutral")}</div>
-        </div>
-        <p class="${error ? "friends-damage-error" : "muted"}">${escapeHtml(collectingMessage)}</p>
-      </article>
-    `;
-  }
-
-  const metricKey = meta.metricKey;
-  const summary = report.summary || {};
-  const all = summary.all || {};
-  const friends = summary.friends || {};
-  const guild = summary.guild || {};
-  const self = summary.self || null;
-  const reportGuild = report.guild || {};
-  if (isGuildScope && (!reportGuild.available || !reportGuild.inGuild)) {
-    const unavailableMessage = reportGuild.available
-      ? "Вы сейчас не состоите в бригаде. После вступления обновите статистику."
-      : "Не удалось получить состав бригады. Обновите статистику и повторите попытку.";
-    return `
-      <article class="mini-card friends-damage-card">
-        <div class="friends-damage-head">
-          <div>
-            <h3>${escapeHtml(title)}</h3>
-            <p>${escapeHtml(report.dayKey || "Статус бригады")}</p>
-          </div>
-          <div class="friends-damage-badges">${buildBadge("Недоступно", "neutral")}</div>
-        </div>
-        <p class="muted">${escapeHtml(unavailableMessage)}</p>
-      </article>
-    `;
-  }
-  const subtitleParts = [];
-  if (isGuildScope && reportGuild.name) {
-    subtitleParts.push(reportGuild.name);
-  }
-  if (report.generatedAt) {
-    subtitleParts.push(`обновлено ${formatDate(report.generatedAt)}`);
-  } else if (report.dayKey) {
-    subtitleParts.push(report.dayKey);
-  }
-
-  const badges = [
-    buildBadge(report.complete ? "Полный период" : "Текущий период", report.complete ? "success" : "neutral"),
-    buildBadge(report.reportSource === "live" ? "Данные API" : "Сохранённый снимок", report.reportSource === "live" ? "success" : "neutral"),
-  ];
-  if (report.baselineType) {
-    badges.push(buildBadge(DAMAGE_BASELINE_LABELS[report.baselineType] || "База сравнения", "neutral"));
-  }
-
-  const startLabel = report.baselineType === "weekly_reset_zero"
-    ? "начало недели"
-    : formatDamageSnapshotRef(report.snapshots ? report.snapshots.baseline : null);
-  const endLabel = formatDamageSnapshotRef(report.snapshots ? report.snapshots.end : null);
-  const observedWindow = formatDamageWindow(report.window);
-  const inviteActionMarkup = canInviteDamageTop
-    ? `
-      <div class="friends-damage-invite">
-        <p class="friends-damage-invite-copy">
-          <strong>${escapeHtml(isGuildScope ? `Добавление из топ-${DAMAGE_INVITE_TOP_LIMIT} бригады` : `Добавление из топ-${DAMAGE_INVITE_TOP_LIMIT}`)}</strong>
-          <span>${escapeHtml(
-            inviteRunning
-              ? `Отправляем приглашения: ${inviteCandidates.length}`
-              : inviteCandidates.length > 0
-                ? `Доступно ${isGuildScope ? "участников" : "новых игроков"}: ${inviteCandidates.length}`
-                : isGuildScope ? "Новых участников нет" : "Новых игроков нет"
-          )}</span>
-        </p>
-        <button
-          class="action-button action-button-mini action-button-ghost js-friends-damage-invite"
-          data-period="${escapeHtml(period)}"
-          data-scope="${escapeHtml(inviteScope)}"
-          ${inviteRunning || inviteCandidates.length === 0 ? "disabled" : ""}
-        >${escapeHtml(inviteRunning ? "Добавляю…" : `Добавить ${inviteCandidates.length}`)}</button>
-      </div>
-    `
-    : "";
-  const statsMarkup = isGuildScope
-    ? `
-      <div class="stat-card">
-        <strong>${escapeHtml(formatDamageValue(guild.totalDamage))}</strong>
-        <span>Урон бригады</span>
-      </div>
-      <div class="stat-card">
-        <strong>${escapeHtml(formatDamageShare(guild.sharePct))}</strong>
-        <span>Доля бригады</span>
-      </div>
-      <div class="stat-card">
-        <strong>${escapeHtml(formatDamageValue(self ? self[metricKey] : null))}</strong>
-        <span>Мой урон</span>
-      </div>
-      <div class="stat-card">
-        <strong>${escapeHtml(formatDamageValue(guild.players))}</strong>
-        <span>В рейтинге</span>
-      </div>
-      <div class="stat-card">
-        <strong>${escapeHtml(formatDamageValue(reportGuild.totalMembers))}</strong>
-        <span>Участников в бригаде</span>
-      </div>
-    `
-    : `
-      <div class="stat-card">
-        <strong>${escapeHtml(formatDamageValue(all.totalDamage))}</strong>
-        <span>Общий урон</span>
-      </div>
-      <div class="stat-card">
-        <strong>${escapeHtml(formatDamageValue(friends.totalDamage))}</strong>
-        <span>Урон друзей</span>
-      </div>
-      <div class="stat-card">
-        <strong>${escapeHtml(formatDamageShare(friends.sharePct))}</strong>
-        <span>Доля друзей</span>
-      </div>
-      <div class="stat-card">
-        <strong>${escapeHtml(formatDamageValue(self ? self[metricKey] : null))}</strong>
-        <span>Мой урон</span>
-      </div>
-      <div class="stat-card">
-        <strong>${escapeHtml(formatDamageValue(all.players))}</strong>
-        <span>Игроков</span>
-      </div>
-      <div class="stat-card">
-        <strong>${escapeHtml(formatDamageValue(friends.players))}</strong>
-        <span>Друзей</span>
-      </div>
-    `;
-  const topListsMarkup = isGuildScope
-    ? renderDamageTopList("Топ-5 бригады", summary.topGuild, metricKey)
-    : `${renderDamageTopList("Топ-5 игроков", summary.topAll, metricKey)}${renderDamageTopList("Топ-5 друзей", summary.topFriends, metricKey)}`;
-
-  return `
-    <article class="mini-card friends-damage-card">
-      <div class="friends-damage-head">
-        <div>
-          <h3>${escapeHtml(title)}</h3>
-          <p>${escapeHtml(subtitleParts.join(" · ") || "Отчёт об уроне загружен.")}</p>
-        </div>
-        <div class="friends-damage-badges">${badges.join("")}</div>
-      </div>
-      <div class="friends-damage-window">
-        <span>Период сравнения</span>
-        <div class="friends-damage-window-values">
-          <strong>${escapeHtml(startLabel)}</strong>
-          <b aria-hidden="true">→</b>
-          <strong>${escapeHtml(endLabel)}</strong>
-          ${observedWindow !== "-" ? `<small>${escapeHtml(observedWindow)}</small>` : ""}
-        </div>
-      </div>
-      <div class="stats-grid stats-grid-tight friends-damage-stats">
-        ${statsMarkup}
-      </div>
-      ${message ? `<p class="friends-damage-error">${escapeHtml(message)}</p>` : ""}
-      <div class="friends-damage-toplists">
-        ${topListsMarkup}
-      </div>
-      ${inviteActionMarkup}
-    </article>
-  `;
-}
-
-function renderFriendsDamage() {
-  const isGuildScope = state.friendsDamageScope === "guild";
-  const guildReports = DAMAGE_PERIOD_ORDER
-    .map((period) => state.friendsDamageReports[period])
-    .filter((report) => report && report.guild);
-  const confirmedGuildReport = guildReports.find((report) => report.guild.available && report.guild.inGuild)
-    || guildReports.find((report) => report.guild.available);
-  const isConfirmedWithoutGuild = Boolean(
-    isGuildScope
-    && confirmedGuildReport
-    && !confirmedGuildReport.guild.inGuild,
-  );
-  const summaryItems = [];
-  DAMAGE_PERIOD_ORDER.forEach((period) => {
-    const report = state.friendsDamageReports[period];
-    const meta = DAMAGE_PERIOD_META[period];
-    const summary = report && report.summary ? report.summary : null;
-    if (isGuildScope) {
-      summaryItems.push(
-        {
-          label: meta.guildLabel,
-          value: report && report.available !== false && summary && summary.guild ? formatDamageValue(summary.guild.totalDamage) : "-",
-        },
-        {
-          label: `Доля бригады · ${meta.label.toLowerCase()}`,
-          value: report && report.available !== false && summary && summary.guild ? formatDamageShare(summary.guild.sharePct) : "-",
-        },
-      );
-    } else {
-      summaryItems.push(
-        {
-          label: meta.allLabel,
-          value: report && report.available !== false && summary && summary.all ? formatDamageValue(summary.all.totalDamage) : "-",
-        },
-        {
-          label: meta.friendsLabel,
-          value: report && report.available !== false && summary && summary.friends ? formatDamageValue(summary.friends.totalDamage) : "-",
-        },
-      );
-    }
-  });
-  renderStatGrid($("#friends-damage-summary"), isConfirmedWithoutGuild ? [] : summaryItems);
-  document.querySelectorAll(".friends-damage-scope-button").forEach((button) => {
-    const active = button.dataset.damageScope === state.friendsDamageScope;
-    button.classList.toggle("is-active", active);
-    button.setAttribute("aria-selected", active ? "true" : "false");
-  });
-
-  if (isConfirmedWithoutGuild) {
-    $("#friends-damage-note").textContent = "Вы не состоите в бригаде.";
-    $("#friends-damage-panels").innerHTML = "";
-    return;
-  }
-
-  const latestGeneratedAt = DAMAGE_PERIOD_ORDER
-    .map((period) => state.friendsDamageReports[period] && state.friendsDamageReports[period].generatedAt)
-    .filter(Boolean)
-    .sort()
-    .pop();
-  const errorNotes = DAMAGE_PERIOD_ORDER
-    .filter((period) => state.friendsDamageErrors[period])
-    .map((period) => `${DAMAGE_PERIOD_META[period].label}: ${summarizeDamageError(state.friendsDamageErrors[period])}`);
-  const noteParts = [];
-  if (latestGeneratedAt) {
-    noteParts.push(`Отчёты об уроне обновлены ${formatDate(latestGeneratedAt)}.`);
-  } else {
-    noteParts.push("Отчёты об уроне ещё не загружены.");
-  }
-  if (state.friendsDamageHistory) {
-    const history = state.friendsDamageHistory;
-    if (history.lastCapturedAt) {
-      noteParts.push(`Последний снимок сохранён ${formatDate(history.lastCapturedAt)}; интервал — ${history.intervalMinutes || 15} мин.`);
-    } else if (history.enabled) {
-      noteParts.push(`Сервер сохраняет снимки каждые ${history.intervalMinutes || 15} мин.`);
-    }
-  }
-  if (isGuildScope) {
-    const guildReport = DAMAGE_PERIOD_ORDER
-      .map((period) => state.friendsDamageReports[period])
-      .find((report) => report && report.guild && report.guild.inGuild);
-    if (guildReport && guildReport.guild.name) {
-      noteParts.push(`Бригада «${guildReport.guild.name}»: ${formatNumber(guildReport.guild.totalMembers || 0)} участников.`);
-    }
-  }
-  if (errorNotes.length > 0) {
-    noteParts.push(errorNotes.join(" | "));
-  }
-  $("#friends-damage-note").textContent = noteParts.join(" ");
-  $("#friends-damage-panels").innerHTML = DAMAGE_PERIOD_ORDER
-    .map((period) => renderFriendsDamagePanel(period, state.friendsDamageReports[period], state.friendsDamageErrors[period]))
-    .join("");
-}
-
-async function fetchFriendsDamageIntel() {
-  return apiRequest("POST", "/api/damage/intel", { top: DAMAGE_INVITE_TOP_LIMIT });
-}
-
 async function handleFriendsDamageRefresh({ silent = false, showStatus = true } = {}) {
-  if (showStatus) {
-    setServerStatus("Обновление статистики урона", "busy");
-  }
-
-  let payload = null;
-  let requestError = null;
-  try {
-    payload = await fetchFriendsDamageIntel();
-    state.friendsDamageHistory = payload.history || null;
-    DAMAGE_PERIOD_ORDER.forEach((period) => {
-      state.friendsDamageReports[period] = payload.reports && payload.reports[period] ? payload.reports[period] : null;
-      state.friendsDamageErrors[period] = null;
-    });
-  } catch (error) {
-    requestError = error;
-    DAMAGE_PERIOD_ORDER.forEach((period) => {
-      state.friendsDamageErrors[period] = error;
-    });
-  }
-  renderFriendsDamage();
-
-  const successCount = payload ? DAMAGE_PERIOD_ORDER.length : 0;
-  const failed = requestError ? DAMAGE_PERIOD_ORDER.map((period) => ({ period, error: requestError })) : [];
-  if (!silent) {
-    const suffix = failed.length > 0
-      ? ` | ${failed.map((item) => `${DAMAGE_PERIOD_META[item.period].label}: ${summarizeDamageError(item.error)}`).join("; ")}`
-      : "";
-    appendLog("Статистика урона", `Готово отчётов: ${successCount} из ${DAMAGE_PERIOD_ORDER.length}${suffix}`);
-  }
-
-  if (showStatus) {
-    setServerStatus(failed.length === DAMAGE_PERIOD_ORDER.length ? "Ошибка статистики урона" : "Готово", failed.length === DAMAGE_PERIOD_ORDER.length ? "error" : "ok");
-  }
-  return payload;
-}
-
-async function handleFriendsDamageInvite(period, scope = state.friendsDamageScope) {
-  const meta = DAMAGE_PERIOD_META[period];
-  if (!meta || state.friendsDamageInviteRunning[period]) {
-    return;
-  }
-
-  const inviteScope = scope === "guild" ? "guild" : "overall";
-  const inviteSourceLabel = inviteScope === "guild" ? "бригады" : "рейтинга";
-  const metricKey = meta.metricKey;
-  const candidates = getDamageInviteCandidates(period, DAMAGE_INVITE_TOP_LIMIT, inviteScope);
-  if (candidates.length === 0) {
-    appendLog(`Приглашения из ${inviteSourceLabel}`, `${meta.label}: в топ-${DAMAGE_INVITE_TOP_LIMIT} нет новых игроков`);
-    return;
-  }
-
-  state.friendsDamageInviteRunning[period] = true;
-  renderFriendsDamage();
-  setServerStatus(`Приглашения из ${inviteSourceLabel} · ${meta.label.toLowerCase()}`, "busy");
-
-  try {
-    const payload = await runWithFriendsBatchProgress(() => apiRequest("POST", "/api/friends/invite-users", {
-      period,
-      source: inviteScope === "guild" ? "damage_guild_top" : "damage_top",
-      max: DAMAGE_INVITE_TOP_LIMIT,
-      delayMs: Number($("#friends-invite-delay").value || 0),
-      excludeSelf: true,
-      targets: candidates.map((row) => ({
-        userId: row.userId,
-        nickname: row.nickname || null,
-        rank: row.rank ?? null,
-        metricValue: row ? row[metricKey] : null,
-      })),
-    }));
-    const normalizedPayload = {
-      ...payload,
-      results: Array.isArray(payload.results)
-        ? payload.results.map((row) => ({
-            ...row,
-            data: row && row.data && typeof row.data === "object"
-              ? { ...row.data, message: row.message || row.data.message }
-              : row && row.message
-                ? { success: row.ok === undefined ? undefined : row.ok, message: row.message }
-                : row.data,
-          }))
-        : [],
-    };
-    renderFriendsResult(normalizedPayload);
-    if (state.friendsCollected) {
-      renderFriendsCollected(state.friendsCollected);
+  const accountId = friendAccountId();
+  const version = ++state.personalBossHistoryRequestVersion;
+  const panel = $(".friends-damage-section-card");
+  panel.setAttribute("aria-busy", "true");
+  if (showStatus) setServerStatus("Обновление истории боёв", "busy");
+  const load = async () => {
+    try {
+      const params = state.historyView.params();
+      const payload = await apiRequest("GET", "/api/bosses/history?" + params);
+      if (version !== state.personalBossHistoryRequestVersion) return state.historyLoading;
+      if (accountId !== friendAccountId() || String(payload.accountId) !== accountId) return null;
+      state.historyView.render(payload);
+      if (showStatus) setServerStatus("Готово", "ok");
+      return payload;
+    } catch (error) {
+      if (version !== state.personalBossHistoryRequestVersion) return state.historyLoading;
+      state.historyView.render(null, error.message);
+      if (!silent) appendDiagnosticError("История боёв", error);
+      if (showStatus) setServerStatus("Ошибка истории боёв", "error");
+      return null;
+    } finally {
+      if (version === state.personalBossHistoryRequestVersion) {
+        panel.removeAttribute("aria-busy");
+        state.historyLoading = null;
+      }
     }
-    appendLog(
-      `Приглашения из ${inviteSourceLabel}`,
-      `${meta.label}: успешно ${payload.okCount}, ошибок ${payload.failCount}, выбрано ${formatNumber(payload.selectedTotal)}${payload.skippedExisting ? `, уже в друзьях ${formatNumber(payload.skippedExisting)}` : ""}${payload.skippedOverflow ? `, сверх лимита ${formatNumber(payload.skippedOverflow)}` : ""}`,
-    );
-    setServerStatus("Готово", "ok");
-  } catch (error) {
-    setServerStatus(`Ошибка приглашений из ${inviteSourceLabel}`, "error");
-    appendDiagnosticError("friends", error);
-  } finally {
-    state.friendsDamageInviteRunning[period] = false;
-    renderFriendsDamage();
-  }
-}
-
-function handleFriendsDamagePanelClick(event) {
-  const trigger = event && event.target && event.target.closest
-    ? event.target.closest(".js-friends-damage-invite")
-    : null;
-  if (!trigger) {
-    return;
-  }
-  event.preventDefault();
-  const period = trigger.dataset.period || "";
-  const scope = trigger.dataset.scope || "overall";
-  handleFriendsDamageInvite(period, scope);
-}
-
-function handleFriendsDamageScopeClick(event) {
-  const trigger = event && event.target && event.target.closest
-    ? event.target.closest(".friends-damage-scope-button")
-    : null;
-  const scope = trigger && trigger.dataset ? trigger.dataset.damageScope : "";
-  if (scope !== "overall" && scope !== "guild") {
-    return;
-  }
-  state.friendsDamageScope = scope;
-  renderFriendsDamage();
+  };
+  state.historyLoading = load();
+  return state.historyLoading;
 }
 
 function renderPrisonStatus(payload) {
@@ -7310,8 +7151,75 @@ function renderPrisonDetail(payload) {
   renderPrisonAutomationProgress();
 }
 
-function renderPrisonResult(payload) {
+function setPrisonActionResult(message = "", failed = false) {
+  const result = $("#prison-action-result");
+  result.hidden = !message;
+  result.textContent = message;
+  result.classList.toggle("is-error", failed);
+}
+
+function getPrisonFormTarget() {
+  const targetType = $("#prison-target-type").value === "master" ? "master" : "prison";
+  const targetId = Number($("#prison-select").value);
+  const isDay = $("#prison-mode").value === "day";
+  const item = getPrisonTargetItems(targetType).find(entry => Number(entry.id) === targetId);
+  const unlocked = Boolean(item && targetId > 0 && (targetType === "master" ? item.isUnlocked === true : item.isUnlocked !== false));
+  const label = item ? `#${targetId} ${item.name}${targetType === "master" ? " · мастерская" : isDay ? " · день" : " · ночь"}` : "";
+  return { targetType, targetId, isDay, unlocked, label };
+}
+
+function syncPrisonActionButtons() {
+  const { unlocked } = getPrisonFormTarget();
+  for (const id of ["#prison-dry-btn", "#prison-run-btn", "#prison-queue-add", "#prison-tick-btn", "#prison-save-btn"]) {
+    const button = $(id);
+    const needsTarget = id !== "#prison-tick-btn" && id !== "#prison-save-btn";
+    button.disabled = state.prisonActionPending || state.prisonQueueSaving || (needsTarget && !unlocked);
+  }
+  for (const button of document.querySelectorAll("[data-prison-queue-action]")) {
+    if (state.prisonQueueSaving && !button.disabled) {
+      button.dataset.busy = "1";
+      button.disabled = true;
+    } else if (!state.prisonQueueSaving && button.dataset.busy) {
+      delete button.dataset.busy;
+      button.disabled = false;
+    }
+  }
+}
+
+function renderPrisonResult(payload, target) {
   state.prisonResult = payload;
+  const master = target.targetType === "master";
+  const detail = payload.dryRun ? payload.detail : payload.after;
+  const run = master ? detail : detail?.[target.isDay ? "day" : "night"];
+  const messages = [target.label];
+  let failed = false;
+  if (payload.dryRun) {
+    messages.push("Предпросмотр без списаний");
+  } else {
+    const successful = (payload.results || []).filter(step => step.summary?.ok === true);
+    failed = !successful.length;
+    messages.push(failed ? "Шаг не выполнен" : "Шаг выполнен");
+    if (payload.purchase?.purchased?.length) messages.push(`Куплено вещей: ${formatNumber(payload.purchase.purchased.length)}`);
+    if (payload.runsCompleted > 0) messages.push(`Завершено ходок: ${formatNumber(payload.runsCompleted)}`);
+  }
+  if (run?.locked || payload.blockedReason === "master_locked") {
+    messages.push("Мастерская закрыта");
+  } else if (run?.missingItems?.length) {
+    messages.push(`Нужны вещи (${formatNumber(run.missingItems.length)}) за ${formatCurrencyAmounts(run.missingCost)}`);
+    if (payload.dryRun && $("#prison-auto-buy-items").checked) messages.push("При ручном шаге включена покупка");
+  } else if (master && run?.canStartTraining === false) {
+    messages.push("Тренировка недоступна");
+  } else if (run?.activeCheckpoint) {
+    const checkpoint = run.activeCheckpoint;
+    if (checkpoint.title) messages.push(checkpoint.title);
+    if (checkpoint.energyCost != null) messages.push(`Энергия на шаг: ${formatNumber(checkpoint.energyCost)}`);
+    if (run.remainingClicks != null) messages.push(`До конца этапа: ${formatNumber(run.remainingClicks)}`);
+  } else if (run?.completed === true) {
+    messages.push("Ходка завершена");
+  } else if (payload.dryRun) {
+    messages.push("Нет данных о следующем шаге");
+  }
+  setPrisonActionResult(messages.join(" · "), failed);
 }
 
 function getPrisonTargetItems(targetType) {
@@ -7333,17 +7241,15 @@ function populatePrisonTargetSelect(preferredValue = null) {
     return {
       value: String(item.id),
       label: `#${item.id} ${item.name}${unlocked ? "" : " · закрыт"}`,
+      disabled: !unlocked,
     };
   });
-  if (!syncSelectOptions(select, options)) {
-    return;
-  }
-  if (items.some((item) => String(item.id) === String(currentValue))) {
-    select.value = String(currentValue);
-  } else if (items.length > 0) {
-    select.value = String(items[0].id);
-  }
   $("#prison-mode-field").hidden = targetType === "master";
+  if (!syncSelectOptions(select, options)) return;
+  const available = options.find(item => item.value === String(currentValue) && !item.disabled);
+  // A refresh must never substitute another target when a selection disappears.
+  const next = available || (!currentValue ? options.find(item => !item.disabled) : null);
+  select.value = next?.value || "";
 }
 
 function prisonRewardLabel(key) {
@@ -7371,6 +7277,8 @@ function wearableBonusLabel(key) {
     maxEnergy: "к энергии",
     energy: "к энергии",
     biceps: "к бицухе",
+    comboSaveChance: "к шансу сохранить комбо при ошибке",
+    bossAttackLimit: "к лимиту атак на боссов",
     melee: "к кулакам",
     damage: "к урону",
     punchChest: "к удару в грудь",
@@ -7414,7 +7322,7 @@ function renderWearableBonusChips(bonuses, emptyLabel = "без бонуса") {
     return `
       <span class="prison-bonus-chip wearable-bonus-chip">
         ${iconUrl ? `<img src="${escapeHtml(iconUrl)}" alt="" loading="lazy">` : ""}
-        <span>+${escapeHtml(formatNumber(value))} ${escapeHtml(wearableBonusLabel(key))}</span>
+        <span>+${escapeHtml(formatNumber(value))}${key === "comboSaveChance" ? "%" : ""} ${escapeHtml(wearableBonusLabel(key))}</span>
       </span>
     `;
   }).join("");
@@ -7584,9 +7492,16 @@ function renderPrisonAutomationProgress(automation = state.prisonAutomation) {
     return;
   }
 
-  const source = getPrisonAutomationRunSource(automation);
+  const target = getPrisonFormTarget();
+  syncPrisonActionButtons();
+  PrisonView.updateRefillInfo(automation, state.economy);
+  automation = { ...automation, ...target, usePodogrev: $("#prison-use-podogrev").checked };
+  const source = target.unlocked ? getPrisonAutomationRunSource(automation) : null;
+  const noEstimate = target.label
+    ? `${target.label} · ${target.unlocked ? "Нет данных для расчёта энергии и времени" : "Цель закрыта"}`
+    : "Выберите доступную цель для расчёта энергии и времени.";
   if (!source) {
-    container.innerHTML = `<p class="prison-automation-progress-note">Выберите цель — покажем энергию и время.</p>`;
+    container.innerHTML = `<p class="prison-automation-progress-note">${escapeHtml(noEstimate)}</p>`;
     return;
   }
 
@@ -7594,22 +7509,17 @@ function renderPrisonAutomationProgress(automation = state.prisonAutomation) {
   const energyRemaining = calculatePrisonRunEnergyRemaining(source.run, source.checkpoints);
   const energyTotal = calculatePrisonRunEnergyTotal(source.checkpoints);
   if (!progress || energyRemaining === null || energyTotal === null) {
-    container.innerHTML = `<p class="prison-automation-progress-note">Данные текущей ходки ещё загружаются.</p>`;
+    container.innerHTML = `<p class="prison-automation-progress-note">${escapeHtml(noEstimate)}</p>`;
     return;
   }
   const energySpent = Math.max(0, energyTotal - energyRemaining);
 
-  const energyNow = state.economy && Number.isFinite(Number(state.economy.energy))
+  const energyNow = state.economy?.energy != null && Number.isFinite(Number(state.economy.energy))
     ? Number(state.economy.energy)
     : null;
-  const podogrev = state.prisonDashboard && state.prisonDashboard.podogrev ? state.prisonDashboard.podogrev : {};
-  const heatAvailable = Math.max(0, Number(podogrev.collectableEnergy ?? Math.min(podogrev.available || 0, podogrev.leftQuota || 0)) || 0);
-  const heatIncluded = automation && automation.usePodogrev !== false ? heatAvailable : 0;
-  const energyShortage = energyNow === null ? null : Math.max(0, energyRemaining - energyNow - heatIncluded);
   const actionIntervalMs = Math.max(5, Number(automation && automation.intervalSec || 10)) * 1_000;
-  const estimatedMs = energyShortage === null
-    ? null
-    : energyShortage * 120_000 + Math.max(0, progress.remainingClicks - 1) * actionIntervalMs;
+  const estimatedMs = PrisonView.estimateTime(energyNow, energyRemaining, progress.remainingClicks,
+    state.economy?.energyRestoreIntervalSeconds, actionIntervalMs);
   const estimatedLabel = progress.completed
     ? "готово"
     : estimatedMs === null
@@ -7632,6 +7542,7 @@ function renderPrisonAutomationProgress(automation = state.prisonAutomation) {
         <strong>${escapeHtml(estimatedLabel)}</strong>
       </div>
     </div>
+    ${progress.completed ? "" : `<small class="muted-copy">${escapeHtml(PrisonView.progressHint(state.economy, energyRemaining, energyNow))}</small>`}
   `;
 }
 
@@ -7687,22 +7598,22 @@ function renderPrisonZoneCard(item, targetType) {
   const masterInfo = targetType === "master"
     ? training
       ? `Вещи доступа: ${formatNumber(training.ownedItems)} / ${formatNumber(training.totalItems)}`
-      : unlocked ? "Данные мастерской загружаются" : "Откроется после круга у предыдущего мастера"
+      : unlocked ? "Данные мастерской недоступны" : "Откроется после круга у предыдущего мастера"
     : item.isUnlocked === false ? "Тюрьма пока закрыта" : "";
   const missingCost = training && training.missingItems.length > 0
     ? `<p class="prison-zone-extra">Выкупить ${escapeHtml(training.missingItems.length)} шт.: <strong>${escapeHtml(formatCurrencyAmounts(training.missingCost))}</strong></p>`
     : "";
-  const buyButton = training && training.missingItems.length > 0
+  const buyButton = unlocked && training && training.missingItems.length > 0
     ? `<button class="prison-zone-action" type="button" data-prison-action="buy" data-target-id="${escapeHtml(item.id)}">Выкупить недостающие</button>`
     : "";
 
   return `
-    <article class="${classes}">
-      ${iconUrl ? `<img class="prison-zone-icon" src="${escapeHtml(iconUrl)}" alt="">` : `<div class="prison-zone-icon"></div>`}
+    <article class="${classes}" data-zone="${escapeHtml(item.id)}" data-access="${unlocked ? "open" : "closed"}" data-missing="${collectedItems < totalItems}">
+      ${iconUrl ? `<img class="prison-zone-icon" src="${escapeHtml(iconUrl)}" loading="lazy" alt="" onerror="this.hidden=true">` : ""}
       <div class="prison-zone-content">
         <div class="prison-zone-head">
           <h3>#${escapeHtml(item.id)} ${escapeHtml(item.name)}</h3>
-          ${isDefault ? buildBadge("дефолт", "success") : unlocked ? "" : buildBadge("закрыт", "neutral")}
+          ${isDefault ? buildBadge("сохранено", "success") : unlocked ? "" : buildBadge("закрыт", "neutral")}
         </div>
         <div class="prison-zone-meta">
           <span>Шмотки ${escapeHtml(collectedItems)} / ${escapeHtml(totalItems)}</span>
@@ -7723,7 +7634,7 @@ function renderPrisonZoneCard(item, targetType) {
         ${masterInfo ? `<p class="prison-zone-extra">${escapeHtml(masterInfo)}</p>` : ""}
         ${missingCost}
         <div class="prison-zone-actions">
-          <button class="prison-zone-action" type="button" data-prison-action="select" data-target-type="${targetType}" data-target-id="${escapeHtml(item.id)}">Выбрать целью</button>
+          <button class="prison-zone-action" type="button" data-prison-action="select" data-target-type="${targetType}" data-target-id="${escapeHtml(item.id)}" ${unlocked ? "" : "disabled"}>${unlocked ? "Выбрать целью" : "Закрыто"}</button>
           ${buyButton}
         </div>
       </div>
@@ -7750,7 +7661,7 @@ function renderPrisonZoneCard(item, targetType) {
                 ${(set.items || []).map((piece) => `
                   <article class="wearable-piece ${piece.owned ? "is-owned" : "is-missing"}" title="${escapeHtml(piece.description || piece.name || "")}">
                     <div class="wearable-piece-art">
-                      ${piece.imageUrl ? `<img src="${escapeHtml(piece.imageUrl)}" alt="" loading="lazy">` : `<span aria-hidden="true">◇</span>`}
+                      ${wearableImage(piece)}
                       <span class="wearable-piece-state" title="${piece.owned ? "Есть в коллекции" : "Не собрано"}">${piece.owned ? "✓" : "−"}</span>
                     </div>
                     <strong>${escapeHtml(piece.name || set.name)}</strong>
@@ -7768,12 +7679,14 @@ function renderPrisonZoneCard(item, targetType) {
 }
 
 function renderPrisonAutomation(automation) {
+  const wasRunning = Boolean(state.prisonAutomation?.enabled);
   state.prisonAutomation = automation;
-  startEconomySync(automation && automation.enabled ? 5000 : 15000);
+  syncPrisonPlanHint();
+  if (wasRunning !== Boolean(automation?.enabled)) startEconomySync(automation?.enabled ? 5000 : 15000);
   const enabled = Boolean(automation && automation.enabled);
   const badge = $("#prison-automation-badge");
   badge.className = enabled ? "badge" : "badge badge-neutral";
-  badge.textContent = enabled ? "автозапуск включён" : "только обслуживание";
+  badge.textContent = PrisonView.queueStatus(automation || {});
   renderPrisonAutomationProgress(automation);
   renderPrisonQueueEditor(automation);
   const message = $("#prison-automation-message");
@@ -7785,9 +7698,9 @@ function renderPrisonAutomation(automation) {
     return;
   }
   const action = automation ? automation.lastAction : null;
-  if (action && action.type === "wait" && action.reason === "master_items_required") {
+  if (enabled && action?.type === "wait" && action.reason !== "queue_empty") {
     message.hidden = false;
-    message.textContent = `Для мастера нужны вещи на ${formatCurrencyAmounts(action.missingCost)}`;
+    message.textContent = PrisonView.actionMessage(action);
   }
 }
 
@@ -7802,11 +7715,11 @@ function updatePrisonBusinessCountdown() {
   const summary = $("#prison-business-summary");
   if (summary) {
     summary.innerHTML = `
-      <strong>${escapeHtml(formatCurrencyAmounts(business.expectedRewards))}</strong>
-      <span>${escapeHtml(ready ? "готово к сбору" : remainingMs === null ? "время неизвестно" : `через ${formatBossCountdownValue(business.collectAvailableAt)}`)}</span>
+      <strong>${business.unavailable ? "Общак временно недоступен" : escapeHtml(formatCurrencyAmounts(business.expectedRewards))}</strong>
+      <span>${escapeHtml(business.unavailable ? "обновите вкладку" : ready ? "готово · сбор во время Зарубы" : remainingMs === null ? "время неизвестно" : `через ${formatBossCountdownValue(business.collectAvailableAt)}`)}</span>
     `;
   }
-  $("#prison-profit-collect-btn").disabled = !ready;
+  $("#prison-profit-collect-btn").disabled = !ready || state.prisonProfitBusy || Boolean(business.unavailable);
 }
 
 function renderPrisonBusinesses() {
@@ -7828,14 +7741,14 @@ function renderPrisonBusinesses() {
     const imageUrl = /^https?:\/\//i.test(item.imageUrl || "") ? item.imageUrl : null;
     return `<article class="prison-business-card">
       <div class="prison-business-heading">
-        ${imageUrl ? `<img src="${escapeHtml(imageUrl)}" alt="" loading="lazy">` : ""}
+          ${imageUrl ? `<img src="${escapeHtml(imageUrl)}" alt="" loading="lazy" onerror="this.hidden=true">` : ""}
         <div><strong>${escapeHtml(item.title)}</strong><span>Уровень ${escapeHtml(item.level)} / ${escapeHtml(item.maxLevel)}</span></div>
       </div>
       <div class="prison-business-income"><strong>+${escapeHtml(formatNumber(item.currentReward))} ${escapeHtml(prisonRewardLabel(item.rewardType))}</strong><span>за сбор</span></div>
       <p class="inline-note">${item.maxed ? "Бизнес полностью выкуплен" : `Следующий уровень: +${escapeHtml(formatNumber(item.nextReward))} ${escapeHtml(prisonRewardLabel(item.rewardType))} за сбор`}</p>
       <button type="button" class="action-button action-button-ghost" data-business-upgrade="${escapeHtml(item.businessId)}" data-prison-id="${escapeHtml(prisonId)}" ${disabled ? "disabled" : ""}>${escapeHtml(label)}</button>
     </article>`;
-  }).join("") : `<p class="inline-note">${dashboard ? "В этой тюрьме нет доступных бизнесов." : "Загружаем бизнесы…"}</p>`;
+  }).join("") : `<p class="inline-note">${dashboard?.business?.unavailable ? "Игра не вернула бизнесы. Обновите вкладку." : dashboard ? "В этой тюрьме нет доступных бизнесов." : "Загружаем бизнесы…"}</p>`;
 }
 
 async function handlePrisonBusinessUpgrade(event) {
@@ -7871,12 +7784,72 @@ async function handlePrisonBusinessUpgrade(event) {
   }
 }
 
-function startPrisonCountdownTicker() {
-  if (state.prisonCountdownTimerId) {
-    clearInterval(state.prisonCountdownTimerId);
+function updatePrisonStepCard(action) {
+  const item = PrisonView.applyStepProgress(state, action);
+  if (!item) return;
+  const grid = action.targetType === "master" ? "#prison-master-grid" : "#prison-zone-grid";
+  const card = $(grid)?.querySelector(`[data-zone="${action.targetId}"]`);
+  if (card) {
+    // Keep an expanded gear list and keyboard focus intact while polling.
+    const updated = document.createElement("template");
+    updated.innerHTML = renderPrisonZoneCard(item, action.targetType);
+    const replacements = updated.content.querySelectorAll(".prison-run-progress");
+    card.querySelectorAll(".prison-run-progress").forEach((el, i) => {
+      if (replacements[i]) el.replaceWith(replacements[i]);
+    });
+    const meta = updated.content.querySelector(".prison-zone-meta");
+    if (meta) card.querySelector(".prison-zone-meta")?.replaceWith(meta);
   }
+  renderPrisonCollectionSummary();
+}
+
+async function refreshPrisonQueue(force = false) {
+  if (!state.prisonDashboard || state.prisonPollRunning || (!force && (state.prisonActionPending || state.prisonQueueSaving))) return;
+  const account = state.activeStorageAccountId;
+  const dashboard = state.prisonDashboard;
+  state.prisonPollRunning = true;
+  try {
+    const automation = await apiRequest("GET", "/api/prison/automation");
+    if (account !== state.activeStorageAccountId || dashboard !== state.prisonDashboard
+      || automation.accountId && String(automation.accountId) !== String(account)
+      || !force && (state.prisonActionPending || state.prisonQueueSaving)
+      || Number(automation.version) < Number(state.prisonAutomation?.version || 0)) return;
+    const before = state.prisonAutomation;
+    if (!force && before?.version === automation.version) return;
+    dashboard.automation = automation;
+    if (automation.lastAction?.at && automation.lastAction.at !== before?.lastAction?.at) {
+      updatePrisonStepCard(automation.lastAction);
+      if (automation.lastAction.completedRuns > 0) void PrisonParts.refresh();
+    }
+    if (dashboard.business && automation.profitAvailableAt !== before?.profitAvailableAt
+      && Date.parse(automation.profitAvailableAt) > (Date.parse(dashboard.business.collectAvailableAt) || 0)) {
+      dashboard.business.collectAvailableAt = automation.profitAvailableAt;
+      updatePrisonBusinessCountdown();
+    }
+    if (!force && !automation.enabled && !before?.enabled
+      && JSON.stringify(automation.queue) === JSON.stringify(before?.queue)
+      && !automation.lastError && !before?.lastError) {
+      state.prisonAutomation = automation;
+      return;
+    }
+    renderPrisonAutomation(automation);
+  } catch (error) {
+    if (force) appendDiagnosticError("prison", error);
+  } finally {
+    state.prisonPollRunning = false;
+  }
+}
+
+function startPrisonCountdownTicker() {
+  if (state.prisonCountdownTimerId) clearInterval(state.prisonCountdownTimerId);
+  let next = Date.now() + 10_000;
   state.prisonCountdownTimerId = setInterval(() => {
-    if (!document.hidden && document.querySelector('[data-panel="prison"]')?.classList.contains("is-active")) updatePrisonBusinessCountdown();
+    if (document.hidden || !document.querySelector('[data-panel="prison"]')?.classList.contains("is-active")) return;
+    updatePrisonBusinessCountdown();
+    if (Date.now() >= next) {
+      next = Date.now() + 10_000;
+      void refreshPrisonQueue();
+    }
   }, 1000);
 }
 
@@ -7914,17 +7887,43 @@ function renderPrisonDashboard(payload, options = {}) {
   renderPrisonZoneGrids();
   $("#prison-zone-count").textContent = `${formatNumber((payload.prisons || []).length)} зон`;
   $("#prison-master-count").textContent = `${formatNumber((payload.masters || []).filter((item) => item.isUnlocked).length)} открыто из ${formatNumber((payload.masters || []).length)}`;
-  populateZarubaMasterSelect(state.zarubaDashboard?.automation?.intellectMasterId || null);
+  populateZarubaMasterSelect($("#zaruba-policy-controls")?.dataset.dirty === "true" ? null : state.zarubaDashboard?.automation?.intellectMasterId || null);
   startPrisonCountdownTicker();
+  PrisonParts.render();
+}
+
+function filterPrisonZones() {
+  const clean = value => String(value).trim().toLowerCase().replaceAll("ё", "е").replace(/^[№#]\s*/, "");
+  const search = clean($("#prison-zone-search").value);
+  const type = $("#prison-zone-type").value;
+  const status = $("#prison-zone-status").value;
+  let count = 0;
+  for (const [grid, kind] of [[$("#prison-zone-grid"), "prison"], [$("#prison-master-grid"), "master"]]) {
+    const start = count;
+    for (const card of grid.querySelectorAll("[data-zone]")) {
+      const matchName = /^\d+$/.test(search) ? card.dataset.zone === search : clean(card.querySelector("h3").textContent).includes(search);
+      const matchStatus = status === "all" || card.dataset.access === status
+        || (status === "missing" && card.dataset.access === "open" && card.dataset.missing === "true");
+      card.hidden = !((type === "all" || type === kind) && matchStatus && matchName);
+      if (!card.hidden) count++;
+    }
+    grid.closest(".prison-zone-section").hidden = count === start;
+  }
+  $("#prison-zone-matches").textContent = count ? `Найдено: ${formatNumber(count)}` : "Нет подходящих зон";
+  $("#prison-zone-reset").disabled = !search && type === "all" && status === "all";
 }
 
 function renderPrisonZoneGrids() {
   const dashboard = state.prisonDashboard;
-  if (!dashboard) {
-    return;
+  if (!dashboard) return;
+  for (const [grid, items, type] of [[$("#prison-zone-grid"), dashboard.prisons, "prison"], [$("#prison-master-grid"), dashboard.masters, "master"]]) {
+    const expanded = new Set([...grid.querySelectorAll("details[open]")].map(node => node.closest("[data-zone]").dataset.zone));
+    grid.innerHTML = (items || []).map(item => renderPrisonZoneCard(item, type)).join("");
+    for (const details of grid.querySelectorAll(".prison-zone-details")) {
+      if (expanded.has(details.closest("[data-zone]").dataset.zone)) details.open = true;
+    }
   }
-  $("#prison-zone-grid").innerHTML = (dashboard.prisons || []).map((item) => renderPrisonZoneCard(item, "prison")).join("");
-  $("#prison-master-grid").innerHTML = (dashboard.masters || []).map((item) => renderPrisonZoneCard(item, "master")).join("");
+  filterPrisonZones();
 }
 
 function populateBossSelect() {
@@ -7951,11 +7950,33 @@ function populateBossSelect() {
       label: boss.title || `Босс #${boss.id}`,
     }));
 
+  // An automatic refresh must never redirect "Start now" to a different
+  // boss when the previous one falls out of the selected filter.
+  const filter = getBossCategoryFilterValue();
+  const sameFilter = select.dataset.filter === filter;
+  const requested = currentValue || (select.dataset.filter === undefined ? savedValue : "");
+  const needsSelection = (sameFilter || select.dataset.filter === undefined)
+    && (requested ? !options.some((item) => item.value === requested) : select.dataset.chooseAgain === "1");
+  if (needsSelection || !options.length) {
+    options.unshift({
+      value: "", disabled: true,
+      label: !options.length
+        ? filter === "ready-combo" ? "Ждём комбо на сегодня" : "Нет подходящих боссов"
+        : "Список изменился — выберите босса",
+    });
+  }
+  const invalidated = hasFocusedSelect(select)
+    && [...select.options].some((option) => !options.some((item) => item.value === option.value));
+  if (invalidated) select.blur();
   if (!syncSelectOptions(select, options)) {
     return;
   }
 
-  if (options.some((item) => item.value === currentValue)) {
+  select.dataset.filter = filter;
+  select.dataset.chooseAgain = options[0]?.disabled ? "1" : "0";
+  if (options[0]?.disabled) {
+    select.value = "";
+  } else if (options.some((item) => item.value === currentValue)) {
     select.value = currentValue;
   } else if (options.some((item) => item.value === savedValue)) {
     select.value = savedValue;
@@ -7973,7 +7994,9 @@ function populateBossSelect() {
     select.value = "";
   }
 
+  $("#boss-run-queue-add").disabled = !select.value;
   populateBossModeSelect();
+  if (invalidated && !select.disabled) select.focus({ preventScroll: true });
 }
 
 function formatBossModeLabel(mode) {
@@ -8220,7 +8243,7 @@ function updateBossComboInlineButtonState(candidate = getSelectedBossCandidate()
   }
 
   const comboMode = comboSelect && comboSelect.value ? comboSelect.value : comboModes[0];
-  button.title = `Open combo template for ${formatComboModeLabel(comboMode)}`;
+  button.title = "Открыть комбо · " + formatComboModeLabel(comboMode);
 }
 
 function populateBossComboModeSelect(settings = {}) {
@@ -8231,7 +8254,8 @@ function populateBossComboModeSelect(settings = {}) {
 
   const currentValue = select.value;
   const candidate = getSelectedBossCandidate();
-  const comboModes = resolveBossComboModes(candidate);
+  const comboModes = resolveBossComboModes(candidate).filter((mode) =>
+    getBossCategoryFilterValue() !== "ready-combo" || hasBossComboTemplate(candidate.id, mode));
   const hasComboModes = comboModes.length > 0;
   const comboOptions = hasComboModes
     ? comboModes.map((value) => ({ value, label: formatComboModeLabel(value) }))
@@ -8320,9 +8344,11 @@ function getBossCategoryFilterLabel(filterValue = getBossCategoryFilterValue()) 
     "1": "беспредельщики",
     "2": "надзиратели",
     "3": "рецидивисты",
+    "4": "засекречено",
     startable: "доступные для запуска",
     available: "доступные для запуска",
     combo: "только с комбо",
+    "ready-combo": "есть комбо на сегодня",
   };
   return labels[filterValue] || filterValue || "все боссы";
 }
@@ -8385,13 +8411,15 @@ function getBossCandidateRemainingToday(candidate) {
     return null;
   }
 
-  const directRemaining = Number(candidate.remainingToday);
+  const counter = value => typeof value === "number" || (typeof value === "string" && /^\d+$/.test(value.trim()))
+    ? Number(value) : NaN;
+  const directRemaining = counter(candidate.remainingToday);
   if (Number.isFinite(directRemaining)) {
     return Math.max(0, Math.floor(directRemaining));
   }
 
-  const dailyLimit = Number(candidate.dailyLimit);
-  const usedToday = Number(candidate.usedToday);
+  const dailyLimit = counter(candidate.dailyLimit);
+  const usedToday = counter(candidate.usedToday);
   if (Number.isFinite(dailyLimit) && dailyLimit >= 0 && Number.isFinite(usedToday)) {
     return Math.max(0, Math.floor(dailyLimit - usedToday));
   }
@@ -8436,6 +8464,8 @@ function getFilteredBossCatalogItems(items = getBossCatalogItems()) {
     filtered = filtered.filter((item) => isBossCatalogStartable(item));
   } else if (filterValue === "combo") {
     filtered = filtered.filter((item) => resolveBossComboModes(item).length > 0);
+  } else if (filterValue === "ready-combo") {
+    filtered = filtered.filter((item) => bossCatalogItemMatchesBrowserFilters(item, { statusFilter: filterValue }));
   } else if (/^\d+$/.test(filterValue)) {
     filtered = filtered.filter((item) => String(item.categoryId || "") === filterValue);
   }
@@ -8444,12 +8474,12 @@ function getFilteredBossCatalogItems(items = getBossCatalogItems()) {
 
 function getBossCatalogBrowserCategoryFilter() {
   const value = String(state.bossCatalogCategoryFilter || "all").trim().toLowerCase();
-  return ["all", "1", "2", "3"].includes(value) ? value : "all";
+  return ["all", "1", "2", "3", "4"].includes(value) ? value : "all";
 }
 
 function getBossCatalogBrowserStatusFilter() {
   const value = String($("#boss-catalog-status-filter")?.value || "all").trim().toLowerCase();
-  return ["all", "startable", "missing", "combo"].includes(value) ? value : "all";
+  return ["all", "startable", "missing", "combo", "ready-combo", "waiting-combo"].includes(value) ? value : "all";
 }
 
 function isBossCatalogCollectionIncomplete(item, rewards = state.bossDashboard && state.bossDashboard.rewards) {
@@ -8491,6 +8521,12 @@ function bossCatalogItemMatchesBrowserFilters(item, options = {}) {
   if (statusFilter === "combo" && resolveBossComboModes(item).length === 0) {
     return false;
   }
+  if (statusFilter === "ready-combo" || statusFilter === "waiting-combo") {
+    const modes = resolveBossComboModes(item);
+    if (!modes.length) return false;
+    const ready = modes.some((mode) => hasBossComboTemplate(item.id, mode));
+    return statusFilter === "ready-combo" ? ready : !ready;
+  }
   return true;
 }
 
@@ -8511,6 +8547,7 @@ function renderBossCatalogCategoryNav(items) {
     { id: "1", title: "Беспредельщики", total: bosses.filter((item) => Number(item && item.categoryId) === 1).length },
     { id: "2", title: "Надзиратели", total: bosses.filter((item) => Number(item && item.categoryId) === 2).length },
     { id: "3", title: "Рецидивисты", total: bosses.filter((item) => Number(item && item.categoryId) === 3).length },
+    { id: "4", title: "Засекречено", total: bosses.filter((item) => Number(item && item.categoryId) === 4).length },
   ];
   target.innerHTML = categories.map((category) => `
     <button
@@ -8591,17 +8628,13 @@ function buildBossCatalogSections(items = getAllBossCatalogItems(), filterValue 
   const sections = [];
   const definitions = filterValue === "startable" || filterValue === "available"
     ? [{ key: "startable", label: "Startable", match: (item) => isBossCatalogStartable(item) }]
-    : filterValue === "1"
-      ? [{ key: "bers", label: "Bespredelschiki", match: (item) => item.categoryKey === "bers" }]
-      : filterValue === "2"
-        ? [{ key: "guards", label: "Nadzirateli", match: (item) => item.categoryKey === "guards" }]
-        : filterValue === "3"
-          ? [{ key: "recid", label: "Recidivisty", match: (item) => item.categoryKey === "recid" }]
-          : [
-            { key: "bers", label: "Bespredelschiki", match: (item) => item.categoryKey === "bers" },
-            { key: "guards", label: "Nadzirateli", match: (item) => item.categoryKey === "guards" },
-            { key: "recid", label: "Recidivisty", match: (item) => item.categoryKey === "recid" },
-          ];
+    : [
+      { key: "bers", label: "Bespredelschiki" },
+      { key: "guards", label: "Nadzirateli" },
+      { key: "recid", label: "Recidivisty" },
+      { key: "secret", label: "Засекречено" },
+    ].filter((_, index) => !/^[1-4]$/.test(filterValue) || Number(filterValue) === index + 1)
+      .map((item) => ({ ...item, match: (boss) => boss.categoryKey === item.key }));
 
   for (const definition of definitions) {
     const groupItems = items.filter((item) => definition.match(item));
@@ -9000,6 +9033,7 @@ function getBossTemplateSelectedIds(template, items = getBossCatalogItems()) {
   // v1 templates stored bosses to omit. Convert them after the catalog loads
   // so an upgrade keeps the same effective auto queue.
   const legacyExcludedIds = new Set(normalizeBossIdList(template.excludedIds));
+  for (const boss of items) if (Number(boss.categoryId) === 4) legacyExcludedIds.add(Number(boss.id));
   return new Set([...catalogIds].filter((bossId) => !legacyExcludedIds.has(bossId)));
 }
 
@@ -9138,12 +9172,14 @@ function getBossRunQueueSelectedIds(items = getBossCatalogItems()) {
   if (state.bossRunQueueSelectedIds instanceof Set) {
     return new Set(state.bossRunQueueSelectedIds);
   }
+  // Secret encounters are opt-in. Never silently add them on upgrade.
   const catalogIds = new Set(
     (Array.isArray(items) ? items : [])
+      .filter((item) => Number(item?.categoryId) !== 4)
       .map((item) => Number(item && item.id || 0))
       .filter((bossId) => Number.isFinite(bossId) && bossId > 0),
   );
-  if (catalogIds.size === 0) {
+  if (!Array.isArray(items) || items.length === 0) {
     return null;
   }
   const legacyExcludedIds = state.bossRunQueueLegacyExcludedIds instanceof Set
@@ -9172,6 +9208,7 @@ function getBossExcludeCategoryLabel(item) {
     bers: "Беспредельщики",
     guards: "Надзиратели",
     recid: "Рецидивисты",
+    secret: "Засекречено",
   };
   if (labels[categoryKey]) {
     return labels[categoryKey];
@@ -9204,6 +9241,8 @@ function formatBossExcludeMeta(item) {
   if (item.selectedMode) {
     parts.push(formatBossModeLabel(item.selectedMode));
   }
+  const cut = item.friendDamageCutByMode?.[item.selectedMode];
+  if (cut) parts.push(`Урон друзей −${formatNumber(cut.percent)}% до ${formatNumber(cut.threshold)} ядом`);
   if (item.currentSession) {
     parts.push("активен");
   } else if (isBossCatalogStartable(item)) {
@@ -9246,10 +9285,47 @@ function renderBossExcludeModeSelect(item, bossId, modeOverrides = state.bossRun
   `;
 }
 
+function filterBossParticipants(items, search = "", category = "") {
+  const clean = value => String(value || "").trim().toLocaleLowerCase("ru").replaceAll("ё", "е");
+  const needle = clean(search).replace(/^[№#]\s*/, "");
+  return items.filter(item => (!category || String(item.categoryId) === String(category))
+    && (!needle || clean(item.title).includes(needle) || String(item.id) === needle));
+}
+
+function visibleBossParticipants(items = getBossCatalogItems()) {
+  const search = $("#boss-auto-participant-search")?.value?.trim();
+  const category = $("#boss-auto-participant-category")?.value;
+  return { filtered: Boolean(search || category), items: filterBossParticipants(items, search, category) };
+}
+
+function showBossParticipantSelection(selectedIds) {
+  const total = $("#boss-auto-selection-count");
+  if (!total) return;
+  const catalog = getBossCatalogItems();
+  const { filtered, items } = visibleBossParticipants(catalog);
+  const selected = list => list.reduce((count, item) => count + Number(Boolean(selectedIds?.has(Number(item.id)))), 0);
+  const count = selected(catalog);
+  const outside = filtered ? count - selected(items) : 0;
+  const info = [`Выбрано боссов ${count} из ${catalog.length}`];
+  if (outside) info.push(`вне фильтра ${outside}`);
+  if (count && state.bossAuto.autoStartNext) info.push("автостарт включён");
+  setTextIfChanged(total, info.join(" · "));
+  const all = $("#boss-run-queue-exclude-actions [data-action=all]");
+  const available = $("#boss-run-queue-exclude-actions [data-action=available]");
+  const clear = $("#boss-run-queue-exclude-actions [data-action=clear]");
+  all.disabled = items.length === 0;
+  available.disabled = !items.some(isBossCatalogStartable);
+  clear.disabled = count === 0;
+  setTextIfChanged(all, filtered ? `Только найденные · ${items.length}` : "Выбрать всех");
+  setTextIfChanged(available, filtered ? "Доступные из найденных" : "Только доступных");
+  setTextIfChanged(clear, filtered ? "Снять весь выбор" : "Снять выбор");
+}
+
 function updateBossRunQueueExcludeSummary(
   selectedIds = getBossRunQueueSelectedIds(),
   modeOverrides = state.bossRunQueueModeOverrides,
 ) {
+  showBossParticipantSelection(selectedIds);
   const summary = $("#boss-run-queue-exclude-summary");
   if (!summary) {
     return;
@@ -9314,15 +9390,10 @@ function renderBossRunQueueExcludeList(options = {}) {
   if (selectedIds !== null) {
     state.bossRunQueueLegacyExcludedIds = null;
   }
-  const search = String($("#boss-auto-participant-search")?.value || "").trim().toLocaleLowerCase("ru");
-  const category = String($("#boss-auto-participant-category")?.value || "");
-  const sections = buildBossExcludeSections().map((section) => ({
-    ...section,
-    items: section.items.filter((item) => (!category || String(item.categoryId) === category)
-      && (!search || String(item.title || "").toLocaleLowerCase("ru").includes(search))),
-  })).filter((section) => section.items.length > 0);
+  const { items, filtered } = visibleBossParticipants();
+  const sections = buildBossExcludeSections(items);
   if (sections.length === 0) {
-    syncBossExcludeRows(list, [{ key: "empty", html: `<div class="boss-exclude-empty">${search || category ? "Боссы не найдены." : "Каталог боссов ещё не загружен."}</div>` }]);
+    syncBossExcludeRows(list, [{ key: "empty", html: `<div class="boss-exclude-empty">${filtered ? "Боссы не найдены." : "Каталог боссов ещё не загружен."}</div>` }]);
     updateBossRunQueueExcludeSummary(selectedIds, modeOverrides);
     return;
   }
@@ -9482,15 +9553,10 @@ function handleBossRunQueueExcludeActionClick(event) {
   const action = String(trigger.dataset.action || "").trim();
   if (action === "create-template") {
     handleBossExcludeTemplateCreate();
-  } else if (action === "all") {
-    setBossRunQueueSelectedIds(new Set(getBossCatalogItems().map((item) => Number(item.id || 0)).filter((bossId) => bossId > 0)));
-  } else if (action === "available") {
-    setBossRunQueueSelectedIds(new Set(
-      getBossCatalogItems()
-        .filter((item) => isBossCatalogStartable(item))
-        .map((item) => Number(item.id || 0))
-        .filter((bossId) => bossId > 0),
-    ));
+  } else if (action === "all" || action === "available") {
+    const { items } = visibleBossParticipants();
+    const found = action === "available" ? items.filter(item => isBossCatalogStartable(item)) : items;
+    if (found.length) setBossRunQueueSelectedIds(new Set(found.map(item => Number(item.id))));
   } else if (action === "clear") {
     setBossRunQueueSelectedIds(new Set());
   } else if (action === "save-template") {
@@ -9585,7 +9651,7 @@ function applySavedZarubaCombosToBossRunQueue() {
   state.bossRunQueue = (Array.isArray(state.bossRunQueue) ? state.bossRunQueue : []).map((entry) => {
     const isZarubaDamage = String(entry && entry.origin || "").includes("zaruba")
       && entry && entry.zarubaObjective === "damage";
-    if (!isZarubaDamage) {
+    if (!isZarubaDamage || entry.skipCombo === true) {
       return entry;
     }
     const candidate = candidateMap.get(Number(entry.bossId)) || null;
@@ -9595,7 +9661,6 @@ function applySavedZarubaCombosToBossRunQueue() {
     }
     const next = withBossRunQueueHitTypes({
       ...entry,
-      mode: String(entry.mode || "").toLowerCase() === "odin" ? null : entry.mode,
       comboMode: preferredComboMode,
     });
     if (JSON.stringify(next) === JSON.stringify(entry)) {
@@ -9846,11 +9911,14 @@ function getBossQueueProjectedRewardKeys(candidate, entry, actions = [], options
 }
 
 function getActiveZarubaBossTasks(tasks = state.zarubaDashboard && state.zarubaDashboard.tasks) {
+  const snapshot = state.zarubaDashboard;
+  if (snapshot?.round && tasks === snapshot.tasks
+    && (state.zarubaStale || !snapshot.round.active || (snapshot.round.endTime && Date.now() >= snapshot.round.endTime))) return [];
   return (Array.isArray(tasks) ? tasks : [])
     .filter((task) => (
       task
       && task.kind === "boss"
-      && task.completed !== true
+      && task.completed !== true && !task.skipPending
       && Number(task.targetId) > 0
     ))
     .sort((left, right) => {
@@ -9935,7 +10003,7 @@ function canPlanBossCandidateWithKeys(candidate) {
   );
 }
 
-function createBossQueueEntryForCandidate(candidate) {
+function createBossQueueEntryForCandidate(candidate, preview = false) {
   if (!candidate) return null;
   const preferredComboMode = getPreferredBossComboTemplateMode(candidate);
   const modeBundle = getCandidateQueueModeBundle(
@@ -9944,13 +10012,14 @@ function createBossQueueEntryForCandidate(candidate) {
     preferredComboMode,
   );
   if (!modeBundle) return null;
-  return ensureBossRunQueueItemId(withBossRunQueueHitTypes({
+  const entry = withBossRunQueueHitTypes({
     bossId: Number(candidate.id),
     mode: modeBundle.mode,
     comboMode: preferredComboMode || modeBundle.comboMode || "",
     label: `#${Number(candidate.id)} ${candidate.title || ""}`.trim(),
     origin: "manual",
-  }));
+  });
+  return preview ? entry : ensureBossRunQueueItemId(entry);
 }
 
 function buildZarubaBossQueuePlan(options = {}) {
@@ -9984,13 +10053,30 @@ function buildZarubaBossQueuePlan(options = {}) {
   const blocked = [];
   const existingTargetIndexes = new Set();
   const existingProjectedIndexes = new Set();
+  const overLimitIndexes = new Set();
+  const quotaHint = (candidate, forKeys = false) => {
+    const title = candidate.title || "Босс № " + candidate.id;
+    if (getBossCandidateRemainingToday(candidate) === null && !isBossCandidateDailyLimitReached(candidate)) {
+      return title + " · игра не сообщила лимит для следующих боёв.";
+    }
+    return title + (forKeys ? " · дневного лимита не хватит, чтобы добыть все ключи."
+      : " · на сегодня нет свободных попыток с учётом очереди.");
+  };
+  let hint = "";
 
   for (let existingIndex = 0; existingIndex < existingQueue.length; existingIndex += 1) {
     const entry = existingQueue[existingIndex];
     const candidate = candidateMap.get(Number(entry && entry.bossId || 0));
     if (!candidate) continue;
     const bossId = Number(candidate.id);
-    remainingRuns.set(bossId, Math.max(0, (remainingRuns.get(bossId) || 0) - 1));
+    // Do not credit keys from an old queue entry that cannot run today.
+    const runs = remainingRuns.get(bossId) || 0;
+    if (!runs) {
+      overLimitIndexes.add(existingIndex);
+      continue;
+    }
+    remainingRuns.set(bossId, runs - 1);
+    if (!canPlanBossCandidateWithKeys(candidate)) continue;
     const requiredKeys = Math.max(0, Number(candidate.requiredKeys || 0));
     const bypassed = Boolean(candidate.keyBypassed) || requiredKeys <= 0 || shouldTreatBossAsAlwaysAutoBuy(candidate);
     const budgetId = getBossAttackKeyBudgetId(candidate);
@@ -10022,12 +10108,17 @@ function buildZarubaBossQueuePlan(options = {}) {
     return true;
   };
 
-  const appendCandidate = (candidate, task, path = []) => {
+  const appendCandidate = (candidate, task, path = [], existing = null) => {
     const bossId = Number(candidate && candidate.id || 0);
     if (!Number.isFinite(bossId) || bossId <= 0 || path.includes(bossId)) {
       return false;
     }
-    if (!canPlanBossCandidateWithKeys(candidate) || (remainingRuns.get(bossId) || 0) <= 0) {
+    if (isBossCandidateDailyLimitReached(candidate) || (!existing && (remainingRuns.get(bossId) || 0) <= 0)) {
+      hint = quotaHint(candidate, path.length > 0);
+      return false;
+    }
+    if (!canPlanBossCandidateWithKeys(candidate)) {
+      hint = (candidate.title || "Босс № " + candidate.id) + " · пока недоступен для боя.";
       return false;
     }
     const entryCountBefore = entries.length;
@@ -10053,15 +10144,17 @@ function buildZarubaBossQueuePlan(options = {}) {
       }
     }
     if (!reserveAttackKeys(candidate)) return rollback();
-    let entry = createBossQueueEntryForCandidate(candidate);
+    let entry = existing || createBossQueueEntryForCandidate(candidate, options.preview === true);
     if (!entry) return rollback();
-    if (task) {
-      entry = decorateBossRunQueueEntryWithZarubaTask(entry, task, candidate);
-    } else {
-      entry.label = `${entry.label} · ключи для Зарубы`;
+    if (!existing) {
+      if (task) {
+        entry = decorateBossRunQueueEntryWithZarubaTask(entry, task, candidate);
+      } else {
+        entry.label = `${entry.label} · ключи для Зарубы`;
+      }
+      entries.push(entry);
+      remainingRuns.set(bossId, Math.max(0, (remainingRuns.get(bossId) || 0) - 1));
     }
-    entries.push(entry);
-    remainingRuns.set(bossId, Math.max(0, (remainingRuns.get(bossId) || 0) - 1));
     creditBossRewardKeysToBudget(
       budgets,
       rewardTargetsBySource,
@@ -10072,6 +10165,7 @@ function buildZarubaBossQueuePlan(options = {}) {
   };
 
   for (const task of tasks) {
+    hint = "";
     const bossId = Number(task.targetId || 0);
     const candidate = candidateMap.get(bossId) || null;
     if (task.objective === "damage" && task.execution && task.execution.queueable === false) {
@@ -10082,49 +10176,49 @@ function buildZarubaBossQueuePlan(options = {}) {
       blocked.push({ task, reason: "boss_not_in_catalog" });
       continue;
     }
-    const existingIndex = existingQueue.findIndex((entry, index) => (
+    const sameBoss = (entry, index) => (
       !existingTargetIndexes.has(index) && Number(entry && entry.bossId || 0) === bossId
-    ));
+    );
+    const matchingTask = existingQueue.findIndex((entry, index) =>
+      sameBoss(entry, index) && task.taskId && String(entry.serverTaskId || "") === String(task.taskId));
+    const existingIndex = matchingTask >= 0 ? matchingTask : existingQueue.findIndex((entry, index) =>
+      sameBoss(entry, index) && !entry.serverTaskId);
     if (existingIndex >= 0) {
       existingTargetIndexes.add(existingIndex);
+      if (overLimitIndexes.has(existingIndex)) {
+        blocked.push({ task, reason: "daily_limit_reached", hint: quotaHint(candidate) });
+        continue;
+      }
       const previous = existingQueue[existingIndex];
       const item = decorateBossRunQueueEntryWithZarubaTask(previous, task, candidate);
+      // The target's own daily attempt was already reserved. Plan only
+      // its prerequisites, with the same rollback as for a new target.
+      if (!existingProjectedIndexes.has(existingIndex) && !appendCandidate(candidate, task, [], item)) {
+        blocked.push({ task, reason: "key_chain_unavailable", hint });
+        continue;
+      }
       if (JSON.stringify(previous) !== JSON.stringify(item)) {
         replacements.push({ index: existingIndex, from: previous, item, task });
-      }
-      const requiredKeys = Math.max(0, Number(candidate.requiredKeys || 0));
-      const budgetId = getBossAttackKeyBudgetId(candidate);
-      if (
-        !existingProjectedIndexes.has(existingIndex)
-        &&
-        !candidate.keyBypassed
-        && requiredKeys > 0
-        && !shouldTreatBossAsAlwaysAutoBuy(candidate)
-      ) {
-        const source = budgetId === null ? null : candidateMap.get(budgetId);
-        while (source && (budgets.get(budgetId) || 0) < requiredKeys) {
-          const before = budgets.get(budgetId) || 0;
-          if (!appendCandidate(source, null, [bossId]) || (budgets.get(budgetId) || 0) <= before) break;
-        }
-        if (budgetId === null || (budgets.get(budgetId) || 0) < requiredKeys) {
-          blocked.push({ task, reason: "key_chain_unavailable" });
-        } else if (reserveAttackKeys(candidate)) {
-          creditBossRewardKeysToBudget(
-            budgets,
-            rewardTargetsBySource,
-            bossId,
-            getBossQueueProjectedRewardKeys(candidate, item, actions, { assumeVictory: true }),
-          );
-        }
       }
       continue;
     }
     if (!appendCandidate(candidate, task, [])) {
-      blocked.push({ task, reason: "key_chain_unavailable" });
+      blocked.push({ task, reason: "key_chain_unavailable", hint });
     }
   }
 
   return { tasks, entries, replacements, blocked };
+}
+
+function previewZarubaQueue(task, queue) {
+  if (!state.bossDashboard?.queue?.bosses?.length || !state.zarubaDashboard
+    || String(state.bossDashboard.selfUserId) !== String(state.zarubaDashboard.selfUserId)) return null;
+  const plan = buildZarubaBossQueuePlan({ tasks: [task], existingQueue: queue, preview: true });
+  return {
+    blocked: plan.blocked.length > 0,
+    hint: plan.blocked[0]?.hint,
+    keyFights: plan.entries.filter((entry) => !entry.serverTaskId).length,
+  };
 }
 
 function buildBossAutoQueuePlan(options = {}) {
@@ -10537,12 +10631,14 @@ function renderBossComboModeMarks(modes, bossId) {
         const template = getBossComboTemplate(bossId, mode);
         const saved = Boolean(template);
         return `
-          <span
+          <button type="button" aria-haspopup="dialog"
             class="boss-combo-mark ${saved ? "is-ready" : "is-missing"}"
-            title="${escapeHtml(`${formatComboModeLabel(mode)}: ${template?.automatic ? "загружено автоматически" : saved ? "введено вручную" : "нет комбо"}`)}"
+            data-combo-boss="${Number(bossId)}" data-combo-mode="${escapeHtml(mode)}"
+            aria-label="Комбо № ${Number(bossId)}, ${escapeHtml(formatComboModeLabel(mode))}, ${saved ? "готово" : "нет ударов"}"
+            title="${escapeHtml(`${formatComboModeLabel(mode)}: ${template?.automatic ? "загружено автоматически" : saved ? "введено вручную" : "нет ударов на сегодня"}`)}"
           >
             ${escapeHtml(getBossComboModeMarker(mode))}
-          </span>
+          </button>
         `;
       }).join("")}
     </div>
@@ -10635,6 +10731,7 @@ function getSelectedBossCandidate() {
   if (selectedBossId) {
     return map.get(selectedBossId) || null;
   }
+  if (select?.dataset?.chooseAgain === "1") return null;
 
   const activeBossId = state.bossDashboard
     && state.bossDashboard.activeSession
@@ -10661,7 +10758,7 @@ function updateBossSelectedKeyControls(candidate = getSelectedBossCandidate()) {
     button.hidden = true;
     button.dataset.bossId = "";
     button.dataset.count = "";
-    note.textContent = "Select boss to see key purchase options.";
+    note.textContent = "Выберите босса, чтобы увидеть условия запуска.";
     return;
   }
 
@@ -10679,7 +10776,7 @@ function updateBossSelectedKeyControls(candidate = getSelectedBossCandidate()) {
   button.dataset.bossId = String(candidate.id);
   button.dataset.count = String(purchaseCount);
   button.textContent = `Buy Key x${formatNumber(purchaseCount)}`;
-  note.textContent = `Selected: #${candidate.id} ${candidate.title}. ${formatBossKeyRequirement(candidate)}`;
+  note.textContent = `Выбран № ${candidate.id} ${candidate.title}. ${formatBossKeyRequirement(candidate)}`;
 }
 
 function renderBossManualPreview(candidate = getSelectedBossCandidate()) {
@@ -10713,7 +10810,7 @@ function renderBossQueueRewardCounter(bossId, kind, modeKey) {
 }
 
 function getBossQueueComboCost(item, comboMode) {
-  if (item && item.skipCombo === true) return null;
+  if (item?.skipCombo === true) return null;
   const template = getBossComboTemplate(item && item.bossId, comboMode);
   if (!template || !Array.isArray(template.sequence) || template.sequence.length === 0) return null;
   const counts = new Map();
@@ -10764,7 +10861,7 @@ function renderBossRunQueueComboSelect(item, candidate, index) {
   }
   const selectedComboMode = String(getBossRunQueueDisplayBundle(item, candidate).comboMode);
   const template = getBossComboTemplate(item.bossId, selectedComboMode);
-  const cost = getBossQueueComboCost(item, selectedComboMode);
+  const cost = item.comboMode ? getBossQueueComboCost(item, selectedComboMode) : null;
   return `
     <label class="queue-field"><span>Комбо</span>
       <select aria-label="Режим комбо ${escapeHtml(candidate.title || item.label || "босса")}" class="queue-inline-select js-boss-run-combo" data-index="${escapeHtml(String(index))}">
@@ -10776,7 +10873,7 @@ function renderBossRunQueueComboSelect(item, candidate, index) {
       </select>
     </label>
       ${renderBossQueueRewardCounter(item.bossId, "combo", selectedComboMode)}
-      <label class="queue-toggle"><input type="checkbox" class="js-boss-run-use-combo" data-index="${index}" ${item.skipCombo === true ? "" : "checked"}><span>Пробивать комбо, если вбито</span></label>
+      <label class="queue-toggle"><input type="checkbox" class="js-boss-run-use-combo" data-index="${index}" ${item.skipCombo === true || !item.comboMode ? "" : "checked"}><span>Пробивать комбо, если вбито</span></label>
       <button type="button" class="text-button js-boss-run-edit-combo" data-index="${index}" title="${template?.automatic ? "Комбо загружено автоматически" : template ? "Сохранённое комбо" : "Введите шаблон комбо"}">${template ? "Изменить комбо" : "Вбить комбо"}</button>
       ${cost !== null ? `<small class="boss-queue-combo-cost" title="Откаты повторных обычных ударов + докупка недостающего оружия по текущему запасу − рубли за комбо. Первые обычные удары считаются готовыми.">${cost < 0 ? "Доход комбо" : "Расход комбо"}: ≈ ${escapeHtml(formatNumber(Math.abs(cost)))} ₽</small>` : ""}
   `;
@@ -10962,6 +11059,14 @@ function renderBossRunQueue(options = {}) {
     { label: "Выбрано для автоформирования", value: formatNumber(selectedIds.size) },
   ]);
   const settingsSummary = $("#boss-auto-queue-settings-summary");
+  const planCount = $("#boss-auto-plan-count");
+  if (planCount) {
+    const hp = autoPlan.entries.reduce((sum, item) => {
+      const base = map.get(Number(item.bossId))?.baseHp;
+      return sum + (base ? resolveBossModeHp(base, item.mode || DEFAULT_BOSS_MODE) || 0 : 0);
+    }, 0);
+    setTextIfChanged(planCount, `Боёв в плане · ${formatNumber(autoPlan.entries.length)}${hp ? ` · ${formatBossCompactNumber(hp)} HP` : ""}`);
+  }
   if (settingsSummary) settingsSummary.textContent = `Выбрано для автоформирования: ${formatNumber(selectedIds.size)} · подбор по коллекции: ${autoPlan.smartCollectionEnabled ? "вкл." : "выкл."}`;
   const nextPreview = $("#boss-run-next-preview");
   if (nextPreview) {
@@ -10982,27 +11087,31 @@ function renderBossRunQueue(options = {}) {
   }
   updateBossRunQueueExcludeSummary(selectedIds, autoPlan.modeOverrides);
   updateBossAutoStatus();
+  BossDamageQueue.refresh();
 }
 
 function setBossQueueAutoTab(tab) {
-  const selected = tab === "rules" ? "rules" : "participants";
+  const selected = ["rules", "damage"].includes(tab) ? tab : "participants";
   document.querySelectorAll("[data-boss-auto-panel]").forEach((panel) => {
     panel.hidden = panel.dataset.bossAutoPanel !== selected;
   });
   document.querySelectorAll("[data-boss-auto-tab]").forEach((button) => {
     button.setAttribute("aria-pressed", String(button.dataset.bossAutoTab === selected));
   });
+  BossDamageQueue.select(selected === "damage");
 }
 
 function openBossQueuePanel(panel) {
-  const dialog = $(`#boss-queue-${panel}-dialog`);
+  const damage = panel === "damage";
+  const dialog = $(`#boss-queue-${damage ? "auto" : panel}-dialog`);
   if (!dialog) return;
-  dialog.querySelectorAll("details").forEach((details) => { details.open = true; });
-  if (panel === "auto") {
-    setBossQueueAutoTab("participants");
+  dialog.querySelectorAll("details").forEach((details) => { details.open = !details.closest("#boss-damage-panel"); });
+  if (panel === "auto" || damage) {
+    if (!state.bossQueueBuilding) $("#boss-auto-build-status").hidden = true;
     renderBossRunQueueExcludeList();
   }
   if (!dialog.open) dialog.showModal();
+  if (panel === "auto" || damage) setBossQueueAutoTab(damage ? "damage" : "participants");
 }
 
 function handleBossQueuePanelClick(event) {
@@ -11968,7 +12077,10 @@ function renderBossDamageRewards(context, maximum) {
   return tiers.map((tier) => {
     const reached = damage >= tier.personalDamage;
     const position = Math.min(100, tier.personalDamage / maximum * 100);
-    const tooltip = `${formatNumber(tier.personalDamage)} урона. Дополнительно за победу: ${formatBossDamageRewards(tier.rewards)}. ${reached ? "Порог достигнут" : `Осталось ${formatNumber(tier.personalDamage - damage)} урона`}`;
+    const scaling = context.damageScaling;
+    const guarantee = scaling?.enabled && scaling.allStepsGuaranteeDrop && scaling.thresholds?.length
+      && tier.personalDamage === Math.max(...scaling.thresholds) ? " Предмет гарантирован." : "";
+    const tooltip = `${formatNumber(tier.personalDamage)} урона. Дополнительно за победу: ${formatBossDamageRewards(tier.rewards)}.${guarantee} ${reached ? "Порог достигнут" : `Осталось ${formatNumber(tier.personalDamage - damage)} урона`}`;
     return `<span class="fight-reward-marker${reached ? " is-reached" : ""}${position <= 50 ? " is-left" : ""}" tabindex="0" style="left: ${position.toFixed(2)}%;" title="${escapeHtml(tooltip)}" aria-label="${escapeHtml(tooltip)}"><span class="fight-reward-tooltip">${escapeHtml(tooltip)}</span></span>`;
   }).join("");
 }
@@ -12008,6 +12120,8 @@ function renderBossFightBars() {
   const hpFull = formatBossHpValue(hpValue, hpMax, false);
   const damageCompact = personalDamage === null ? "-" : formatBossCompactNumber(personalDamage);
   const damageFull = personalDamage === null ? "-" : formatNumber(personalDamage);
+  const history = context.activeSession.bossId && context.mode
+    ? `<button type="button" data-boss-history title="Урон во всех боях за последние сутки">Урон за сутки ↗</button>` : "";
 
   target.innerHTML = `
     <div class="fight-bar-card">
@@ -12018,7 +12132,7 @@ function renderBossFightBars() {
       <div class="fight-bar-track">
         <span class="fight-bar-fill fight-bar-fill-hp" style="width: ${hpPercent.toFixed(2)}%;"></span>
       </div>
-      <div class="fight-bar-meta">${escapeHtml(hpFull)}</div>
+      <div class="fight-bar-meta fight-bar-health">${escapeHtml(hpFull)}${history}</div>
     </div>
     <div class="fight-bar-card">
       <div class="fight-bar-head">
@@ -12171,7 +12285,8 @@ async function handleBossSurrender() {
     renderBossSurrenderButton(context);
     return;
   }
-  if (!await confirmBossSurrender(context)) {
+  const expectedAccountId = state.bossDashboard?.selfUserId || state.auth?.auth?.selfUserId;
+  if (!expectedAccountId || !await confirmBossSurrender(context)) {
     return;
   }
 
@@ -12189,7 +12304,7 @@ async function handleBossSurrender() {
   setServerStatus("выход из боя", "busy");
   try {
     const payload = await apiRequest("POST", "/api/bosses/surrender", {
-      confirmed: true,
+      confirmed: true, expectedAccountId,
       sessionId: context.sessionId || undefined,
       bossId: bossId || undefined,
     });
@@ -12275,8 +12390,77 @@ function buildBossFightDetailItems(context = resolveBossLiveContext()) {
   return details;
 }
 
+function renderPendingBossReward() {
+  const panel = $("#boss-pending-reward");
+  const button = $("#boss-claim-btn");
+  const pending = state.bossDashboard?.activeSession?.pendingReward;
+  const receipt = state.bossClaimReceipt;
+  const recent = receipt && receipt.account === String(state.bossDashboard?.selfUserId) && Date.now() < receipt.until;
+  panel.hidden = !pending && !recent;
+  if (panel.hidden) return;
+  const name = pending?.title || (pending?.bossId ? "Босс №" + pending.bossId : "");
+  const showReceipt = recent && (!pending || receipt.key === pending.key);
+  const title = showReceipt ? receipt.title
+    : [pending.ready ? "Награда за бой" : "Игра начисляет награду", name, pending.mode ? formatBossModeLabel(pending.mode) : ""]
+      .filter(Boolean).join(" · ");
+  const waiting = pending?.ready && !pending.key;
+  const note = showReceipt ? receipt.note
+    : waiting ? "Обновите бой, чтобы сверить награду."
+      : !pending.ready ? "Проверьте через несколько секунд."
+        : (pending.count > 1 ? "Доступно наград — " + formatNumber(pending.count) + ". " : "")
+          + (state.bossRunQueue.length && $("#boss-auto-start-next")?.checked
+            ? "Автозапуск включён. Очередь может начать следующий бой." : "Можно забрать отдельно, без запуска следующего боя.");
+  setTextIfChanged($("#boss-pending-title"), title);
+  setTextIfChanged($("#boss-pending-note"), note);
+  button.hidden = !pending?.ready || waiting || Boolean(showReceipt && receipt.claimed);
+  button.disabled = state.bossClaimRunning || button.hidden;
+  setTextIfChanged(button, state.bossClaimRunning ? "Забираем…" : "Забрать награду");
+}
+
+async function handleBossClaim() {
+  const reward = state.bossDashboard?.activeSession?.pendingReward;
+  const account = String(state.bossDashboard?.selfUserId || "");
+  if (state.bossClaimRunning || !reward?.ready || !reward.key || !account) return;
+  state.bossClaimRunning = true;
+  state.bossClaimReceipt = null;
+  renderPendingBossReward();
+  try {
+    const result = await apiRequest("POST", "/api/bosses/claim", {
+      expectedAccountId: account, claimKey: reward.key,
+    });
+    if (account !== String(state.auth?.auth?.selfUserId)) return;
+    if (!result?.claimed) throw new Error("Игра не подтвердила получение награды.");
+    state.bossClaimReceipt = {
+      account, key: reward.key, claimed: true, until: Date.now() + 15000,
+      title: ["Награда получена", result.title].filter(Boolean).join(" · "),
+      note: formatBossClaimRewardSummary({ ok: true, rewards: result.rewards }),
+    };
+    appendBossClaimRewardLog({ ok: true, rewards: result.rewards }, { bossId: result.bossId });
+    setServerStatus("Награда получена", "ok");
+  } catch (error) {
+    if (account !== String(state.auth?.auth?.selfUserId)) return;
+    state.bossClaimReceipt = {
+      account, key: reward.key, claimed: false, until: Date.now() + 15000,
+      title: "Сбор награды", note: error.message || "Обновите бой и проверьте награду.",
+    };
+    setServerStatus("Проверьте награду", "error");
+  } finally {
+    if (account === String(state.auth?.auth?.selfUserId)) {
+      renderPendingBossReward();
+      await Promise.allSettled([
+        handleBossDashboard({ silent: true, showStatus: false }),
+        handleEconomyRefresh(),
+      ]);
+    }
+    state.bossClaimRunning = false;
+    renderPendingBossReward();
+    window.setTimeout(renderPendingBossReward, 15100);
+  }
+}
+
 function renderBossLiveSummary() {
   const context = resolveBossLiveContext();
+  syncBossLaunchControls(context);
   renderStatGrid($("#boss-summary"), buildBossFightDetailItems(context));
   const legacyTarget = $("#boss-live-summary");
   if (legacyTarget) {
@@ -12306,7 +12490,7 @@ function renderBossRewardItems(items, emptyText) {
     <div class="boss-reward-items">
       ${visible.map((item) => `
         <div class="boss-reward-item ${item.owned ? "is-owned" : "is-missing"}" title="${escapeHtml(item.name || item.setName || `#${item.id}`)}">
-          ${item.previewUrl ? `<img src="${escapeHtml(item.previewUrl)}" alt="">` : `<span class="boss-reward-placeholder">?</span>`}
+          ${wearableImage({ imageUrl: item.previewUrl }, "◇")}
           <span>${escapeHtml(item.name || item.setName || `#${item.id}`)}</span>
           <small>${escapeHtml(bossRewardTypeLabel(item.type))}</small>
         </div>
@@ -12343,6 +12527,7 @@ function renderBossRewards(rewards) {
     { label: "Не хватает у босса", value: formatNumber(selected.missing) },
   ]);
   const sections = [
+    ...(selected.globalDrop ? [{ ...selected.globalDrop, title: "Общая награда за победу" }] : []),
     ...(selected.battleModes || []).map((mode) => ({
       title: `Бой · ${formatBossModeLabel(mode.key)}`,
       ...mode,
@@ -12414,6 +12599,7 @@ function getBossRewardItemLabel(item) {
 }
 
 function getBossCollectionModeLabel(kind, modeKey) {
+  if (kind === "global") return "За победу";
   const prefix = kind === "combo" ? "Комбо" : "Бой";
   return `${prefix}: ${kind === "combo" ? formatComboModeLabel(modeKey) : formatBossModeLabel(modeKey)}`;
 }
@@ -12445,6 +12631,9 @@ function buildBossCollectionTooltip(mode, label) {
   const collected = Number(mode.collected || 0);
   const total = Number(mode.total || 0);
   const lines = [`${label}: собрано ${collected}/${total}`];
+  if (mode.damageScaling || mode.byChance || mode.items?.some(item => item.requiredDamageSharePercent || item.viaBox)) {
+    lines.push(...describeBossRewardMode(mode));
+  }
   if (missing.length === 0) {
     lines.push("Все награды собраны.");
     return lines.join("\n");
@@ -12498,6 +12687,7 @@ function getBossRewardModes(bossId) {
     return [];
   }
   return [
+    ...(boss.globalDrop ? [{ ...boss.globalDrop, kind: "global" }] : []),
     ...(Array.isArray(boss.battleModes) ? boss.battleModes : []).map((mode) => ({ ...mode, kind: "battle" })),
     ...(Array.isArray(boss.comboModes) ? boss.comboModes : []).map((mode) => ({ ...mode, kind: "combo" })),
   ];
@@ -12604,17 +12794,111 @@ function renderBossRewardWeaponBonusChips(bonuses, options = {}) {
     : "";
 }
 
+function bossCatalogLootMatches(item, search) {
+  if (!search || String(item.id) === search) return true;
+  const payout = item.victoryLoot;
+  const words = [item.title, ...Object.keys(payout?.balances || {}).map(key => CURRENCY_LABELS[key] || key),
+    ...(payout?.drops || []).flatMap(group => group.names)];
+  if (Number(item.rewardKeysPerWin) > 0) words.push("ключи");
+  return words.some(word => String(word).toLowerCase().replaceAll("ё", "е").includes(search));
+}
+
+function findBossRewardName(item, search) {
+  if (!search || search.length < 2) return "";
+  const matches = text => text && String(text).toLowerCase().replaceAll("ё", "е").includes(search);
+  const dropName = item.victoryLoot?.drops?.flatMap(group => group.names).find(matches);
+  if (dropName) return "Добыча · " + dropName;
+  for (const mode of getBossRewardModes(item.id)) {
+    const piece = (mode.items || []).find(piece => matches(piece.name) || matches(piece.setName));
+    if (piece) {
+      const name = matches(piece.name) ? piece.name : getBossRewardSetName(piece);
+      return getBossCollectionModeLabel(mode.kind, mode.key) + " · " + name;
+    }
+  }
+  return "";
+}
+
+function describeBossRewardMode(mode) {
+  const hints = [];
+  if (mode.kind === "global") {
+    hints.push(mode.byChance ? "Может выпасть за победу в любом режиме" : "Общая награда за победу");
+  }
+  const scaling = mode.damageScaling;
+  const levels = scaling?.enabled ? [...new Set(scaling.thresholds || [])].sort((a, b) => a - b) : [];
+  const exact = n => Number(n) % 1_000_000 === 0 ? formatNumber(n / 1_000_000) + " млн" : formatNumber(n);
+  if (levels.length) {
+    hints.push("Доп. наколки за личный урон от " + levels.map(exact).join(" / "));
+  }
+  if (scaling?.allStepsGuaranteeDrop && levels.length) {
+    hints.push("Предмет гарантирован от " + exact(levels.at(-1)) + " личного урона");
+  } else if (mode.kind === "battle" && mode.byChance) {
+    hints.push("Предмет выпадает с шансом");
+  }
+  const rubles = scaling?.rublesByDamage;
+  if (rubles?.threshold && rubles.amount) hints.push("+" + formatNumber(rubles.amount) + " ₽ от " + exact(rubles.threshold) + " личного урона");
+  const solo = mode.items?.find(item => item.requiredDamageSharePercent);
+  if (solo) hints.push(getBossRewardSetName(solo) + " · от " + formatNumber(solo.requiredDamageSharePercent) + "% урона лично");
+  if (mode.items?.some(item => item.viaBox)) hints.push("В наградах боя указан ящик. Наколки перечислены по данным коллекции");
+  return hints;
+}
+
+function renderBossVictoryLoot(item, expanded = false, modes = []) {
+  const reward = item.victoryLoot;
+  if (!reward) return null;
+  const parts = Object.entries(reward.balances || {});
+  const keys = getBossCandidateBaseRewardKeys(item);
+  const tiers = getBossCandidateBonusKeyDamageTiers(item);
+  const maxKeys = tiers.reduce((max, tier) => Math.max(max, tier.rewardKeys), keys);
+  const conditions = modes.flatMap(mode => {
+    const hints = describeBossRewardMode(mode);
+    if (!hints.length) return [];
+    const name = mode.kind === "global" ? [...new Set(mode.items.map(getBossRewardSetName))].join(", ") : formatBossModeLabel(mode.key);
+    return [`<div class="boss-loot-condition"><b>${escapeHtml(name)}</b>${hints.map(escapeHtml).join("<br>")}</div>`];
+  });
+  if (!parts.length && !maxKeys && !reward.drops?.length && !conditions.length) return null;
+  const badges = parts.map(([key, amount]) => {
+    const icon = CURRENCY_ICON_URLS[key];
+    const label = escapeHtml(CURRENCY_LABELS[key] || key);
+    return `<span title="${label}">${icon ? `<img loading="lazy" src="${escapeHtml(icon)}" alt="${label}">` : label} ${formatNumber(amount)}</span>`;
+  });
+  if (maxKeys > 0) {
+    const range = maxKeys > keys ? `${formatNumber(keys)}–${formatNumber(maxKeys)}` : formatNumber(keys);
+    badges.push(`<span title="Ключи за победу">Ключи ${range}</span>`);
+  }
+  const base = parts.map(([key, amount]) => `${CURRENCY_LABELS[key] || key} +${formatNumber(amount)}`);
+  if (keys > 0) base.push("Ключи +" + formatNumber(keys));
+  const drops = (reward.drops || []).map(group => {
+    const mode = group.mode === "all" ? "все режимы" : group.mode ? formatBossModeLabel(group.mode) : "";
+    const names = escapeHtml(group.names.join(", "));
+    const body = group.type === "vbox" ? `<button type="button" class="action-button action-button-ghost action-button-mini" data-open-vorkuta>${names} · к ящикам</button>` : names;
+    return `<div><b>Может выпасть${mode ? " · " + escapeHtml(mode) : ""}</b>${body}</div>`;
+  });
+  const bonus = tiers.map(t => `от ${formatNumber(t.personalDamage)} → ${formatNumber(t.rewardKeys)}`).join(" · ");
+  const id = Number(item.id);
+  const label = escapeHtml("Награда за победу · " + item.title + (base.length ? " · " + base.join(", ") : ""));
+  return {
+    control: `<button type="button" class="boss-victory-loot" data-loot-id="${id}" aria-controls="boss-loot-${id}"
+      aria-expanded="${expanded}" aria-label="${label}" title="${label}">${badges.join("") || "Возможная добыча"}</button>`,
+    row: `<tr class="boss-loot-row" id="boss-loot-${id}"${expanded ? "" : " hidden"}>
+      <td colspan="7"><div class="boss-loot-grid">
+        ${base.length ? `<div><b>Базовая награда</b>${escapeHtml(base.join(" · "))}</div>` : ""}
+        ${bonus ? `<div><b>Всего ключей за личный урон</b>${escapeHtml(bonus)}</div>` : ""}
+        ${drops.join("")}
+        ${conditions.join("")}
+      </div></td>
+    </tr>`,
+  };
+}
+
 function renderBossCatalogRewardItems(items) {
   const ordered = [...(Array.isArray(items) ? items : [])].sort((left, right) => Number(left.owned) - Number(right.owned));
   return ordered.map((item) => {
     const label = getBossRewardItemLabel(item);
-    const stateLabel = item.owned ? "collected" : "missing";
+    const stateLabel = item.owned ? "в коллекции" : "не собрано";
     const title = `${label} · ${stateLabel}`;
     return `
       <span class="boss-catalog-reward-item ${item.owned ? "is-owned" : "is-missing"}" title="${escapeHtml(title)}">
-        ${item.previewUrl
-          ? `<img src="${escapeHtml(item.previewUrl)}" alt="">`
-          : `<span class="boss-catalog-reward-placeholder">?</span>`}
+        ${wearableImage({ imageUrl: item.previewUrl, alternateImageUrl: item.alternateImageUrl }, "◇")}
         ${item.owned ? `<span class="boss-catalog-reward-owned-mark" aria-hidden="true">✓</span>` : ""}
       </span>
     `;
@@ -12626,28 +12910,112 @@ function getOpenBossCatalogRewardIds(container) {
     return new Set();
   }
   return new Set(
-    Array.from(container.querySelectorAll(".boss-catalog-reward-details[open][data-boss-id]"))
+    Array.from(container.querySelectorAll('.boss-catalog-reward-details[aria-expanded="true"][data-boss-id]'))
       .map((details) => String(details && details.dataset ? details.dataset.bossId || "" : "").trim())
       .filter(Boolean),
   );
 }
 
+function renderBossCatalogModeGroups(modes) {
+  // A set can span regular, solo and combo rewards. Count distinct pieces
+  // once and explain where to find the remainder of a split set.
+  const groups = modes.map(mode => ({ mode, label: getBossCollectionModeLabel(mode.kind, mode.key),
+    sets: buildBossRewardSetGroups(mode.items) }));
+  const locations = new Map();
+  for (const { sets, label } of groups) {
+    for (const set of sets) {
+      if (!set.items[0]?.setName || set.name === "Без комплекта") continue;
+      if (!locations.has(set.key)) locations.set(set.key, new Map());
+      const pieces = locations.get(set.key);
+      for (const item of set.items) if (!pieces.has(item.id)) pieces.set(item.id, label);
+    }
+  }
+  return groups.map(({ mode, label, sets }) => {
+    const modeMissing = getBossRewardMissingItems(mode).length;
+    for (const set of sets) {
+      const pieces = locations.get(set.key);
+      if (!pieces || pieces.size <= set.total) continue;
+      const here = new Set(set.items.map(item => item.id));
+      const others = [...pieces].filter(([id]) => !here.has(id)).map(([, where]) => where);
+      set.share = "За " + set.total + " из " + pieces.size;
+      set.rest = "Остальные части — " + [...new Set(others)].join(", ");
+    }
+    const hints = mode.kind === "global" || mode.damageScaling || mode.byChance || mode.items?.some(item => item.requiredDamageSharePercent || item.viaBox)
+      ? describeBossRewardMode(mode) : [];
+    return `
+      <section class="boss-catalog-reward-mode ${modeMissing === 0 ? "is-complete" : "is-missing"}">
+        <div class="boss-catalog-reward-mode-head">
+          <strong>${escapeHtml(label)}</strong>
+          <span title="${escapeHtml(buildBossCollectionTooltip(mode, label))}">${escapeHtml(`${mode.collected}/${mode.total}`)}</span>
+        </div>
+        ${hints.map(hint => `<p class="boss-catalog-reward-hint">${escapeHtml(hint)}</p>`).join("")}
+        ${mode.items?.some(item => item.viaBox) ? `<button type="button" class="action-button action-button-ghost action-button-mini" data-open-vorkuta>К ящикам Воркуты</button>` : ""}
+        <div class="boss-catalog-reward-sets">
+          ${sets.map((set) => `
+            <div class="boss-catalog-reward-set">
+              <div class="boss-catalog-reward-set-head">
+                <span class="boss-catalog-reward-set-copy">
+                  <strong title="${escapeHtml(set.name)}">${escapeHtml(set.name)}</strong>
+                  <small>${escapeHtml(`${getBossRewardSetTypeLabel(set.type)} · ${set.collected}/${set.total}`)}</small>
+                </span>
+                <span class="boss-catalog-reward-set-bonus">
+                  <small>${escapeHtml(set.share || (set.items.length === 1 ? "Предмет" : "Полный сет"))}</small>
+                  <span class="boss-catalog-weapon-bonuses">
+                    ${renderBossRewardWeaponBonusChips(set.weaponBonuses, { emptyLabel: "—" })}
+                  </span>
+                </span>
+              </div>
+              ${set.rest ? `<p class="boss-catalog-reward-hint">${escapeHtml(set.rest)}</p>` : ""}
+              <div class="boss-catalog-reward-items">
+                ${renderBossCatalogRewardItems(set.items)}
+              </div>
+            </div>
+          `).join("")}
+        </div>
+      </section>
+    `;
+  }).join("");
+}
+
+function expandBossRewardItems(control, row) {
+  const target = row.querySelector(".boss-catalog-reward-modes");
+  if (!target || target.childElementCount || row.hidden) return;
+  const modes = getBossRewardModes(control.dataset.bossId).filter(mode => Number(mode.total) > 0);
+  target.innerHTML = renderBossCatalogModeGroups(modes);
+}
+
+function renderBossCatalogRewardRow(item, modes, expanded) {
+  const groups = modes.filter(mode => mode.total > 0);
+  if (!groups.length) return "";
+  return `<tr class="boss-loot-row boss-pieces-row" id="boss-pieces-${Number(item.id)}"${expanded ? "" : " hidden"}>
+    <td colspan="7">
+      <div class="boss-catalog-reward-modes" role="group" aria-label="Коллекция · ${escapeHtml(item.title)}">
+        ${expanded ? renderBossCatalogModeGroups(groups) : ""}
+      </div>
+    </td>
+  </tr>`;
+}
+
 function renderBossCatalogCollectionCell(item, options = {}) {
-  const modes = getBossRewardModes(item && item.id).filter((mode) => Number(mode.total || 0) > 0);
+  const modes = (options.modes || getBossRewardModes(item && item.id)).filter((mode) => Number(mode.total || 0) > 0);
   if (modes.length === 0) {
-    return `<span class="muted">Нет наград</span>`;
+    if (options.pending) return `<span class="muted">Обновляем…</span>`;
+    if (options.unavailable) return `<span class="muted">Нет данных</span>`;
+    return `<span class="muted">Нет предметов</span>`;
   }
 
   const bossId = String(item && item.id || "");
-  const total = modes.reduce((sum, mode) => sum + Number(mode.total || 0), 0);
-  const collected = modes.reduce((sum, mode) => sum + Number(mode.collected || 0), 0);
+  const boss = options.summary;
+  const total = boss?.total ?? modes.reduce((sum, mode) => sum + Number(mode.total || 0), 0);
+  const collected = boss?.collected ?? modes.reduce((sum, mode) => sum + Number(mode.collected || 0), 0);
   const missing = Math.max(0, total - collected);
   const weaponTotals = getBossRewardWeaponTotals(modes);
   const summaryTitle = `Собрано ${collected}/${total}${missing > 0 ? `, не хватает ${missing}` : ""}. Полная сборка: ${formatBossRewardWeaponBonuses(weaponTotals)}.`;
 
   return `
-    <details class="boss-catalog-reward-details" data-boss-id="${escapeHtml(bossId)}"${options.expanded ? " open" : ""}>
-      <summary title="${escapeHtml(summaryTitle)}">
+    <button type="button" class="boss-catalog-reward-details" data-boss-id="${escapeHtml(bossId)}"
+      aria-controls="boss-pieces-${escapeHtml(bossId)}" aria-expanded="${Boolean(options.expanded)}"
+      aria-label="Коллекция · ${escapeHtml(item.title || bossId)}. ${escapeHtml(summaryTitle)}" title="${escapeHtml(summaryTitle)}">
         <span class="boss-catalog-reward-summary ${missing === 0 ? "is-complete" : "is-missing"}">
           <strong>${escapeHtml(`${collected}/${total}`)}</strong>
           ${missing === 0 ? "<small>собрано</small>" : ""}
@@ -12658,44 +13026,7 @@ function renderBossCatalogCollectionCell(item, options = {}) {
             ${renderBossRewardWeaponBonusChips(weaponTotals, { emptyLabel: "без бонуса" })}
           </span>
         </span>
-      </summary>
-      <div class="boss-catalog-reward-modes">
-        ${modes.map((mode) => {
-          const label = getBossCollectionModeLabel(mode.kind, mode.key);
-          const modeMissing = getBossRewardMissingItems(mode).length;
-          const sets = buildBossRewardSetGroups(mode.items);
-          return `
-            <section class="boss-catalog-reward-mode ${modeMissing === 0 ? "is-complete" : "is-missing"}">
-              <div class="boss-catalog-reward-mode-head">
-                <strong>${escapeHtml(label)}</strong>
-                <span title="${escapeHtml(buildBossCollectionTooltip(mode, label))}">${escapeHtml(`${mode.collected}/${mode.total}`)}</span>
-              </div>
-              <div class="boss-catalog-reward-sets">
-                ${sets.map((set) => `
-                  <div class="boss-catalog-reward-set">
-                    <div class="boss-catalog-reward-set-head">
-                      <span class="boss-catalog-reward-set-copy">
-                        <strong title="${escapeHtml(set.name)}">${escapeHtml(set.name)}</strong>
-                        <small>${escapeHtml(`${getBossRewardSetTypeLabel(set.type)} · ${set.collected}/${set.total}`)}</small>
-                      </span>
-                      <span class="boss-catalog-reward-set-bonus">
-                        <small>Полный сет</small>
-                        <span class="boss-catalog-weapon-bonuses">
-                          ${renderBossRewardWeaponBonusChips(set.weaponBonuses, { emptyLabel: "—" })}
-                        </span>
-                      </span>
-                    </div>
-                    <div class="boss-catalog-reward-items">
-                      ${renderBossCatalogRewardItems(set.items)}
-                    </div>
-                  </div>
-                `).join("")}
-              </div>
-            </section>
-          `;
-        }).join("")}
-      </div>
-    </details>
+    </button>
   `;
 }
 
@@ -12704,14 +13035,24 @@ function renderBossCollectionOverview(rewards) {
   if (!target) {
     return;
   }
+  if (rewards?.pending || rewards?.unavailable) {
+    target.textContent = rewards.pending ? "Обновляем награды…" : "Инвентарь не загрузился. Обновите каталог, чтобы сверить награды.";
+    return;
+  }
   const bosses = rewards && Array.isArray(rewards.bosses) ? rewards.bosses : [];
-  const modes = bosses.flatMap((boss) => getBossRewardModes(boss.id)).filter((mode) => Number(mode.total || 0) > 0);
+  const modes = bosses.flatMap(boss => [...boss.battleModes || [], ...boss.comboModes || []]).filter(mode => mode.total > 0);
   renderStatGrid(target, [
-    { label: "Unique rewards", value: `${formatNumber(rewards && rewards.collected || 0)} / ${formatNumber(rewards && rewards.total || 0)}` },
-    { label: "Still missing", value: formatNumber(rewards && rewards.missing || 0) },
-    { label: "Complete modes", value: `${formatNumber(modes.filter((mode) => Number(mode.collected || 0) >= Number(mode.total || 0)).length)} / ${formatNumber(modes.length)}` },
-    { label: "Bosses with rewards", value: formatNumber(bosses.filter((boss) => getBossRewardModes(boss.id).some((mode) => Number(mode.total || 0) > 0)).length) },
+    { label: "Уникальные награды", value: formatNumber(rewards?.collected || 0) + " / " + formatNumber(rewards?.total || 0) },
+    { label: "Осталось собрать", value: formatNumber(rewards?.missing || 0) },
+    { label: "Режимы собраны", value: formatNumber(modes.filter(mode => mode.collected >= mode.total).length) + " / " + formatNumber(modes.length) },
+    { label: "Боссов с предметами", value: formatNumber(bosses.filter(boss => boss.total > 0).length) },
   ]);
+  if (rewards?.outdated) {
+    const warning = document.createElement("small");
+    warning.className = "muted";
+    warning.textContent = "Использованы сохранённые данные коллекции. Часть названий или отметок может быть устаревшей.";
+    target.append(warning);
+  }
 }
 
 function formatBossWeaponDeltaSummary(weaponDelta, options = {}) {
@@ -12811,6 +13152,9 @@ function renderDamageCalculatorWeapons() {
   if (selected && selected.key !== state.damageCalculator.weapon) {
     state.damageCalculator.weapon = selected.key;
   }
+  const signature = JSON.stringify([selected?.key, actions.map(item => [item.key, item.label, item.damage, item.count, item.critChance])]);
+  if (renderDamageCalculatorWeapons.last === signature && target.childElementCount) return;
+  renderDamageCalculatorWeapons.last = signature;
   target.innerHTML = actions.map((item) => {
     const isActive = item.key === state.damageCalculator.weapon;
     const damageLabel = item.damage > 0 ? formatBossCompactNumber(item.damage) : "нет данных";
@@ -12826,7 +13170,7 @@ function renderDamageCalculatorWeapons() {
         <img src="${escapeHtml(BOSS_WEAPON_ICON_URLS[item.key] || "")}" alt="">
         <span class="damage-calculator-weapon-copy">
           <strong>${escapeHtml(BOSS_WEAPON_LABELS[item.key] || item.label)}</strong>
-          <small>${escapeHtml(`${damageLabel} · ×${formatNumber(item.count)} · крит ${formatNumber(critPercent)}%`)}</small>
+          <small>${escapeHtml(`${damageLabel} · ×${formatNumber(item.count)}`)}<br>Крит ${escapeHtml(formatNumber(critPercent))}%</small>
         </span>
       </button>
     `;
@@ -12853,13 +13197,21 @@ function renderDamageCalculatorBuffs() {
     return;
   }
 
+  const signature = JSON.stringify([state.damageCalculator.weapon, buffs]);
+  if (renderDamageCalculatorBuffs.last === signature && target.querySelector(".js-damage-calculator-buff")) {
+    for (const input of target.querySelectorAll(".js-damage-calculator-buff")) {
+      input.checked = state.damageCalculator.selectedBuffIds.has(input.dataset.buffId);
+    }
+    return;
+  }
+  renderDamageCalculatorBuffs.last = signature;
   target.innerHTML = buffs.map((buff) => {
     const bonus = getDamageCalculatorBuffEffects(buff)
       .reduce((sum, effect) => sum + Number(effect.value || 0), 0);
     const checked = state.damageCalculator.selectedBuffIds.has(String(buff.id || ""));
     return `
       <label class="damage-calculator-buff">
-        ${buff.icon ? `<img src="${escapeHtml(buff.icon)}" alt="">` : `<span></span>`}
+        ${buff.icon ? `<img src="${escapeHtml(buff.icon)}" referrerpolicy="no-referrer" alt="" onerror="this.style.visibility='hidden'">` : `<span></span>`}
         <span class="damage-calculator-buff-copy">
           <strong>${escapeHtml(buff.title || buff.id || "Усиление")}</strong>
           <small>${escapeHtml(`+${formatNumber(bonus)} п.п. к криту${buff.description ? ` · ${buff.description}` : ""}`)}</small>
@@ -12933,10 +13285,17 @@ function getDamageCalculatorActiveTarget() {
     : context.activeSession.bossId
       ? `Босс #${context.activeSession.bossId}`
       : "Текущий бой";
+  const goals = getDamageCalculatorEngine()?.personalDamageGoals(
+    getBossDamageRewardTiers(context.damageScaling), context.personalDamage, context.currentHp,
+  ) || [];
+  const selection = state.damageCalculator.personalGoal;
+  const goal = selection && selection.fightKey === context.fightKey
+    ? goals.find(row => row.personalDamage === selection.damage) : null;
+  const health = `${formatBossModeLabel(context.mode || DEFAULT_BOSS_MODE)} · осталось ${formatNumber(context.currentHp)} HP`;
   return {
-    damage: Math.ceil(context.currentHp),
-    title,
-    detail: `${formatBossModeLabel(context.mode || DEFAULT_BOSS_MODE)} · осталось ${formatNumber(context.currentHp)} HP`,
+    damage: goal ? goal.left : Math.ceil(context.currentHp),
+    title, health, goals, goal, fightKey: context.fightKey,
+    detail: goal ? `Мой урон ${formatNumber(context.personalDamage)} из ${formatNumber(goal.personalDamage)}` : health,
   };
 }
 
@@ -12992,8 +13351,18 @@ function renderDamageCalculatorTargetControls() {
   bossPanel.hidden = state.damageCalculator.targetKind !== "boss";
   customPanel.hidden = state.damageCalculator.targetKind !== "custom";
   if (activePanel && activeTarget) {
-    activePanel.className = "damage-calculator-target-source damage-calculator-active-target";
-    activePanel.innerHTML = `<strong>${escapeHtml(activeTarget.title)}</strong><span>${escapeHtml(activeTarget.detail)}</span>`;
+    setTextIfChanged($("#damage-calculator-active-name"), activeTarget.title);
+    setTextIfChanged($("#damage-calculator-active-detail"), activeTarget.health);
+    const select = $("#damage-calculator-goal");
+    $("#damage-calculator-goal-field").hidden = !activeTarget.goals.length;
+    const options = [{ value: "", label: "Всё оставшееся HP" }, ...activeTarget.goals.map(tier => ({
+      value: String(tier.personalDamage),
+      label: `${formatNumber(tier.personalDamage)} · ${tier.reached ? "уже набрано" : formatBossDamageRewards(tier.rewards)}`,
+    }))];
+    if (syncSelectOptions(select, options)) {
+      select.value = String(activeTarget.goal?.personalDamage || "");
+      select.dataset.fight = activeTarget.fightKey || "";
+    }
   }
 }
 
@@ -13069,6 +13438,10 @@ function renderDamageCalculatorResult() {
     return;
   }
 
+  if (calculationTarget?.goal?.reached) {
+    target.innerHTML = `<span class="damage-calculator-muted">Порог ${formatNumber(calculationTarget.goal.personalDamage)} достигнут. Оружие для него больше не требуется.</span>`;
+    return;
+  }
   if (!calculationTarget || calculationTarget.damage <= 0) {
     target.innerHTML = `<span class="damage-calculator-muted">Выберите босса или укажите планируемый урон больше нуля.</span>`;
     return;
@@ -13081,6 +13454,7 @@ function renderDamageCalculatorResult() {
       <span>${escapeHtml(calculationTarget.detail)}</span>
     </div>
     <div class="damage-calculator-equation">${escapeHtml(`${equation} · цель ${formatNumber(plan.targetDamage)}`)}</div>
+    ${calculationTarget?.goal?.exceedsHp ? '<p class="damage-calculator-stock-note is-short">До порога больше урона, чем осталось HP у босса.</p>' : ""}
     <div class="damage-calculator-result-grid">
       ${renderDamageCalculatorResultCard("guaranteed", "Нужно гарантированно", `×${formatNumber(plan.guaranteedCount)}`, `${formatNumber(plan.guaranteedPlanDamage)} урона без критов`)}
       ${renderDamageCalculatorResultCard("expected", "Нужно ожидаемо", `≈ ×${formatNumber(plan.expectedCount)}`, `Ожидаемый урон ${formatNumber(plan.expectedPlanDamage)}`)}
@@ -13123,6 +13497,13 @@ function openDamageCalculatorDialog() {
     : Number($("#boss-select")?.value || 0);
   populateDamageCalculatorBossSelect(preferredBossId);
   state.damageCalculator.targetKind = getDamageCalculatorActiveTarget() ? "active" : "boss";
+  state.damageCalculator.personalGoal = null;
+  const talentTarget = $("#talent-calculator-target-points");
+  const points = state.economy?.talents;
+  if (talentTarget && points) {
+    talentTarget.max = points.maxPoints || 1485;
+    talentTarget.placeholder = points.isMax ? "Максимум" : `Следующее · ${points.totalPoints + 1}`;
+  }
   renderDamageCalculator();
   if (!dialog.open) {
     dialog.showModal();
@@ -13164,6 +13545,12 @@ function handleDamageCalculatorClick(event) {
 }
 
 function handleDamageCalculatorChange(event) {
+  if (event.target.id === "damage-calculator-goal") {
+    state.damageCalculator.personalGoal = event.target.value
+      ? { fightKey: event.target.dataset.fight, damage: Number(event.target.value) } : null;
+    renderDamageCalculatorResult();
+    return;
+  }
   if (event.target.matches(".js-damage-calculator-buff")) {
     const id = String(event.target.dataset.buffId || "");
     if (event.target.checked) {
@@ -13261,7 +13648,7 @@ function renderBossCombatAction(item, hasActiveFight) {
   const cooldownActive = Boolean(cooldown && cooldown.active);
   const restoreRunning = isMelee && state.bossMeleeRestoreRunning.has(key);
   const availableCount = Math.max(0, Math.floor(Number(item && item.count || 0)));
-  const canHit = hasActiveFight
+  const canHit = hasActiveFight && !state.bossWeaponHitRunning
     && !cooldownActive
     && item.available !== false
     && (isMelee || availableCount > 0);
@@ -13288,7 +13675,7 @@ function renderBossCombatAction(item, hasActiveFight) {
     ? ""
     : `
       <select class="boss-weapon-hit-count js-boss-weapon-count" aria-label="Количество ударов ${escapeHtml(label)}"${canHit ? "" : " disabled"}>
-        ${BOSS_WEAPON_BATCH_COUNTS.map((count) => `<option value="${count}">×${count}</option>`).join("")}
+        ${BOSS_WEAPON_BATCH_COUNTS.map((count) => `<option value="${count}"${count > availableCount ? " disabled" : ""}>×${count}</option>`).join("")}
       </select>
     `;
   const buyMarkup = isMelee
@@ -13299,7 +13686,7 @@ function renderBossCombatAction(item, hasActiveFight) {
         <span class="boss-weapon-buy-strip" aria-label="Купить ${escapeHtml(label)}">
         ${BOSS_WEAPON_BUY_BATCH_COUNTS.map((count) => {
           const total = Number(BOSS_FIXED_PRICES[key] || 0) * count;
-          const affordable = !Number.isFinite(rubles) || rubles >= total;
+          const affordable = rubles === null || !Number.isFinite(rubles) || rubles >= total;
           return `
             <button
               class="boss-weapon-buy-button js-boss-weapon-buy"
@@ -13308,7 +13695,7 @@ function renderBossCombatAction(item, hasActiveFight) {
               data-count="${count}"
               data-unit-price="${escapeHtml(String(BOSS_FIXED_PRICES[key] || 0))}"
               title="${escapeHtml(affordable ? `${label} ×${count} за ${formatNumber(total)} ₽` : `Не хватает рублей: нужно ${formatNumber(total)} ₽`)}"
-              ${affordable ? "" : "disabled"}
+              ${affordable && !state.bossWeaponBuyRunning ? "" : "disabled"}
             >×${count} · ${escapeHtml(formatNumber(total))} ₽</button>
           `;
         }).join("")}
@@ -13344,7 +13731,7 @@ function renderBossCombatAction(item, hasActiveFight) {
             data-available-count="${escapeHtml(String(availableCount))}"
             aria-label="Пробить: ${escapeHtml(label)}"
             ${canHit ? "" : "disabled"}
-          >Пробить</button>
+          >${state.bossWeaponHitRunning === key ? "Бью…" : "Пробить"}</button>
         `}
       </span>
       ${buyMarkup}
@@ -13388,20 +13775,45 @@ function renderBossWeaponPanel(actions) {
   ));
   const meleeActions = supportedActions.filter((item) => BOSS_MELEE_ACTION_KEYS.has(String(item.key || "")));
   const weaponActions = supportedActions.filter((item) => BOSS_WEAPON_ACTION_KEYS.has(String(item.key || "")));
-  const hasActiveFight = Boolean(resolveBossLiveContext().activeSession);
-  const contentUpdated = replaceHtmlUnlessSelectFocused(target, supportedActions.length > 0
-    ? [
-      renderBossCombatActionGroup("Рукопашные", "is-melee", meleeActions, hasActiveFight),
-      renderBossCombatActionGroup("Оружие", "is-consumable", weaponActions, hasActiveFight),
-    ].join("")
-    : `<span class="boss-weapon-empty">Нет данных об уроне оружия</span>`);
-  if (contentUpdated) {
+  const context = resolveBossLiveContext();
+  const expectedAccountId = String(state.bossDashboard?.selfUserId || state.auth?.auth?.selfUserId || "");
+  const sessionId = context.activeSession && context.sessionId || "";
+  const bossId = context.activeSession?.bossId || context.activeBoss?.id || null;
+  const hasActiveFight = Boolean(expectedAccountId && sessionId && bossId);
+  const targetChanged = target.bossAction?.sessionId !== sessionId || target.bossAction?.bossId !== bossId
+    || target.bossAction?.expectedAccountId !== expectedAccountId;
+  const signature = JSON.stringify([
+    supportedActions.map(({ key, count, damage, available, label }) => [key, count, damage, available, label]),
+    meleeActions.map(({ key }) => {
+      const cd = getBossMeleeCooldownState(key);
+      return [cd.active, cd.readyAt, cd.restorePriceRubles];
+    }),
+    state.economy?.currencies?.rubles, [...state.bossMeleeRestoreRunning],
+    state.bossWeaponHitRunning, state.bossWeaponBuyRunning,
+  ]);
+  if (targetChanged || (target.weaponSignature !== signature && !hasFocusedSelect(target))) {
+    target.weaponSignature = signature;
+    target.bossAction = { expectedAccountId, sessionId, bossId };
+    const markup = supportedActions.length > 0
+      ? [
+        renderBossCombatActionGroup("Рукопашные", "is-melee", meleeActions, hasActiveFight),
+        renderBossCombatActionGroup("Оружие", "is-consumable", weaponActions, hasActiveFight),
+      ].join("")
+      : `<span class="boss-weapon-empty">Нет данных об уроне оружия</span>`;
+    if (targetChanged) {
+      // Discard any half-finished selection when another fight or account takes over.
+      target.innerHTML = markup;
+      selectedCounts.clear();
+      openPurchases.clear();
+    } else {
+      replaceHtmlUnlessSelectFocused(target, markup);
+    }
     for (const row of target.querySelectorAll(".boss-weapon-pill")) {
       if (openPurchases.has(row.dataset.weapon)) row.querySelector(".boss-weapon-purchase")?.setAttribute("open", "");
     }
     for (const [key, value] of selectedCounts) {
       const select = target.querySelector(`.boss-weapon-pill[data-weapon="${key}"] .js-boss-weapon-count`);
-      if (select && [...select.options].some((option) => option.value === value)) {
+      if (select && [...select.options].some((option) => option.value === value && !option.disabled)) {
         select.value = value;
       }
     }
@@ -13652,12 +14064,30 @@ function formatBossComboNetSummary(economy) {
   return `итог комбо: ${net || "без изменений"}`;
 }
 
+function showBossActionError(message = "") {
+  const box = $("#boss-action-error");
+  if (!box) return;
+  box.textContent = message;
+  box.hidden = !message;
+}
+
+async function refreshAfterBossActionError(error) {
+  showBossActionError(error.message || "Не удалось выполнить действие.");
+  await Promise.allSettled([
+    handleBossDashboard({ fast: true, silent: true, showStatus: false }),
+    handleBossStateRefresh({ fast: true, silent: true, showStatus: false }),
+  ]);
+}
+
 async function handleBossMeleeRestoreClick(trigger) {
   const weapon = String(trigger && trigger.dataset.weapon || "").trim();
   if (!BOSS_MELEE_ACTION_KEYS.has(weapon) || state.bossMeleeRestoreRunning.has(weapon)) {
     return;
   }
 
+  const target = trigger.closest("#boss-actions-body")?.bossAction;
+  if (!target?.sessionId || !target.bossId || trigger.disabled) return;
+  showBossActionError();
   const actionLabel = getBossCombatActionLabel(weapon);
   state.bossMeleeRestoreRunning.add(weapon);
   if (state.bossDashboard && Array.isArray(state.bossDashboard.actions)) {
@@ -13666,10 +14096,11 @@ async function handleBossMeleeRestoreClick(trigger) {
   setServerStatus(`restore ${weapon}`, "busy");
 
   try {
-    const payload = await apiRequest("POST", "/api/bosses/restore-melee", { weapon });
+    const payload = await apiRequest("POST", "/api/bosses/restore-melee", { ...target, weapon });
     renderBossResult(payload);
     const restored = Boolean(payload && payload.restored);
     const cooldownReady = restored || payload && payload.haltedReason === "already_ready";
+    if (!cooldownReady) showBossActionError(payload?.message || "Не удалось восстановить удар.");
     if (cooldownReady) {
       clearBossMeleeCooldownState(weapon);
       if (state.bossDashboard && Array.isArray(state.bossDashboard.actions)) {
@@ -13687,6 +14118,7 @@ async function handleBossMeleeRestoreClick(trigger) {
     ]);
     setServerStatus(cooldownReady ? "ready" : "restore failed", cooldownReady ? "ok" : "error");
   } catch (error) {
+    await refreshAfterBossActionError(error);
     appendLog("Boss melee restore failed", `${actionLabel}: ${error.message || "error"}`);
     setServerStatus("restore error", "error");
     appendDiagnosticError("bosses", error);
@@ -13718,10 +14150,10 @@ async function handleBossWeaponPanelClick(event) {
   const trigger = event && event.target && event.target.closest
     ? event.target.closest(".js-boss-weapon-hit")
     : null;
-  if (!trigger) {
-    return;
-  }
+  const target = trigger?.closest("#boss-actions-body")?.bossAction;
+  if (!target?.sessionId || !target.bossId || trigger.disabled || state.bossWeaponHitRunning) return;
 
+  showBossActionError();
   const row = trigger.closest(".boss-weapon-pill");
   const countSelect = row ? row.querySelector(".js-boss-weapon-count") : null;
   const weapon = String(trigger.dataset.weapon || "").trim();
@@ -13744,22 +14176,19 @@ async function handleBossWeaponPanelClick(event) {
     return;
   }
 
-  const initialLabel = trigger.textContent || "Пробить";
-  trigger.disabled = true;
-  if (countSelect) {
-    countSelect.disabled = true;
-  }
-  trigger.textContent = isMelee ? "Бью…" : `Пробиваю ×${count}`;
+  state.bossWeaponHitRunning = weapon;
+  renderBossWeaponPanel(state.bossDashboard?.actions);
   setServerStatus(`weapon ${weapon} x${count}`, "busy");
 
   try {
-    const payload = await apiRequest("POST", "/api/bosses/use-weapon", { weapon, count });
+    const payload = await apiRequest("POST", "/api/bosses/use-weapon", { ...target, weapon, count });
     renderBossResult(payload);
     const hit = payload && Array.isArray(payload.cycles) && payload.cycles[0]
       && Array.isArray(payload.cycles[0].hits)
       ? payload.cycles[0].hits[0] || null
       : null;
     const ok = Boolean(hit && hit.ok);
+    if (!ok) showBossActionError(hit?.message || "Игра не подтвердила удар. Проверьте запас оружия.");
     appendLog(
       ok ? "Boss weapon hit" : "Boss weapon hit failed",
       `${actionLabel}${isMelee ? "" : ` ×${formatNumber(count)}`}${hit && hit.message ? `: ${hit.message}` : ""}`,
@@ -13773,17 +14202,13 @@ async function handleBossWeaponPanelClick(event) {
     ]);
     setServerStatus(ok ? "ready" : "weapon hit failed", ok ? "ok" : "error");
   } catch (error) {
+    await refreshAfterBossActionError(error);
     appendLog("Boss weapon hit failed", error.message || "error");
     setServerStatus("weapon hit error", "error");
     appendDiagnosticError("bosses", error);
   } finally {
-    if (trigger.isConnected) {
-      trigger.disabled = false;
-      trigger.textContent = initialLabel;
-    }
-    if (countSelect && countSelect.isConnected) {
-      countSelect.disabled = false;
-    }
+    state.bossWeaponHitRunning = "";
+    renderBossWeaponPanel(state.bossDashboard?.actions);
   }
 }
 
@@ -13832,6 +14257,16 @@ function buildBossRuntimeSnapshotFromDashboard(payload) {
   const session = active && active.session && typeof active.session === "object"
     ? active.session
     : null;
+  if (active?.pendingReward && !session) {
+    const reward = active.pendingReward;
+    return { summary: {
+      ok: true, stateReliable: true, hasSession: false, isCompleted: true,
+      rewardReady: reward.ready, hasReward: reward.ready, rewardClaimed: false,
+      rewardStatus: reward.ready ? "ready" : "not_ready",
+      bossId: reward.bossId, rewardBossId: reward.bossId, title: reward.title, mode: reward.mode,
+      currentHp: null, sessionId: null,
+    } };
+  }
   if (!active || !session) {
     return null;
   }
@@ -13895,23 +14330,87 @@ function syncBossStateFromDashboard(payload) {
   return true;
 }
 
-function renderBossDashboard(payload, options = {}) {
-  if (payload && Object.prototype.hasOwnProperty.call(payload, "comboLibrary")) {
-    applyBossComboLibrary(payload.comboLibrary);
+function bossComboRulesKey(payload) {
+  // Queue order changes as keys are spent. It has no bearing on the rules.
+  return JSON.stringify((payload?.queue?.bosses || []).map((boss) => [
+    boss.id, boss.availableComboModes, boss.comboRules, boss.comboRewardRubles,
+  ]).sort((a, b) => a[0] - b[0]));
+}
+
+function syncBossAutoComboOptions(bosses) {
+  const select = $("#boss-auto-queue-combo-mode");
+  if (!select) return;
+  const preferred = select.value || state.bossQueueSettings?.autoQueueComboMode || "";
+  const available = new Set(bosses.flatMap(resolveBossComboModes));
+  const options = [{ value: "", label: "Авто · из сохранённых" }];
+  for (const mode of new Set([...BOSS_COMBO_MODE_ORDER, ...available])) {
+    if (available.has(mode)) options.push({ value: mode, label: formatComboModeLabel(mode) });
   }
-  state.bossDashboard = payload;
-  syncBossStateFromDashboard(payload);
-  applyBossAutomationState(payload && payload.automation ? payload.automation : null, {
-    syncControls: true,
-    syncLocalTimer: true,
-    renderQueue: false,
-    syncQueue: options.syncQueue === true,
-  });
+  if (syncSelectOptions(select, options)) {
+    select.value = available.has(preferred) ? preferred : "";
+    select.disabled = !available.size;
+  }
+}
+
+function renderBossCatalogComboStatus(payload, bosses) {
+  const target = $("#boss-catalog-combo-status");
+  if (!target) return;
+  const active = bosses.filter((boss) => resolveBossComboModes(boss).length);
+  const modes = active.reduce((sum, boss) => sum + resolveBossComboModes(boss).length, 0);
+  const ready = Object.values(getEffectiveBossComboTemplates());
+  const manual = ready.filter((item) => !item.automatic).length;
+  const today = getMoscowDateKey();
+  const day = today.slice(5).split("-").reverse().join(".");
+  const checkedAt = (payload.categories || []).map((category) => Number(payload.categoryCheckedAt?.[category.id]) || 0);
+  const recent = checkedAt.filter((at) => at > Date.now() - 6 * 60_000).length;
+  const parts = [
+    `Боссов с комбо ${active.length} из ${bosses.length}`,
+    `Готово на ${day} по Москве — ${ready.length} из ${modes} режимов · Боссы с ударами ${new Set(ready.map((item) => item.bossId)).size}/${active.length}`,
+  ];
+  if (manual) parts.push(`Вручную ${manual}`);
+  if (!recent) parts.push("Режимы из сохранённого каталога");
+  else if (recent < checkedAt.length) parts.push("Часть режимов из сохранённого каталога");
+  const source = payload.comboLibrary;
+  const published = source?.mskDate === today && formatComboPublicationTime(source.updatedAt);
+  if (published) parts.push("Справочник " + published);
+  if (source?.status === "cached") parts.push("Удары из кэша за сегодня");
+  else if (source?.status === "unavailable") parts.push("Источник ударов недоступен");
+  else if (source?.mskDate !== today || !source?.combos?.length) parts.push("Ждём сегодняшние комбинации");
+  target.textContent = parts.join(" · ");
+  target.title = "Режимы определяет игра. Зелёная метка означает, что есть подходящая последовательность ударов на сегодня.";
+}
+
+function renderBossDashboard(payload, options = {}) {
+  // A normal poll never interrupts an open picker. Once the actual choices
+  // change, invalidate even the focused picker so an old boss cannot be saved.
+  const active = document.activeElement;
+  const refreshPicker = state.bossDashboard && active?.matches?.(
+    "#boss-select, #boss-combo-mode, #boss-combo-template-boss, #boss-combo-template-mode, "
+    + "#boss-auto-queue-combo-mode, .js-boss-exclude-combo, .js-boss-run-combo, .js-boss-run-mode",
+  ) && bossComboRulesKey(state.bossDashboard) !== bossComboRulesKey(payload);
+  if (refreshPicker) active.blur();
+  if (payload !== state.bossDashboard) {
+    if (payload && Object.prototype.hasOwnProperty.call(payload, "comboLibrary")) {
+      applyBossComboLibrary(payload.comboLibrary);
+    }
+    state.bossDashboard = payload;
+    renderVorkutaSource();
+    syncBossStateFromDashboard(payload);
+    applyBossAutomationState(payload?.automation, {
+      syncControls: true,
+      syncLocalTimer: true,
+      renderQueue: false,
+      syncQueue: options.syncQueue === true,
+    });
+  }
   removeUnavailableBossRunQueueCombos();
   populateBossSelect();
+  syncDashboardComboAttackQueue();
+  syncBossAutoComboOptions(payload.queue?.bosses || []);
   applySavedZarubaCombosToBossRunQueue();
   renderBossDashboardSummary(payload);
   renderBossCollectionOverview(payload.rewards);
+  renderPendingBossReward();
 
   renderBossWeaponPanel(payload.actions);
   renderBossCatalog(payload);
@@ -13929,6 +14428,7 @@ function renderBossDashboard(payload, options = {}) {
   renderBossAttackQueue();
   renderBossFightBars();
   renderBossLiveSummary();
+  if (refreshPicker && active.isConnected && !active.disabled) active.focus({ preventScroll: true });
 }
 
 function renderBossCatalog(payload = state.bossDashboard) {
@@ -13939,10 +14439,17 @@ function renderBossCatalog(payload = state.bossDashboard) {
   const catalogBosses = getAllBossCatalogItems(Array.isArray(queue && queue.bosses) ? queue.bosses : []);
   const categoryFilter = getBossCatalogBrowserCategoryFilter();
   const statusFilter = getBossCatalogBrowserStatusFilter();
+  const search = String($("#boss-catalog-query")?.value || "").trim().toLowerCase().replaceAll("ё", "е").replace(/^[№#]\s*/, "");
+  const matchedNames = new Map();
   const visibleBosses = filterBossCatalogBrowserItems(catalogBosses, {
     categoryFilter,
     statusFilter,
     rewards: payload.rewards,
+  }).filter(item => {
+    if (!search) return true;
+    const label = findBossRewardName(item, search);
+    if (label) matchedNames.set(item.id, label);
+    return label || bossCatalogLootMatches(item, search);
   });
   const sections = buildBossCatalogSections(
     visibleBosses,
@@ -13956,6 +14463,7 @@ function renderBossCatalog(payload = state.bossDashboard) {
     .sort((left, right) => right[1][0].value.netValue - left[1][0].value.netValue)
     .slice(0, 3).map(([bossId]) => bossId));
   renderBossCatalogCategoryNav(catalogBosses);
+  renderBossCatalogComboStatus(payload, catalogBosses);
   renderStatGrid($("#boss-queue-summary"), [
     { label: "Visible", value: formatNumber(visibleBosses.length) },
     { label: "Startable", value: formatNumber(visibleBosses.filter((item) => isBossCatalogStartable(item)).length) },
@@ -13968,6 +14476,7 @@ function renderBossCatalog(payload = state.bossDashboard) {
     return;
   }
   const expandedRewardBossIds = getOpenBossCatalogRewardIds(catalogBody);
+  const expandedLoot = new Set([...catalogBody.querySelectorAll('[data-loot-id][aria-expanded="true"]')].map(el => el.dataset.lootId));
   const rows = sections.flatMap((section) => {
     const rows = section.items.map((item) => {
       const purchaseCount = resolveBossKeyPurchaseCount(item);
@@ -13975,6 +14484,14 @@ function renderBossCatalog(payload = state.bossDashboard) {
       const comboCell = `${renderBossComboModeMarks(resolveBossComboModes(item), item.id)}${renderBossComboValueCell(comboValues.get(Number(item.id)) || [], topComboBossIds.has(Number(item.id)))}`;
       const catalogHp = resolveBossModeHp(item.baseHp, DEFAULT_BOSS_MODE);
       const catalogHpLabel = catalogHp === null ? "" : `HP ${formatBossPacanskyHp(catalogHp)}`;
+      const cut = item.friendDamageCutByMode?.[DEFAULT_BOSS_MODE];
+      const modes = getBossRewardModes(item.id);
+      const piecesOpen = expandedRewardBossIds.has(String(item.id));
+      const loot = renderBossVictoryLoot(item, expandedLoot.has(String(item.id)), modes);
+      const pieces = renderBossCatalogCollectionCell(item, {
+        modes, expanded: piecesOpen, summary: getBossRewardBoss(item.id),
+        pending: payload.rewards?.pending, unavailable: payload.rewards?.unavailable,
+      });
       const actionCell = canBuyKeys
         ? `
           <button
@@ -13988,29 +14505,35 @@ function renderBossCatalog(payload = state.bossDashboard) {
         `
         : `<span class="muted">-</span>`;
       return `
-        <tr>
-          <td>
+        <tr class="boss-catalog-row">
+          <td class="catalog-boss">
             <span class="boss-name-cell">
               ${renderBossAvatar(item)}
               <span>
-                <span>${escapeHtml(item.title)}</span>
+                <button class="boss-catalog-choose" type="button" data-choose-boss="${Number(item.id)}" title="Выбрать в форме добавления">#${Number(item.id)} · ${escapeHtml(item.title)}</button>
                 ${catalogHpLabel
                   ? `<span class="boss-name-meta" title="${escapeHtml(`Пацанский режим: HP ${formatNumber(catalogHp)}`)}">${escapeHtml(catalogHpLabel)}</span>`
                   : ""}
+                ${cut ? `<span class="boss-name-meta">Урон друзей −${formatNumber(cut.percent)}% до ${formatNumber(cut.threshold)} урона ядом</span>` : ""}
               </span>
             </span>
+            ${loot?.control || ""}
+            ${matchedNames.has(item.id) ? `<small class="catalog-match">${escapeHtml(matchedNames.get(item.id))}</small>` : ""}
           </td>
-          <td>${comboCell}</td>
-          <td>${renderBossCatalogCollectionCell(item, { expanded: expandedRewardBossIds.has(String(item.id)) })}</td>
-          <td>${escapeHtml(formatBossKeyRequirement(item))}</td>
-          <td>${escapeHtml(`${formatOptionalNumber(item.usedToday)} / ${formatOptionalNumber(item.dailyLimit)}`)}</td>
-          <td>${item.canStart
+          <td class="catalog-combo" data-label="Комбо">${comboCell}</td>
+          <td class="catalog-pieces" data-label="Коллекция">${pieces}</td>
+          <td class="catalog-keys" data-label="Ключи для входа">${escapeHtml(formatBossKeyRequirement(item))}</td>
+          <td class="catalog-limit" data-label="Бои за день">${escapeHtml(`${formatOptionalNumber(item.usedToday)} / ${formatOptionalNumber(item.dailyLimit)}`)}</td>
+          <td class="catalog-status">${isBossCandidateDailyLimitReached(item) ? buildBadge("Лимит на сегодня", "neutral")
+            : item.currentSession ? buildBadge("В бою", "neutral") : item.canStart
             ? item.hasEnoughKeys
               ? buildBadge("startable", "success")
               : buildBadge(`missing keys: ${formatNumber(item.keysMissing || 0)}`, "neutral")
             : buildBadge(formatBossBlockedReason(item.blockedReason), "danger")}</td>
-          <td>${actionCell}</td>
+          <td class="catalog-action">${actionCell}</td>
         </tr>
+        ${loot?.row || ""}
+        ${renderBossCatalogRewardRow(item, modes, piecesOpen)}
       `;
     });
 
@@ -14175,7 +14698,10 @@ function formatBossClaimRewardItem(item, fallbackLabel) {
   const id = item.id ?? item.itemId ?? item.tattooId ?? item.clothingId ?? item.cameraId ?? item.rewardId ?? item.gearId ?? item.weaponId ?? null;
   const name = String(item.name || item.title || "").trim();
   const amount = Number(item.amount ?? item.qty ?? item.count);
-  const label = name || `${type}${id === null || id === undefined || id === "" ? "" : ` #${id}`}`;
+  const entry = name ? null : findJournalWearableCatalogItem(type, id);
+  const typeName = { tattoo: "Наколка", clothing: "Одежда", camera: "Камера", vbox: "Ящик Воркуты" }[type]
+    || BOSS_WEAPON_LABELS[type] || type;
+  const label = name || entry?.name || entry?.setName || `${typeName}${id === null || id === undefined || id === "" ? "" : ` №${id}`}`;
   return Number.isFinite(amount) && amount > 1
     ? `${label} x${formatNumber(amount)}`
     : label;
@@ -14309,30 +14835,26 @@ function formatBossComboRewardSummary(reward) {
 function findJournalWearableCatalogItem(type, itemId) {
   const normalizedType = String(type || "").trim().toLowerCase();
   const id = String(itemId ?? "").trim();
-  if (!["tattoo", "clothing"].includes(normalizedType) || !id) {
-    return null;
+  if (!["tattoo", "clothing", "camera"].includes(normalizedType) || !id) return null;
+  const cache = findJournalWearableCatalogItem.cache ||= new WeakMap();
+  function find(source, rows) {
+    if (!source) return null;
+    if (!cache.has(source)) {
+      const byId = new Map();
+      for (const item of rows(source)) {
+        const key = item.type + ":" + String(item.id ?? item.tattooId ?? item.clothingId ?? item.cameraId ?? "");
+        if (!byId.has(key)) byId.set(key, item);
+      }
+      cache.set(source, byId);
+    }
+    return cache.get(source).get(normalizedType + ":" + id);
   }
-  const bossRewardItems = (
-    state.bossDashboard
-    && state.bossDashboard.rewards
-    && Array.isArray(state.bossDashboard.rewards.bosses)
-      ? state.bossDashboard.rewards.bosses
-      : []
-  ).flatMap((boss) => [
-    ...(Array.isArray(boss && boss.battleModes) ? boss.battleModes : []),
-    ...(Array.isArray(boss && boss.comboModes) ? boss.comboModes : []),
-  ]).flatMap((mode) => (Array.isArray(mode && mode.items) ? mode.items : []));
-  const wearableItems = (
-    state.wearableCollectionDashboard
-    && Array.isArray(state.wearableCollectionDashboard.categories)
-      ? state.wearableCollectionDashboard.categories
-      : []
-  ).flatMap((category) => (Array.isArray(category && category.groups) ? category.groups : []))
-    .flatMap((group) => (Array.isArray(group && group.items) ? group.items : []));
-  return [...bossRewardItems, ...wearableItems].find((item) => (
-    String(item ? (item.id ?? item.tattooId ?? item.clothingId ?? "") : "").trim() === id
-    && String(item && item.type || normalizedType).trim().toLowerCase() === normalizedType
-  )) || null;
+  return find(state.bossDashboard?.rewards, rewards => (rewards.bosses || [])
+    .flatMap(boss => [boss.globalDrop, ...boss.battleModes || [], ...boss.comboModes || []])
+    .flatMap(mode => mode?.items || []))
+    || find(state.wearableCollectionDashboard, view => (view.categories || [])
+      .flatMap(category => category.groups || []).flatMap(group => group.items || []))
+    || null;
 }
 
 function mergeJournalRewardItems(items) {
@@ -15037,7 +15559,10 @@ function renderBossResult(payload) {
 function getSavedAuthAccountLabel(account) {
   const name = account && account.nickname ? String(account.nickname) : "Аккаунт";
   const userId = account && account.selfUserId ? String(account.selfUserId) : "без ID";
-  return `${name} · ID ${userId}${account && account.active ? " · текущий" : ""}`;
+  const suffix = isAuthStatusActive(state.auth) ? " · текущий" : " · последний вход";
+  const renewal = account?.renewal === "rejected" ? " · не удалось продлить вход"
+    : account?.renewal === "manual" ? " · без автопродления" : "";
+  return `${name} · ID ${userId}${account?.active ? suffix : ""}${renewal}`;
 }
 
 function updateSavedAuthAccountSwitchButtons() {
@@ -15050,8 +15575,19 @@ function updateSavedAuthAccountSwitchButtons() {
   ].forEach(([selectSelector, buttonSelector]) => {
     const select = $(selectSelector);
     const button = $(buttonSelector);
+    const selected = state.savedAuthAccounts?.accounts?.find(entry => entry.accountId === select?.value);
+    const warning = $(selectSelector === "#auth-account-select" ? "#auth-selected-note" : "#auth-gate-selected-note");
+    if (warning) {
+      warning.textContent = selected?.renewal === "rejected"
+        ? "Игра отклонила продление. Можно попробовать вход или обновить данные этого аккаунта."
+        : selected?.renewal === "manual" ? "У этого аккаунта нет автопродления. После истечения токена понадобится новый вход." : "";
+      warning.hidden = !warning.textContent;
+    }
     if (button) {
-      button.disabled = !select || !select.value || select.value === activeAccountId;
+      // The registry can still name the last account when its session expired.
+      // Allow an explicit retry at the gate without switching a running account.
+      const retry = selectSelector === "#auth-gate-account-select" && state.authGateActive && !isAuthStatusActive(state.auth);
+      button.disabled = Boolean(state.authSubmissionPending || !select?.value || (!retry && select.value === activeAccountId));
     }
   });
 }
@@ -15099,7 +15635,8 @@ function renderSavedAuthAccounts(payload) {
     select.value = preferredValue || (accounts[0] ? accounts[0].accountId : "");
   });
 
-  const active = accounts.find((account) => account.accountId === activeAccountId);
+  const active = isAuthStatusActive(state.auth) && accounts.find((account) => account.accountId === activeAccountId);
+  $("#auth-gate-saved").hidden = !accounts.length;
   setSavedAuthAccountsNote(
     accounts.length > 0
       ? `Сохранено аккаунтов: ${formatNumber(accounts.length)}${active ? ` · сейчас ${active.nickname || "Аккаунт"} (ID ${active.selfUserId || "—"})` : ""}.`
@@ -15118,11 +15655,41 @@ async function handleSavedAuthAccountsRefresh(options = {}) {
     }
     return payload;
   } catch (error) {
+    $("#auth-gate-saved").hidden = false;
     setSavedAuthAccountsNote(error.message || "Не удалось загрузить сохранённые аккаунты.", "error");
     if (!options.silent) {
       appendLog("Auth accounts failed", error.message || "error");
     }
     throw error;
+  }
+}
+
+async function submitAccountChange(operation) {
+  if (state.authSubmissionPending) return;
+  state.authSubmissionPending = true;
+  const buttons = document.querySelectorAll(
+    "#auth-switch-saved-btn,#auth-login-btn,#auth-token-login-btn,#auth-gate-login-btn,#auth-gate-token-login-btn,#auth-gate-switch-saved-btn",
+  );
+  for (const button of buttons) button.disabled = true;
+  let success = false;
+  try {
+    success = Boolean(await operation());
+    if (success) {
+      for (const prefix of ["#auth-", "#auth-gate-"]) {
+        for (const id of ["initdata", "access-token", "refresh-token"]) {
+          const field = $(prefix + id);
+          if (field) field.value = "";
+        }
+      }
+    }
+  } catch {
+    // The operation has already displayed the error on the active sign-in form.
+  } finally {
+    if (!success) {
+      state.authSubmissionPending = false;
+      for (const button of buttons) button.disabled = false;
+      updateSavedAuthAccountSwitchButtons();
+    }
   }
 }
 
@@ -15139,18 +15706,18 @@ async function handleSavedAuthAccountSwitch(options = {}) {
     if (button) button.disabled = true;
   });
   setServerStatus("auth login", "busy");
-  setSavedAuthAccountsNote("Проверяем сохранённую InitData и переключаем аккаунт…");
+  setSavedAuthAccountsNote("Проверяем сохранённый аккаунт…");
   try {
     const payload = await apiRequest("POST", "/api/auth/switch-account", { accountId });
     renderAuthStatus(payload);
-    setSavedAuthAccountsNote("Аккаунт переключён. Перезагружаем данные…", "ok");
+    setSavedAuthAccountsNote("Вход выполнен. Перезагружаем данные…", "ok");
     appendLog("Auth account switched", payload && payload.auth && payload.auth.selfUserId || accountId);
     resetPageLoadRegistry();
     window.setTimeout(() => window.location.reload(), 450);
     return payload;
   } catch (error) {
     setServerStatus("auth login error", "error");
-    setSavedAuthAccountsNote(error.message || "Сохранённая InitData больше не активна.", "error");
+    setSavedAuthAccountsNote(error.message || "Не удалось войти с сохранёнными данными.", "error");
     updateSavedAuthAccountSwitchButtons();
     appendLog("Auth account switch failed", error.message || "error");
     return null;
@@ -15201,6 +15768,7 @@ async function handleAuthStatusRefresh(options = {}) {
 
   try {
     const payload = await apiRequest("GET", "/api/auth/status");
+    renderSystemVersion(payload.appVersion);
     renderAuthStatus(payload);
     if (!isAuthStatusActive(payload) && !state.authGateActive && document.body.classList.contains("app-ready")) {
       showAuthGate(payload);
@@ -15212,8 +15780,7 @@ async function handleAuthStatusRefresh(options = {}) {
           window.setTimeout(() => window.location.reload(), 350);
         }
       } else {
-        const reason = getAuthReasonLabel(payload.reason || (payload.auth && payload.auth.reason));
-        setAuthGateMessage(`Нужен вход: ${reason}.`, "error");
+        showAuthGateReason(payload);
       }
     }
     if (!silent) {
@@ -15242,7 +15809,7 @@ async function handleAuthLogin() {
       setAuthGateMessage("Вставь InitData перед входом.", "error");
       $("#auth-gate-initdata")?.focus();
     } else {
-      const note = $("#auth-status-note");
+      const note = $("#auth-initdata-feedback");
       if (note) {
         note.textContent = "Чтобы сменить аккаунт, вставь его InitData.";
         note.dataset.tone = "error";
@@ -15266,7 +15833,7 @@ async function handleAuthLogin() {
     if (state.authGateActive) {
       setAuthGateMessage("Вход выполнен. Загружаем панель…", "ok");
     } else {
-      const note = $("#auth-status-note");
+      const note = $("#auth-initdata-feedback");
       if (note) {
         note.textContent = accountChanged
           ? "Аккаунт сменён. Перезагружаем данные…"
@@ -15284,7 +15851,7 @@ async function handleAuthLogin() {
       setAuthGateControlsDisabled(false);
       setAuthGateMessage(error.message || "Ошибка входа по InitData.", "error");
     } else {
-      const note = $("#auth-status-note");
+      const note = $("#auth-initdata-feedback");
       if (note) {
         note.textContent = error.message || "Не удалось сменить аккаунт по этой InitData.";
         note.dataset.tone = "error";
@@ -15298,7 +15865,7 @@ async function handleAuthLogin() {
 async function handleTokenAuthLogin() {
   const authOptions = collectTokenAuthOptions();
   if (!authOptions.accessToken) {
-    const note = state.authGateActive ? null : $("#auth-status-note");
+    const note = state.authGateActive ? null : $("#auth-tokens-feedback");
     if (note) {
       note.textContent = "Вставь accessToken перед входом.";
       note.dataset.tone = "error";
@@ -15324,7 +15891,7 @@ async function handleTokenAuthLogin() {
         ? "Токены приняты. Загружаем панель…"
         : "Вход выполнен без refreshToken. После истечения accessToken потребуется новый вход.", "ok");
     } else {
-      const note = $("#auth-status-note");
+      const note = $("#auth-tokens-feedback");
       if (note) {
         note.textContent = canRefresh
           ? "Токены проверены и сохранены. Перезагружаем данные…"
@@ -15342,7 +15909,7 @@ async function handleTokenAuthLogin() {
       setAuthGateControlsDisabled(false);
       setAuthGateMessage(error.message || "Не удалось войти по токенам.", "error");
     } else {
-      const note = $("#auth-status-note");
+      const note = $("#auth-tokens-feedback");
       if (note) {
         note.textContent = error.message || "Не удалось войти по токенам.";
         note.dataset.tone = "error";
@@ -15370,33 +15937,40 @@ async function restoreStoredAuth(authStatus) {
   }
 }
 
-async function handleEconomyRefresh() {
-  if (state.economyRefreshRunning) {
+async function handleEconomyRefresh({ afterPurchase = false } = {}) {
+  if (afterPurchase) {
+    // Discard any wallet read that started before the purchase.
+    state.economyRevision++;
+  } else if (state.economyRefreshRunning) {
     return state.economy;
   }
-  state.economyRefreshRunning = true;
+  const pending = {};
+  state.economyRefreshRunning = pending;
+  const account = state.auth?.auth?.selfUserId;
+  const revision = state.economyRevision;
   try {
-    const payload = await apiRequest("GET", "/api/player/init");
+    const payload = await apiRequest("GET", afterPurchase ? "/api/player/init?revision=" + revision : "/api/player/init");
+    if (state.auth?.auth?.selfUserId !== account || state.economyRevision !== revision) return state.economy;
+    if (account && payload?.selfUserId && String(account) !== String(payload.selfUserId)) return state.economy;
     const hasCurrencies = payload && payload.currencies
       && typeof payload.currencies === "object"
       && Object.keys(payload.currencies).length > 0;
-    if (payload && payload.stale && state.economy) {
+    if ((payload?.stale || !hasCurrencies) && state.economy) {
+      showWalletFreshness(true);
       return state.economy;
     }
     if (!hasCurrencies) {
-      if (state.economy) {
-        return state.economy;
-      }
       throw new Error("Player economy response is incomplete.");
     }
     renderEconomyStatus(payload);
     return payload;
   } catch (error) {
+    if (state.auth?.auth?.selfUserId !== account || state.economyRevision !== revision) return state.economy;
     renderEconomyUnavailable();
     appendDiagnosticError("bosses", error);
     throw error;
   } finally {
-    state.economyRefreshRunning = false;
+    if (state.economyRefreshRunning === pending) state.economyRefreshRunning = false;
   }
 }
 
@@ -15415,13 +15989,20 @@ async function handleHeaderExtrasRefresh(options = {}) {
   if (state.headerExtrasRefreshRunning) {
     return state.headerExtrasRefreshRunning;
   }
+  const account = state.auth?.auth?.selfUserId;
   const request = (async () => {
-    const results = await Promise.allSettled(["damage", "achievements", "stashGear", "vpi"].map(async (section) => {
+    const sections = ["damage", "achievements", "stashGear", "vpi"];
+    if ([state.dashboardResourceSlots, state.dashboardHeroSlots].some(slots => slots?.flat().includes("damage-top-weekly"))) {
+      sections.push("weeklyTop");
+    }
+    const results = await Promise.allSettled(sections.map(async (section) => {
+      if (section === "weeklyTop") return refreshHeaderWeeklyTop(options);
       const payload = await apiRequest(
         "GET",
         `/api/player/header-extras?section=${section}${options.force ? "&force=true" : ""}`,
       );
-      if (!payload) return;
+      if (!payload || account !== state.auth?.auth?.selfUserId) return;
+      if (account && payload.selfUserId && String(account) !== String(payload.selfUserId)) return;
       const previous = state.headerExtras || {};
       const merged = { ...previous, ...payload };
       // A failed section must not erase an already displayed value.
@@ -15442,8 +16023,26 @@ async function handleHeaderExtrasRefresh(options = {}) {
   try {
     return await request;
   } finally {
-    state.headerExtrasRefreshRunning = false;
+    if (state.headerExtrasRefreshRunning === request) state.headerExtrasRefreshRunning = false;
   }
+}
+
+// A slow or empty ranking must not delay local battle totals. Only poll the
+// game when the ranking is displayed, or when the user has just added it.
+async function refreshHeaderWeeklyTop(options = {}) {
+  const account = state.auth?.auth?.selfUserId;
+  if (!account) return;
+  let payload;
+  try {
+    payload = await apiRequest("GET", "/api/player/header-extras?section=weeklyTop" + (options.force ? "&force=true" : ""));
+  } catch {
+    payload = { weeklyTop: state.headerExtras?.weeklyTop, stale: true };
+  }
+  if (account !== state.auth?.auth?.selfUserId || (payload?.selfUserId && String(payload.selfUserId) !== String(account))) return;
+  const top = payload?.weeklyTop;
+  const weeklyTop = top && Number.isFinite(top.damage) && !(Date.parse(top.nextResetAt) <= Date.now())
+    ? { ...top, stale: payload.stale === true } : null;
+  renderHeaderExtras({ ...state.headerExtras, weeklyTop });
 }
 
 function startHeaderExtrasSync(intervalMs = 60_000) {
@@ -15677,7 +16276,7 @@ async function handleBossRunQueueAdd() {
 
 function setBossQueueBuildStatus(busy, message = "") {
   state.bossQueueBuilding = busy;
-  for (const id of ["#boss-run-auto-build", "#boss-run-source-apply"]) {
+  for (const id of ["#boss-run-auto-build", "#boss-run-source-apply", "#boss-damage-apply"]) {
     const button = $(id);
     if (!button) continue;
     if (busy && !button.dataset.buildLabel) {
@@ -15988,6 +16587,9 @@ async function handleBossRunQueueComboChange(event) {
   state.bossRunQueue[index] = withBossRunQueueHitTypes({
     ...state.bossRunQueue[index],
     comboMode: trigger.value || "",
+    hitTypes: [],
+    finishWithNeedle: false,
+    comboSource: undefined,
   });
   markBossRunQueueEdited();
   persistBossRunQueue();
@@ -16000,6 +16602,7 @@ async function handleBossRunQueueComboChange(event) {
 }
 
 async function handleBossRunQueueClear() {
+  if (!state.bossRunQueue.length || !window.confirm("Очистить очередь из " + formatNumber(state.bossRunQueue.length) + " боёв? Активный бой продолжится.")) return;
   state.bossRunQueue = [];
   markBossRunQueueEdited();
   persistBossRunQueue();
@@ -16098,6 +16701,79 @@ async function runBossHitQueueAfterStart(options = {}) {
   }
 }
 
+function bossQueueWaitMessage(auto, hasQueue, now = Date.now()) {
+  if (auto.pendingReward) {
+    const attempts = Number(auto.pendingReward.attempts) || 0;
+    return "Проверяем награду за предыдущий бой" + (attempts ? " · попыток " + attempts : "") + ".";
+  }
+  if (!hasQueue || !auto.autoStartNext) return "";
+  const until = Date.parse(auto.snoozedUntil);
+  if (until > now && !/^started /i.test(auto.snoozeReason || "")) {
+    const reason = String(auto.snoozeReason || "");
+    const why = /429|rate.?limit|too many requests/i.test(reason) ? "Игра ограничила частоту запросов."
+      : /daily_limit_reached/i.test(reason) ? "Достигнут дневной лимит."
+        : /timeout|timed out|fetch failed|ECONN/i.test(reason) ? "Игра не ответила вовремя."
+          : "Проверяем доступность боя.";
+    return why + " Пауза до " + new Date(until).toLocaleTimeString("ru-RU") + ".";
+  }
+  if (auto.serverRunning) return "Автостарт проверяет состояние боя и очереди…";
+  if (auto.lastAction?.reason === "state_unknown") return "Игра не подтвердила состояние боя. Автостарт ждёт следующей проверки.";
+  if (auto.lastAction?.reason === "reward_pending") return "Ждём награду за предыдущий бой.";
+  if (auto.lastAction?.reason === "tick_error") return "Ошибка проверки очереди. Подробности в журнале боссов.";
+  if (auto.timerActive && !auto.enabled) return "Автостарт работает. Автообновление панели выключено. Для проверки нажмите «Обновить».";
+  return "";
+}
+
+function syncBossLaunchControls(context = resolveBossLiveContext()) {
+  const next = $("#boss-run-next-btn");
+  const start = $("#boss-start-btn");
+  if (!start || !next) return;
+  const empty = !state.bossRunQueue.length;
+  const busy = Boolean(state.manualBossStart);
+  const saving = state.bossRunQueuePendingSaves > 0;
+  const head = state.bossRunQueue[0];
+  const candidate = head && getBossQueueCandidateMap().get(Number(head.bossId));
+  const selected = $("#boss-select").value;
+  const blocked = Boolean(context.activeSession || busy);
+  start.disabled = blocked || !selected;
+  start.title = context.activeSession ? "Сейчас уже идёт бой" : "";
+  next.disabled = blocked || empty || saving;
+  $("#boss-run-queue-clear").disabled = empty || busy;
+  setTextIfChanged(start, state.manualBossStart === "selected" ? "Запускаем…" : "Запустить сразу");
+  setTextIfChanged(next, state.manualBossStart === "queue" ? "Запускаем…" : saving ? "Сохраняем…" : "▶ Запустить первого");
+  const note = $("#boss-queue-feedback");
+  if (context.activeSession) state.bossQueueFeedback = "";
+  const runtime = bossQueueWaitMessage(state.bossAuto, !empty);
+  const message = state.bossAuto.pendingReward ? runtime
+    : context.activeSession ? "Идёт бой. Можно редактировать очередь и добавлять боссов."
+    : state.bossQueueFeedback || runtime || (candidate && isBossCandidateDailyLimitReached(candidate) ? "Для первого босса исчерпан дневной лимит."
+      : candidate && candidate.hasEnoughKeys === false && Number(candidate.keysMissing) > 0
+        ? "Первому боссу не хватает ключей — " + formatNumber(candidate.keysMissing) + ". Проверьте условия покупки."
+        : "");
+  note.hidden = !message;
+  setTextIfChanged(note, message);
+}
+
+async function runManualBossStart(kind) {
+  const head = state.bossRunQueue[0];
+  if (state.manualBossStart || hasBossActiveSession()) return;
+  if (kind === "queue" ? !head || state.bossRunQueuePendingSaves > 0 : !$("#boss-select").value) return;
+  state.manualBossStart = kind;
+  state.bossQueueFeedback = "";
+  syncBossLaunchControls();
+  try {
+    if (kind === "queue") {
+      return await startNextBossFromQueue({ requestedHead: {
+        bossId: head.bossId, queueItemId: head.queueItemId, revision: state.bossRunQueueServerRevision,
+      } });
+    }
+    return await handleBossAction("/api/bosses/start");
+  } finally {
+    state.manualBossStart = "";
+    syncBossLaunchControls();
+  }
+}
+
 async function startNextBossFromQueue(options = {}) {
   const silent = Boolean(options.silent);
   const baseOptions = collectBossOptions();
@@ -16109,6 +16785,7 @@ async function startNextBossFromQueue(options = {}) {
   try {
     const payload = await apiRequest("POST", "/api/bosses/automation/start-next", {
       autoBuyKeysIfProfitable: baseOptions.autoBuyKeysIfProfitable,
+      ...(silent ? { automatic: true } : { requestedHead: options.requestedHead }),
     });
     applyBossAutomationState(payload && payload.automation ? payload.automation : null, {
       syncControls: true,
@@ -16171,18 +16848,29 @@ async function startNextBossFromQueue(options = {}) {
     }
 
     if (!silent) {
+      state.bossQueueFeedback = payload.started ? "" : ({
+        queue_head_changed: "Очередь уже изменилась. Проверьте нового первого босса.",
+        reward_settlement_pending: "",
+        state_unknown: "Игра пока не подтвердила состояние боя. Обновите панель перед запуском.",
+        start_error: bossQueueWaitMessage(state.bossAuto, true) ? "" : "Не удалось запустить бой. Проверьте журнал боссов.",
+        reward_pending: "Сначала нужно получить награду за предыдущий бой.",
+        active_session: "Уже идёт бой. Следующий босс не запущен.",
+        queue_empty: "Очередь уже пуста.",
+        no_startable_queue_items: "Первый босс недоступен. Проверьте ключи и дневной лимит.",
+      })[payload.reason] ?? "Запуск не подтверждён. Обновите состояние боя.";
       const logMessage = payload && payload.started && payload.startedItem
         ? `${payload.startedItem.label || `#${payload.startedItem.bossId}`} started`
         : payload && payload.reason
           ? payload.reason
           : "no change";
       appendLog("Boss start next", logMessage);
-      setServerStatus("ready", "ok");
+      setServerStatus(payload.ok === false ? "Ошибка запуска боя" : "ready", payload.ok === false ? "error" : "ok");
     }
     return payload;
   } catch (error) {
     if (!silent) {
       setServerStatus("boss start error", "error");
+      state.bossQueueFeedback = error.message || "Не удалось запустить бой.";
       appendLog("Boss start next failed", error.message || "error");
     }
     appendDiagnosticError("bosses", error);
@@ -16637,6 +17325,7 @@ function setJournalDrawerOpen(open) {
   }
   const nextOpen = Boolean(open);
   document.body.classList.toggle("journal-open", nextOpen);
+  $(".app-shell")?.toggleAttribute("inert", nextOpen || state.authGateActive);
   drawer.setAttribute("aria-hidden", String(!nextOpen));
   drawer.toggleAttribute("inert", !nextOpen);
   toggle.setAttribute("aria-expanded", String(nextOpen));
@@ -16671,8 +17360,10 @@ async function refreshBossLogActivityOnly() {
     return;
   }
   state.bossAuto.logRefreshing = true;
+  const accountId = friendAccountId();
   try {
     const payload = await apiRequest("GET", "/api/bosses/automation");
+    if (accountId !== friendAccountId()) return;
     applyBossAutomationState(payload, {
       syncControls: false,
       syncLocalTimer: false,
@@ -16687,16 +17378,35 @@ async function refreshBossLogActivityOnly() {
   }
 }
 
+function resetJournalFilters(source = "all") {
+  $("#journal-source-filter").value = source;
+  $("#journal-kind-filter").value = "all";
+  $("#journal-search").value = "";
+  renderLog();
+}
+
 function clearVisibleJournalEntries() {
   const filters = getJournalFilters();
-  const hiddenKeys = state.logs
-    .filter((entry) => journalEntryMatchesFilters(entry, filters))
-    .map((entry) => entry.key);
-  for (const key of hiddenKeys) {
-    state.journal.dismissedKeys.add(key);
+  const entries = state.logs.filter(entry => journalEntryMatchesFilters(entry, filters));
+  if (!entries.length) return;
+  state.journal.lastHidden = entries;
+  const keys = new Set(entries.map(entry => entry.key));
+  for (const key of keys) {
+    if (!key.startsWith("local:")) state.journal.dismissedKeys.add(key);
   }
-  state.logs = state.logs.filter((entry) => !hiddenKeys.includes(entry.key));
+  state.logs = state.logs.filter(entry => !keys.has(entry.key));
   renderLog();
+  $("#journal-undo-btn").focus();
+}
+
+function restoreHiddenJournalEntries() {
+  for (const entry of state.journal.lastHidden) {
+    state.journal.dismissedKeys.delete(entry.key);
+    upsertJournalEntry(entry);
+  }
+  state.journal.lastHidden = [];
+  renderLog();
+  $("#journal-search").focus();
 }
 
 function initializeJournalDrawer() {
@@ -16709,6 +17419,11 @@ function initializeJournalDrawer() {
   $("#journal-source-filter")?.addEventListener("change", renderLog);
   $("#journal-kind-filter")?.addEventListener("change", renderLog);
   $("#journal-search")?.addEventListener("input", renderLog);
+  $("#journal-all-btn")?.addEventListener("click", () => {
+    resetJournalFilters();
+    $("#journal-source-filter").focus();
+  });
+  $("#journal-undo-btn")?.addEventListener("click", restoreHiddenJournalEntries);
   $("#journal-clear-btn")?.addEventListener("click", clearVisibleJournalEntries);
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape" && document.body.classList.contains("journal-open")) {
@@ -16719,6 +17434,7 @@ function initializeJournalDrawer() {
 }
 
 function updateBossAutoStatus() {
+  syncBossLaunchControls();
   const node = $("#boss-auto-status");
   if (!node) {
     return;
@@ -16751,7 +17467,7 @@ function updateBossAutoStatus() {
   const lastErrorSuffix = state.bossAuto.lastError
     ? ` | Последняя ошибка: ${translateUiText(state.bossAuto.lastError)}`
     : "";
-  const snoozeSuffix = state.bossAuto.snoozedUntil
+  const snoozeSuffix = Date.parse(state.bossAuto.snoozedUntil) > Date.now()
     ? ` | Пауза до ${new Date(state.bossAuto.snoozedUntil).toLocaleTimeString("ru-RU")}` +
       `${state.bossAuto.snoozeReason ? ` (${translateUiText(state.bossAuto.snoozeReason)})` : ""}`
     : "";
@@ -16774,6 +17490,10 @@ function startBossCountdownTicker() {
   }
   state.bossCountdownTimerId = setInterval(() => {
     if (document.hidden || !isBossTabActive()) return;
+    if (!state.authGateActive && state.bossDashboard && !state.bossDashboardFullRequestPromise
+      && !state.bossResumeRefreshRunning && !state.bossAuto.running && Date.now() >= state.bossCatalogRefreshAt) {
+      void handleBossDashboard({ silent: true, showStatus: false, syncQueue: true, refreshCombos: true });
+    }
     renderBossLiveSummary();
     updateBossMeleeCooldownUi();
   }, 1000);
@@ -16794,6 +17514,10 @@ async function handleBossRunQueueAutoKillSoloChange(event) {
   const nextItem = { ...state.bossRunQueue[index] };
   if (trigger.matches(".js-boss-run-use-combo")) {
     nextItem.skipCombo = !trigger.checked;
+    if (trigger.checked && !nextItem.comboMode) {
+      const candidate = getBossQueueCandidateMap().get(Number(nextItem.bossId));
+      nextItem.comboMode = getBossRunQueueDisplayBundle(nextItem, candidate).comboMode;
+    }
   } else if (trigger.checked) {
     delete nextItem.autoKillSolo;
   } else {
@@ -16850,9 +17574,13 @@ function initializeBossVisibilitySync() {
   });
 }
 
-function openBagsTab() {
+function openBagsTab(game = null, family = "zaruba") {
   const item = document.querySelector('[data-misc-section="bags"]');
   if (item) {
+    if (!state.bagsActionPending) {
+      if (game) state.bagsGameMode = game;
+      selectBagsFamily(game ? "games" : family);
+    }
     item.click();
     window.requestAnimationFrame(() => {
       document.querySelector('[data-panel="misc"]')?.scrollIntoView({ block: "start" });
@@ -16979,93 +17707,61 @@ function syncBossAutoRefreshLocal(options = {}) {
   }
 }
 
-async function handleBossAutoRefreshToggle() {
+async function saveBossAutomationPreference(selector, key, label) {
+  const input = $(selector);
+  if (!input || input.disabled) return;
+  const account = state.auth?.auth?.selfUserId;
+  const value = input.type === "checkbox" ? input.checked
+    : Math.max(5, Math.floor(Number(input.value) || state.bossAuto.intervalSec || BOSS_AUTO_REFRESH_DEFAULT_SEC));
+  input.disabled = true;
   try {
-    await syncBossAutomationState({}, { renderQueue: false, syncQueue: false });
-    appendLog("Boss auto refresh", state.bossAuto.enabled ? "enabled" : "disabled");
+    await syncBossAutomationState({ [key]: value }, { renderQueue: true, syncQueue: false });
+    if (account !== state.auth?.auth?.selfUserId) return;
+    appendLog(label, input.type === "checkbox" ? (state.bossAuto[key] ? "enabled" : "disabled") : `${state.bossAuto[key]}s`);
   } catch (error) {
-    appendLog("Boss auto refresh failed", error.message || "error");
+    appendLog(`${label} failed`, error.message || "error");
     appendDiagnosticError("bosses", error);
-  }
-}
-
-async function handleBossAutoIntervalChange() {
-  try {
-    await syncBossAutomationState({}, { renderQueue: false, syncQueue: false });
-    appendLog("Boss auto interval", `${state.bossAuto.intervalSec}s`);
-  } catch (error) {
-    appendLog("Boss auto interval failed", error.message || "error");
-    appendDiagnosticError("bosses", error);
-  }
-}
-
-async function handleBossAutoStartNextChange() {
-  persistBossQueueSettings();
-  try {
-    await syncBossAutomationState({}, { renderQueue: false, syncQueue: false });
-    appendLog("Boss auto start", state.bossAuto.autoStartNext ? "enabled" : "disabled");
-  } catch (error) {
-    appendLog("Boss auto start failed", error.message || "error");
-    appendDiagnosticError("bosses", error);
-  }
-}
-
-async function handleFriendsCollect() {
-  setServerStatus("collecting", "busy");
-  try {
-    const options = collectFriendsOptions();
-    const params = new URLSearchParams();
-    params.set("limit", String(options.limit));
-    params.set("sources", options.sources.join(","));
-    const payload = await apiRequest("GET", `/api/friends/collect?${params.toString()}`);
-    renderFriendsResult({
-      selectedTotal: 0,
-      okCount: 0,
-      failCount: 0,
-      delayMs: options.delayMs,
-      results: [],
-    });
-    renderFriendsCollected(payload);
-    const skippedExisting = payload.collected && payload.collected.skippedExisting
-      ? `, пропущено уже существующих: ${payload.collected.skippedExisting}`
-      : "";
-    appendLog("Friends collected", `ID собрано: ${payload.collected.uniqueIds.total}${skippedExisting}`);
-    setServerStatus("ready", "ok");
-  } catch (error) {
-    setServerStatus("friends error", "error");
-    appendDiagnosticError("friends", error);
-  }
-}
-
-async function refreshFriendsSummary({ silent = false } = {}) {
-  try {
-    const payload = await apiRequest("GET", "/api/friends/summary");
-    state.friendsSummary = payload;
-    renderFriendsActionSummary();
-    if (!silent) {
-      appendLog("Friends", `${formatNumber(payload.friendsTotal)} в текущем списке`);
+    if (account !== state.auth?.auth?.selfUserId) return;
+    try {
+      await refreshBossAutomationOnly();
+    } catch {
+      state.bossQueueFeedback = "Не удалось подтвердить настройки. Обновите состояние перед запуском.";
+      renderBossRunQueue();
     }
-    return payload;
-  } catch (error) {
-    if (!silent) {
-      setServerStatus("friends summary error", "error");
-      appendDiagnosticError("friends", error);
-    }
-    return null;
+  } finally {
+    input.disabled = false;
+    if (input.type === "checkbox") input.checked = Boolean(state.bossAuto[key]);
+    else input.value = String(state.bossAuto[key]);
+    if (key === "autoStartNext" && account === state.auth?.auth?.selfUserId) persistBossQueueSettings();
   }
 }
 
-async function refreshFriendsBatchProgress() {
-  if (state.friendsBatchProgressRefreshing) return;
-  state.friendsBatchProgressRefreshing = true;
+function handleBossAutoRefreshToggle() {
+  return saveBossAutomationPreference("#boss-auto-refresh", "enabled", "Boss auto refresh");
+}
+
+function handleBossAutoIntervalChange() {
+  return saveBossAutomationPreference("#boss-auto-interval", "intervalSec", "Boss auto interval");
+}
+
+function handleBossAutoStartNextChange() {
+  return saveBossAutomationPreference("#boss-auto-start-next", "autoStartNext", "Boss auto start");
+}
+
+async function refreshFriendsBatchProgress(force = false) {
+  if (state.friendsBatchProgressRequest && !force) return;
+  const accountId = friendAccountId();
+  const request = apiRequest("GET", "/api/friends/batch-progress");
+  state.friendsBatchProgressRequest = request;
   try {
-    const payload = await apiRequest("GET", "/api/friends/batch-progress");
+    const payload = await request;
+    if (request !== state.friendsBatchProgressRequest || accountId !== friendAccountId()) return;
     renderFriendsBatchProgress(payload);
     return payload;
   } catch (_error) {
     return null;
   } finally {
-    state.friendsBatchProgressRefreshing = false;
+    if (request === state.friendsBatchProgressRequest) state.friendsBatchProgressRequest = null;
   }
 }
 
@@ -17077,10 +17773,11 @@ async function handleFriendsBatchProgressClick(event) {
   document.querySelectorAll(`[data-friends-batch-cancel="${id}"]`).forEach((item) => { item.disabled = true; });
   try {
     await apiRequest("POST", "/api/friends/batch-cancel", { id });
-    await refreshFriendsBatchProgress();
   } catch (error) {
     appendDiagnosticError("friends", error);
-    await refreshFriendsBatchProgress();
+    document.querySelectorAll(`[data-friends-batch-cancel="${id}"]`).forEach((item) => { item.disabled = false; });
+  } finally {
+    await refreshFriendsBatchProgress(true);
   }
 }
 
@@ -17088,19 +17785,20 @@ function startFriendsBatchProgressPolling() {
   if (state.friendsBatchPollTimerId) {
     clearInterval(state.friendsBatchPollTimerId);
   }
-  void refreshFriendsBatchProgress();
+  renderFriendsBatchProgress(null);
   state.friendsBatchPollTimerId = setInterval(() => {
     if (!document.hidden) void refreshFriendsBatchProgress();
-  }, 1500);
+  }, 800);
 }
 
-async function runWithFriendsBatchProgress(operation) {
+async function runWithFriendsBatchProgress(operation, { follow = null } = {}) {
   if (state.friendsBatchRunning) throw new Error("Дождитесь завершения текущей операции с друзьями.");
   state.friendsBatchRunning = true;
-  const controls = [...document.querySelectorAll("#friends-action-btn, #friends-invite-btn, #friends-accept-btn, #friends-cleanup-btn, #friends-cleanup-preview-btn, #friends-accept-preview-btn")];
+  const controls = [...document.querySelectorAll("[data-friend-operation]")];
   const disabled = controls.map((button) => button.disabled);
   controls.forEach((button) => { button.disabled = true; });
-  startFriendsBatchProgressPolling();
+  if (follow) renderFriendsBatchProgress({ active: follow });
+  else startFriendsBatchProgressPolling();
   try {
     return await operation();
   } finally {
@@ -17108,117 +17806,30 @@ async function runWithFriendsBatchProgress(operation) {
       clearInterval(state.friendsBatchPollTimerId);
       state.friendsBatchPollTimerId = null;
     }
-    await refreshFriendsBatchProgress();
+    await refreshFriendsBatchProgress(true);
     controls.forEach((button, index) => { button.disabled = disabled[index]; });
     state.friendsBatchRunning = false;
+    updateFriendSelection();
+    updateFriendDecisionButton();
   }
 }
 
-async function handleFriendsInvites() {
-  const options = collectFriendsOptions();
-  setServerStatus(options.dryRun ? "invite preview" : "sending invites", "busy");
-  try {
-    const payload = await runWithFriendsBatchProgress(() => apiRequest("POST", "/api/friends/invite-collected", options));
-    renderFriendsResult(payload);
-    if (state.friendsCollected) {
-      renderFriendsCollected(state.friendsCollected);
-    }
-    if (options.resetProgress && $("#friends-reset-progress")) {
-      $("#friends-reset-progress").checked = false;
-    }
-    const skipped = payload.skippedExisting ? `, пропущено: ${payload.skippedExisting}` : "";
-    const progress = payload.progress && typeof payload.progress === "object"
-      ? payload.progress
-      : null;
-    const progressMeta = progress
-      ? ` | обработано ${formatNumber(progress.processedTotal || 0)}/${formatNumber(progress.queueTotal || 0)}, осталось ${formatNumber(progress.remainingTotal || 0)}`
-      : "";
-    appendLog("Friends invites", `${payload.okCount} успешно / ${payload.failCount} с ошибкой${skipped}${progressMeta}`);
-    setServerStatus("ready", "ok");
-  } catch (error) {
-    setServerStatus("invite error", "error");
-    appendDiagnosticError("friends", error);
-  }
-}
-
-async function handleFriendsAccept({ dryRun = false } = {}) {
-  const options = { ...collectFriendsBatchOptions(), dryRun };
-  setServerStatus(options.dryRun ? "requests preview" : "processing requests", "busy");
-  try {
-    const payload = await runWithFriendsBatchProgress(() => apiRequest("POST", "/api/friends/accept-requests", options));
-    renderFriendsResult(payload);
-    if (!options.dryRun && !payload.cancelled && payload.stoppedStatus !== 429) await refreshFriendsSummary({ silent: true });
-    const overflow = payload.skippedEligibleOverflow
-      ? ` · ждут следующей пачки ${formatNumber(payload.skippedEligibleOverflow)}`
-      : "";
-    appendLog(
-      "Friend requests",
-      `${options.dryRun ? "Проверка: " : ""}${formatNumber(payload.acceptedCount || 0)} ${options.dryRun ? "к принятию" : "принято"} · ${formatNumber(payload.declinedCount || 0)} ${options.dryRun ? "к отклонению" : "отклонено"} · неизвестные данные ${formatNumber(payload.skippedUnknownCriteria || 0)} · ${formatNumber(payload.failCount || 0)} ошибок${overflow}`,
-    );
-    setServerStatus(payload.stoppedStatus ? "friend requests stopped" : "ready", payload.stoppedStatus ? "error" : "ok");
-    return payload;
-  } catch (error) {
-    setServerStatus("requests error", "error");
-    appendDiagnosticError("friends", error);
-    return null;
-  }
-}
-
-function hasFriendsCleanupCriteria(options) {
-  return options.minWeeklyDamage !== undefined || options.minTalents !== undefined;
-}
-
-async function handleFriendsCleanup({ dryRun = false } = {}) {
-  const options = { ...collectFriendsCleanupOptions(), dryRun };
-  if (!hasFriendsCleanupCriteria(options)) {
-    appendDiagnosticError("friends", new Error("Для чистки укажите порог недельного урона или минимум талантов."));
-    return null;
-  }
-  const confirmed = options.dryRun || window.confirm("Почистить друзей, которые явно не проходят выбранные условия?");
-  if (!confirmed) {
-    return null;
-  }
-  setServerStatus(options.dryRun ? "cleanup preview" : "cleaning friends", "busy");
-  try {
-    const payload = await runWithFriendsBatchProgress(() => apiRequest("POST", "/api/friends/cleanup", options));
-    renderFriendsResult(payload);
-    if (!options.dryRun && !payload.cancelled && payload.stoppedStatus !== 429) await refreshFriendsSummary({ silent: true });
-    const skipped = [
-      payload.skippedPassed ? `прошли условия ${formatNumber(payload.skippedPassed)}` : "",
-      payload.skippedUnknownCriteria ? `неизвестные данные ${formatNumber(payload.skippedUnknownCriteria)}` : "",
-      payload.skippedOverflow ? `сверх лимита ${formatNumber(payload.skippedOverflow)}` : "",
-    ].filter(Boolean).join(", ");
-    appendLog("Friends cleanup", `${payload.okCount} ${options.dryRun ? "к удалению (проверка)" : "удалено"} / ${payload.failCount} с ошибкой · профилей проверено ${formatNumber(payload.evaluatedTotal || 0)} из ${formatNumber(payload.requestedTotal || 0)}${!payload.scanComplete && !payload.cancelled && payload.selectedTotal >= options.max ? " · остальные не проверялись" : ""} · личных дел проверено ${formatNumber(payload.talentTotalsLoaded || 0)}${skipped ? ` · пропущено ${skipped}` : ""}`);
-    setServerStatus(payload.stoppedStatus ? "cleanup stopped" : "ready", payload.stoppedStatus ? "error" : "ok");
-    return payload;
-  } catch (error) {
-    setServerStatus("cleanup error", "error");
-    appendDiagnosticError("friends", error);
-    return null;
-  }
-}
-
-async function handleFriendsAction() {
-  const options = collectFriendsActionOptions();
-  setServerStatus(options.dryRun ? "action preview" : "running action", "busy");
-  try {
-    const payload = await runWithFriendsBatchProgress(() => apiRequest("POST", "/api/friends/action", options));
-    renderFriendsResult(payload);
-    appendLog("Friends action", `${payload.type}: ${payload.okCount} успешно / ${payload.failCount} с ошибкой · игроков в рейтинге: ${formatNumber(payload.rankingTotal)}${payload.selection?.shortfall ? ` · не хватает доступных целей: ${formatNumber(payload.selection.shortfall)}` : ""}`);
-    setServerStatus("ready", "ok");
-  } catch (error) {
-    setServerStatus("action error", "error");
-    appendDiagnosticError("friends", error);
-  }
+async function handleFriendsAccept(options = {}) {
+  return runFriendDecision("accept", options);
 }
 
 async function autoAcceptTick() {
-  if (state.friendsAutoAccept.running || state.friendsBatchRunning) {
+  if (!state.friendsAutoAccept.enabled || state.friendsAutoAccept.running || state.friendsBatchRunning
+    || state.friendSubmitting || manualInboxSelectionActive()) {
     return;
   }
   state.friendsAutoAccept.running = true;
   try {
-    await handleFriendsAccept();
+    const payload = await handleFriendsAccept({ dryRun: false, automatic: true });
+    if (!payload || payload.stoppedStatus || payload.cancelled) {
+      $("#friends-auto-accept").checked = false;
+      stopFriendsAutoAccept();
+    }
   } finally {
     state.friendsAutoAccept.running = false;
   }
@@ -17229,6 +17840,7 @@ function startFriendsAutoAccept() {
     clearInterval(state.friendsAutoAccept.timerId);
   }
   state.friendsAutoAccept.enabled = true;
+  renderFriendsActionSummary();
   state.friendsAutoAccept.timerId = setInterval(autoAcceptTick, FRIENDS_AUTO_ACCEPT_INTERVAL_MS);
   appendLog("Auto-accept enabled", `${Math.round(FRIENDS_AUTO_ACCEPT_INTERVAL_MS / 1000)}s`);
   autoAcceptTick();
@@ -17240,11 +17852,22 @@ function stopFriendsAutoAccept() {
   }
   state.friendsAutoAccept.timerId = null;
   state.friendsAutoAccept.enabled = false;
+  renderFriendsActionSummary();
   appendLog("Auto-accept disabled");
 }
 
 function handleFriendsAutoAcceptToggle() {
   if ($("#friends-auto-accept").checked) {
+    const options = collectFriendsBatchOptions();
+    const filtered = options.minTalents != null || options.minWeeklyDamage != null;
+    const message = filtered
+      ? "Каждую минуту принимать подходящие заявки и отклонять явно не проходящие пороги? Заявки с неполными данными без явного нарушения останутся в очереди."
+      : "Принимать входящие заявки без проверки талантов и урона каждую минуту?";
+    if (![...document.querySelectorAll("#friends-request-rules input[type=number]")].every((field) => field.reportValidity()) || !window.confirm(message)) {
+      $("#friends-auto-accept").checked = false;
+      return;
+    }
+    clearFriendPlan();
     startFriendsAutoAccept();
   } else {
     stopFriendsAutoAccept();
@@ -17271,6 +17894,10 @@ function monthlyActionTitle(day) {
   if (day.title) {
     return day.title;
   }
+  if (day.action === "KillBoss" && day.context?.bossId) {
+    const boss = getBossQueueCandidateMap().get(Number(day.context.bossId));
+    return boss ? `Убить босса · ${boss.title}` : `Убить босса № ${day.context.bossId}`;
+  }
   const suffix = day.targetId || day.prisonId || day.masterId || day.bossId;
   return `${MONTHLY_ACTION_LABELS[day.action] || day.action || "Неизвестное задание"}${suffix ? ` · #${suffix}` : ""}`;
 }
@@ -17278,6 +17905,138 @@ function monthlyActionTitle(day) {
 function monthlyProgressLabel(day) {
   const required = Number(day.requiredAmount ?? day.targetAmount ?? day.target ?? day.amount ?? day.count ?? 0);
   return required > 0 ? `${formatNumber(day.progress)} / ${formatNumber(required)}` : formatNumber(day.progress);
+}
+
+function syncObjectiveFilter(selector, listSelector) {
+  const toolbar = $(selector);
+  const list = $(listSelector);
+  const items = [...list.querySelectorAll("[data-task-status]")];
+  const buttons = [...toolbar.querySelectorAll("[data-status]")];
+  toolbar.hidden = items.length === 0;
+  let active = toolbar.querySelector('[aria-pressed="true"]')?.dataset.status || "all";
+  const matches = (item, status) => status === "all" || item.dataset.taskStatus === status
+    || (status === "open" && item.dataset.taskStatus !== "done");
+  if (!items.some(item => matches(item, active))) {
+    active = buttons.some(button => button.dataset.status === "open")
+      && items.some(item => matches(item, "open")) ? "open" : "all";
+  }
+  for (const button of buttons) {
+    const status = button.dataset.status;
+    const count = items.filter(item => matches(item, status)).length;
+    button.setAttribute("aria-pressed", String(status === active));
+    button.disabled = !count;
+    button.querySelector("b").textContent = formatNumber(count);
+  }
+  for (const item of items) item.hidden = !matches(item, active);
+  for (const extra of list.querySelectorAll(".zaruba-task-queue-toolbar, .zaruba-battle-reward")) {
+    extra.hidden = active !== "all" && active !== "open";
+  }
+}
+
+function bindObjectiveFilter(selector, listSelector) {
+  $(selector).addEventListener("click", event => {
+    const button = event.target.closest("[data-status]");
+    if (!button || button.disabled) return;
+    for (const item of $(selector).querySelectorAll("[data-status]")) {
+      item.setAttribute("aria-pressed", String(item === button));
+    }
+    syncObjectiveFilter(selector, listSelector);
+  });
+}
+
+function chooseBossInComposer(bossId, preferredMode = null) {
+  const boss = getBossQueueCandidateMap().get(Number(bossId));
+  if (!boss) {
+    appendLog("Боссы", `Босс № ${bossId} отсутствует в текущем каталоге`);
+    return;
+  }
+  $("#boss-category").value = "";
+  populateBossSelect();
+  const select = $("#boss-select");
+  select.value = String(boss.id);
+  if (select.value !== String(boss.id)) return;
+  select.dispatchEvent(new Event("change"));
+  if (preferredMode) {
+    const mode = $("#boss-mode");
+    const found = [...mode.options].some(option => option.value === preferredMode);
+    mode.value = found ? preferredMode : "";
+    mode.dispatchEvent(new Event("change"));
+    if (!found) appendLog("Сходняк", "Требуемый режим сейчас недоступен. Проверьте условия босса.");
+  }
+  $("#boss-manual-composer").scrollIntoView({ block: "start" });
+  select.focus({ preventScroll: true });
+}
+
+function renderObjectiveLink(task, knowledge) {
+  return objectiveButton(ObjectiveTools.destination(task, knowledge));
+}
+
+function objectiveButton(dest) {
+  if (!dest) return "";
+  return `<button type="button" class="text-button objective-link" data-objective-link="${escapeHtml(JSON.stringify(dest))}" title="Открыть форму без выполнения">${escapeHtml(dest.label)} ↗</button>`;
+}
+
+async function openObjective(event) {
+  const button = event.target.closest("[data-objective-link]");
+  if (!button) return;
+  const { tab, mode, count, id, isDay, runs, battleMode } = JSON.parse(button.dataset.objectiveLink);
+  const account = state.activeStorageAccountId;
+  const trigger = $(`.tab-button[data-tab="${tab}"]`);
+  trigger.click();
+  const section = ["stashes", "events", "containers", "deals"].includes(mode) ? mode : "games";
+  if (tab === "misc") $(`button[data-misc-section="${section}"]`).click();
+  try {
+    await loadActiveTabPage(tab);
+    if (!trigger.classList.contains("is-active") || account !== state.activeStorageAccountId) return;
+    if (tab === "friends") {
+      showFriendObjective(button.closest("#zaruba-task") ? "zaruba" : "deals", mode, count);
+    } else if (tab === "prison" && mode === "profit") {
+      $(".prison-income-card").scrollIntoView({ block: "start" });
+    } else if (tab === "prison") {
+      $("#prison-target-type").value = mode;
+      $("#prison-mode").value = isDay ? "day" : "night";
+      populatePrisonTargetSelect(id || "");
+      if (id && ($("#prison-select").value !== String(id) || !getPrisonFormTarget().unlocked)) {
+        $("#prison-zone-type").value = mode;
+        $("#prison-zone-status").value = "all";
+        $("#prison-zone-search").value = String(id);
+        filterPrisonZones();
+        renderPrisonAutomationProgress();
+        $("#prison-browser").scrollIntoView({ block: "start" });
+        return;
+      }
+      state.prisonFormDirty = true;
+      if (Number.isSafeInteger(runs) && runs > 0) {
+        $("#prison-queue-goal").value = "runs";
+        $("#prison-queue-runs").value = String(runs);
+        syncPrisonQueueGoalControls();
+      }
+      void handlePrisonTargetChange();
+      $(".prison-control-card").scrollIntoView({ block: "start" });
+    } else if (tab === "zaruba") {
+      $(".zaruba-task-card").scrollIntoView({ block: "start" });
+    } else if (tab === "misc" && mode === "stashes" && state.activeMiscSection === "stashes") {
+      StashPanel.openGift(count);
+    } else if (tab === "misc" && mode === "events" && id === "pobeg" && state.activeMiscSection === "events") {
+      Pobeg.focus();
+    } else if (tab === "misc" && section !== "games" && state.activeMiscSection === section) {
+      $(`#misc-section-${section}`)?.scrollIntoView({ block: "start" });
+    } else if (tab === "misc" && state.activeMiscSection === "games") {
+      $(`[data-game-tab="${mode}"]`)?.click();
+      $("#misc-games-grid").scrollIntoView({ block: "start" });
+    } else if (tab === "bosses" && mode === "vorkuta") {
+      showVorkutaInCatalog(id);
+    } else if (tab === "bosses" && mode === "reward") {
+      if ($("#boss-pending-reward").hidden) await handleBossDashboard({ fast: true, silent: true });
+      if (account !== state.activeStorageAccountId || !trigger.classList.contains("is-active")) return;
+      const reward = $("#boss-pending-reward");
+      (reward.hidden ? $(".boss-fight-layout") : reward).scrollIntoView({ block: "center" });
+    } else if (tab === "bosses" && (mode === "battle" || mode === "queue")) {
+      $(mode === "battle" ? ".boss-fight-layout" : "#boss-run-queue-summary").scrollIntoView({ block: "center" });
+    } else if (tab === "bosses") chooseBossInComposer(id, battleMode);
+  } catch (error) {
+    appendLog("Переход к заданию", error.message, { kind: "error" });
+  }
 }
 
 function renderMiscMonthly(monthly) {
@@ -17294,34 +18053,60 @@ function renderMiscMonthly(monthly) {
     }
     syncQuestPolicyControls(monthlyControls, automation);
   }
-  $("#misc-monthly-auto").checked = automation.enabled !== false;
+  if (!$("#misc-monthly-auto").disabled) $("#misc-monthly-auto").checked = automation.enabled !== false;
+  const active = monthly.active && !monthly.dayConflict;
+  const missed = (monthly.days || []).filter(day => !day.completed && day.expired && !day.isToday);
+  const minPrice = Math.min(...missed.map(day => Number(monthly.buyPriceSoapByDay?.[day.dayId]))
+    .filter(price => Number.isSafeInteger(price) && price > 0));
+  const remaining = (monthly.days || []).filter(day => !day.completed && !day.expired);
+  const availableCount = Number(monthly.completedCount || 0) + remaining.length;
+  const nextTier = Object.keys(monthly.tierRewards || {}).map(Number).filter(n => n > monthly.completedCount).sort((a,b) => a-b)[0];
+  const nextText = !nextTier ? (monthly.active && Object.keys(monthly.tierRewards || {}).length ? "Все пороги пройдены" : "—")
+    : nextTier > availableCount ? `Нужен выкуп · ${monthlyDayCount(nextTier - availableCount)}`
+    : `Ещё ${monthlyDayCount(nextTier - monthly.completedCount)}`;
   renderStatGrid($("#misc-monthly-summary"), [
-    { label: "Месяц", value: `${String(monthly.month || 0).padStart(2, "0")}.${String(monthly.year || "—")}` },
+    { label: "Месяц", value: monthly.month ? `${String(monthly.month).padStart(2, "0")}.${String(monthly.year || "—")}` : "—" },
     { label: "Выполнено", value: `${formatNumber(monthly.completedCount)} / ${formatNumber(monthly.daysInMonth)}` },
-    { label: "Автоматика", value: automation.enabled !== false ? "включена" : "выключена" },
-    { label: "Последняя проверка", value: automation.lastCheckAt ? formatDate(automation.lastCheckAt) : "ещё не было" },
+    { label: "До награды", value: nextText },
+    { label: "Пропущено", value: active && Number.isFinite(minPrice)
+      ? `${formatNumber(missed.length)} · от ${formatNumber(minPrice)} мыла` : formatNumber(missed.length) },
   ]);
-  const today = monthly.today;
-  const todayEvaluation = today && today.evaluation ? today.evaluation : null;
+  if (monthlyControls) {
+    const dirty = monthlyControls.dataset.dirty === "true";
+    const busy = monthlyPurchasePending || automation.serverRunning || $("#misc-monthly-auto").disabled
+      || $("#monthly-policy-save").disabled || $("#misc-monthly-run-btn").dataset.pending === "true";
+    $("#misc-monthly-run-btn").disabled = !active || busy || dirty
+      || ((!monthly.today || monthly.today.completed) && !(automation.claimRewards && monthly.claimableTiers?.length));
+    $("#monthly-auto-label").textContent = dirty && !automation.enabled ? "Сохранить и включить" : "Автовыполнение";
+    if (automation.lastError && !$("#monthly-action-status").textContent) monthlyFeedback(automation.lastError, true);
+  }
+  renderMonthlyTiers(monthly);
+  const today = active ? monthly.today : null;
+  const todayEvaluation = today?.evaluation;
+  const bossBlocked = today?.action === "KillBoss" && !today.completed && automation.enabled && automation.queueBosses
+    && automation.lastAction?.reason === "boss_unavailable" && automation.lastAction.dayId === today.dayId;
+  const note = bossBlocked ? automation.lastAction.note : todayEvaluation?.note || today?.note || "";
+  const checkAt = automation.lastCheckAt ? ` · Проверено ${formatDate(automation.lastCheckAt)}` : "";
   $("#misc-monthly-today").innerHTML = today ? `
     <div>
-      <span class="misc-day-number">Сегодня · день ${escapeHtml(today.dayId)}</span>
+      <span class="misc-day-number">Сегодня · день ${escapeHtml(today.dayId)}${monthly.todayEndMsk ? " · до 00:00 мск" : ""}</span>
       <strong>${escapeHtml(monthlyActionTitle(today))}</strong>
-      <p>${escapeHtml(todayEvaluation ? todayEvaluation.note : today.note || "")}</p>
+      <p>${escapeHtml(note + checkAt)}</p>
     </div>
     <div class="misc-today-status">
-      ${today.completed ? buildBadge("выполнено", "success") : buildBadge(todayEvaluation ? todayEvaluation.label : today.label, todayEvaluation && todayEvaluation.tone === "expensive" ? "danger" : "success")}
+      ${today.completed ? buildBadge("выполнено", "success") : buildBadge(escapeHtml(todayEvaluation?.label || today.label || "В процессе"), todayEvaluation?.tone === "expensive" ? "danger" : "neutral")}
       <span>${escapeHtml(monthlyProgressLabel(today))}</span>
+      ${renderObjectiveLink(today)}
     </div>
-  ` : `<p>Сегодня нет активного задания.</p>`;
+  ` : `<p>${monthly.dayConflict ? "Игра обновляет день. Обновите календарь через несколько секунд." : "Сегодня нет активного задания."}</p>`;
   $("#misc-monthly-calendar").innerHTML = (monthly.days || []).map((day) => {
     const evaluation = day.evaluation || {};
     const priceSoap = Number(monthly.buyPriceSoapByDay?.[String(day.dayId)]);
-    const canBuy = monthly.active && day.expired && !day.completed && !day.isToday
+    const canBuy = active && day.expired && !day.completed && !day.isToday
       && Number.isSafeInteger(priceSoap) && priceSoap > 0;
-    const tone = day.completed ? "is-complete" : day.isToday ? "is-today" : evaluation.tone === "expensive" ? "is-expensive" : "is-cheap";
+    const tone = day.completed ? "is-complete" : day.isToday ? "is-today" : day.expired ? "is-missed" : evaluation.tone === "expensive" ? "is-expensive" : "is-cheap";
     return `
-      <article class="misc-month-day ${tone}" title="${escapeHtml(evaluation.note || day.note || "")}">
+      <article class="misc-month-day ${tone}" data-task-status="${day.completed ? "done" : day.expired ? "missed" : day.isToday ? "today" : "upcoming"}" title="${escapeHtml(evaluation.note || day.note || "")}">
         <span class="misc-day-number">${escapeHtml(day.dayId)}</span>
         <strong>${escapeHtml(monthlyActionTitle(day))}</strong>
         <small>${day.completed ? "✓ выполнено" : day.expired ? "Пропущено" : escapeHtml(evaluation.label || day.label)}</small>
@@ -17329,19 +18114,67 @@ function renderMiscMonthly(monthly) {
       </article>
     `;
   }).join("");
+  syncObjectiveFilter("#monthly-filter", "#misc-monthly-calendar");
+}
+
+function monthlyDayCount(n) {
+  return `${formatNumber(n)} ${russianPlural(n, "день", "дня", "дней")}`;
+}
+
+function monthlyTierLabel(reward, last) {
+  const values = Object.entries(reward.currencies || {}).filter(([, count]) => Number(count) > 0)
+    .map(([key, count]) => `${CURRENCY_LABELS[key] || PRISON_CURRENCY_LABELS[key] || key} ×${formatNumber(count)}`);
+  for (const [key, title] of Object.entries(BOSS_WEAPON_LABELS)) {
+    if (Number(reward[key]) > 0) values.push(`${title} ×${formatNumber(reward[key])}`);
+  }
+  if (Array.isArray(reward.clothingIds) && reward.clothingIds.length) values.push("одежда");
+  if (last && reward.clothingIds?.length) return `Набор · возможные призы — ${values.join(", ")}`;
+  return values.join(" · ") || "Награда";
+}
+
+function renderMonthlyTiers(monthly) {
+  const root = $("#monthly-rewards");
+  const tiers = [...new Set([...Object.keys(monthly.tierRewards || {}), ...(monthly.claimableTiers || []),
+    ...(monthly.claimedTiers || [])].map(Number).filter(n => Number.isSafeInteger(n) && n > 0 && n <= 31))].sort((a, b) => a - b);
+  const next = tiers.find(tier => tier > monthly.completedCount);
+  root.hidden = !monthly.active || !tiers.length;
+  root.innerHTML = tiers.map((tier, index) => {
+    const claimed = monthly.claimedTiers?.includes(tier);
+    const ready = !monthly.dayConflict && !claimed && monthly.claimableTiers?.includes(tier);
+    const reward = monthly.tierRewards?.[tier] || {};
+    const left = tier - monthly.completedCount;
+    const label = monthlyTierLabel(reward, index === tiers.length - 1);
+    const status = claimed ? "✓ Получено" : left > 0 ? `Ещё ${monthlyDayCount(left)}` : "Пока недоступно";
+    const style = claimed ? "is-done" : ready ? "is-ready" : next === tier ? "is-next" : "";
+    return `<article class="monthly-tier ${style}">
+      <small class="misc-day-number">За ${monthlyDayCount(tier)}</small>
+      <strong>${escapeHtml(label)}</strong>
+      ${ready ? `<button type="button" class="action-button action-button-mini" data-monthly-claim="${tier}" aria-label="Забрать награду за ${monthlyDayCount(tier)}" ${monthlyPurchasePending ? "disabled" : ""}>Забрать</button>`
+        : `<span>${escapeHtml(status)}</span>`}
+    </article>`;
+  }).join("");
 }
 
 function renderMiscStashes(stashes, vparit) {
   const totals = stashes.totals || {};
+  const copies = Number(totals.sellableCycles) || 0;
+  const sets = Number(totals.readyCollections) || 0;
+  const predicted = formatCurrencyAmounts(totals.rewards);
   renderStatGrid($("#misc-stash-summary"), [
-    { label: "Готово к впариванию", value: `${formatNumber(totals.readyCollections)} комплектов` },
-    { label: "Ожидаемая награда", value: formatCurrencyAmounts(totals.rewards) },
+    { label: vparit.running ? "В начале продажи" : "Готово к впариванию",
+      value: `${formatNumber(sets)} ${russianPlural(sets, "набор", "набора", "наборов")} · ${formatNumber(copies)} ${russianPlural(copies, "копия", "копии", "копий")}` },
+    { label: "Ожидаемая награда", value: predicted === "ничего" ? (sets ? "Уточним после продажи" : "—") : predicted },
   ]);
   const button = $("#misc-vparit-all-btn");
-  button.disabled = Boolean(vparit.running) || Number(totals.sellableCycles || 0) === 0;
-  button.textContent = vparit.running ? "Впаривание…" : "Впарить всё";
+  button.disabled = state.miscVparitPending || state.stashActionPending || (vparit.running
+    ? vparit.cancelRequested || !vparit.startedAt || vparit.phase === "verifying"
+    : !Number(totals.sellableCycles));
+  button.textContent = vparit.running ? vparit.phase === "verifying" ? "Сверяем награду…"
+    : vparit.cancelRequested ? "Останавливаем…" : "Остановить" : "Впарить всё";
   button.setAttribute("aria-busy", vparit.running ? "true" : "false");
+  if (typeof StashPanel !== "undefined") StashPanel.render(stashes, vparit);
   const last = vparit.lastResult;
+  const lastProgress = last?.planned ? Math.min(100, Math.round(100 * last.processed / last.planned)) : 100;
   const lastFailed = last && (last.error || Number(last.failed) > 0);
   const lastFailureMessage = last && (last.error || (last.failures || [])[0]?.message);
   const receivedResources = last && last.rewardsMeasured
@@ -17372,7 +18205,7 @@ function renderMiscStashes(stashes, vparit) {
     <div class="misc-vparit-progress is-running">
       <div class="misc-vparit-progress-head">
         <div>
-          <strong>Впариваем нычки</strong>
+          <strong>${vparit.cancelRequested ? "Останавливаем продажу" : "Впариваем нычки"}</strong>
           <span>${escapeHtml(phaseLabels[vparit.phase] || "Подготавливаем впаривание")}</span>
         </div>
         <b>${formatNumber(progress)}%</b>
@@ -17392,24 +18225,24 @@ function renderMiscStashes(stashes, vparit) {
     <div class="misc-vparit-progress ${lastFailed ? "is-failed" : "is-complete"}">
       <div class="misc-vparit-progress-head">
         <div>
-          <strong>${last.error ? "Впаривание остановлено" : lastFailed ? "Впаривание завершено с ошибками" : "Последнее впаривание завершено"}</strong>
-          <span>${escapeHtml(`${formatNumber(last.sold)} успешно · ${formatNumber(last.failed)} с ошибкой`)}</span>
+          <strong>${last.error || last.cancelled ? "Впаривание остановлено" : lastFailed ? "Впаривание завершено с ошибками" : "Последнее впаривание завершено"}</strong>
+          <span>${escapeHtml(`${formatNumber(last.sold)} успешно · ${formatNumber(last.failed)} с ошибкой`)}${last.planned > last.processed ? " · без попытки " + formatNumber(last.planned - last.processed) : ""}</span>
         </div>
-        ${buildBadge(lastFailed ? "ошибка" : "готово", lastFailed ? "danger" : "success")}
+        ${buildBadge(lastFailed ? "ошибка" : last.cancelled ? "остановлено" : "готово", lastFailed ? "danger" : last.cancelled ? "neutral" : "success")}
       </div>
-      <div class="misc-vparit-progress-track" role="progressbar" aria-label="Прогресс последнего впаривания" aria-valuemin="0" aria-valuemax="100" aria-valuenow="100">
-        <span style="width:100%"></span>
+      <div class="misc-vparit-progress-track" role="progressbar" aria-label="Прогресс последнего впаривания" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${lastProgress}">
+        <span style="width:${lastProgress}%"></span>
       </div>
       <div class="misc-vparit-result">
-        ${receivedResources ? `<span>Получено: <strong>${escapeHtml(receivedResources)}</strong></span>` : `<small>${escapeHtml(last.resourceSnapshotError || "В старом запуске ресурс не был сверен.")}</small>`}
-        ${Number(last.elapsedMs) > 0 ? `<small>${formatNumber(last.processed)} комплектов за ${escapeHtml(formatBatchDuration(last.elapsedMs))}${Number(last.ratePerSecond) > 0 ? ` · ${Number(last.ratePerSecond).toFixed(2)} компл./с` : ""}</small>` : ""}
+        ${receivedResources ? `<span>${last.rewardSource === "receipts" ? "Получено" : "Изменение баланса"} <strong>${escapeHtml(receivedResources)}</strong></span>` : last.sold ? `<small>${escapeHtml(last.resourceSnapshotError || "Нет данных о награде.")}</small>` : ""}
+        ${Number(last.elapsedMs) > 0 ? `<small>${formatNumber(last.processed)} ${russianPlural(last.processed, "набор", "набора", "наборов")} за ${escapeHtml(formatBatchDuration(last.elapsedMs))}${Number(last.ratePerSecond) > 0 ? ` · ${Number(last.ratePerSecond).toFixed(2)} компл./с` : ""}</small>` : ""}
         ${lastFailureMessage ? `<small>${escapeHtml(lastFailureMessage)}</small>` : ""}
       </div>
     </div>
   ` : `
     <div class="misc-vparit-empty">
-      <strong>Готово к запуску</strong>
-      <span>Каждый комплект впаривается одним запросом — сразу все доступные копии.</span>
+      <strong>${Number(totals.sellableCycles) > 0 ? "Можно перейти на другую вкладку" : "Нет полных комплектов"}</strong>
+      <span>${Number(totals.sellableCycles) > 0 ? "Пока Pbot работает, продажа продолжается в фоне." : "Когда соберётся полный комплект, кнопка станет доступна."}</span>
     </div>
   `;
 }
@@ -17453,6 +18286,10 @@ const MINI_GAME_BALANCE_DEFINITIONS = Object.freeze({
     { key: "fortune_tickets", label: "Билеты · спины", aliases: ["tickets"] },
     { key: "blue_matches", label: "Синие · сумки", aliases: ["blueMatches"] },
     { key: "rubles", label: "Рубли", crop: false },
+  ],
+  dice: [
+    { key: "rubles", label: "Рубли", crop: false },
+    { key: "black_matches", aliases: ["blackMatches"], label: "Чёрные спички", crop: false },
   ],
 });
 
@@ -17499,10 +18336,14 @@ function renderMiniGameBalances(kind, game) {
 }
 
 function formatPlayingCard(card) {
-  const raw = typeof card === "string" ? card : card && (card.id || card.code || card.card) ? String(card.id || card.code || card.card) : "?";
-  const [rankRaw, suitRaw] = raw.split("_");
+  const { raw, rank, suit } = MiniGameRules.normalizePokerCard(card);
   const suits = { hearts: "♥", diamonds: "♦", clubs: "♣", spades: "♠" };
-  return { raw, rank: rankRaw || raw, suit: suits[suitRaw] || "", red: suitRaw === "hearts" || suitRaw === "diamonds" };
+  return {
+    raw,
+    rank: ({ 14: "A", 13: "K", 12: "Q", 11: "J" })[rank] || String(rank || raw || "?"),
+    suit: Object.hasOwn(suits, suit) ? suits[suit] : "",
+    red: suit === "hearts" || suit === "diamonds",
+  };
 }
 
 function renderPlayingCards(cards, options = {}) {
@@ -17512,7 +18353,12 @@ function renderPlayingCards(cards, options = {}) {
   return `<div class="mini-card-hand">${cards.map((card, index) => {
     const view = formatPlayingCard(card);
     const selected = options.selected && options.selected.includes(index);
-    return `<button class="mini-playing-card ${view.red ? "is-red" : ""} ${selected ? "is-selected" : ""}" type="button" ${options.action ? `data-game-card-action="${options.action}" data-card-index="${index}"` : "disabled"}><strong>${escapeHtml(view.rank)}</strong><span>${escapeHtml(view.suit)}</span></button>`;
+    const action = options.action === "katala-reroll" ? "Пересдать" : "Выбрать";
+    return `<button class="mini-playing-card ${view.red ? "is-red" : ""} ${selected ? "is-selected" : ""}" type="button"
+      aria-label="${options.action ? action + " " : ""}${escapeHtml(view.rank + view.suit)}"
+      ${options.action === "poker-select" ? `aria-pressed="${Boolean(selected)}"` : ""}
+      ${options.action ? `data-game-card-action="${options.action}" data-card-index="${index}"` : "disabled"}>
+      <strong>${escapeHtml(view.rank)}</strong><span>${escapeHtml(view.suit)}</span></button>`;
   }).join("")}</div>`;
 }
 
@@ -17524,6 +18370,9 @@ function summarizeMiniGameReward(reward) {
     return reward.map((item) => summarizeMiniGameReward(item)).filter(Boolean).join(", ");
   }
   if (typeof reward !== "object") {
+    if (typeof reward === "string" && /^(?:blue|paper|rubles|cigs|wheel_xp)_\d+$|^(?:empty|prize|tattoo_part|ticket_1|chefir_1|gun_1|poison_1)$/.test(reward)) {
+      return MiniGameRules.wheelPrize(reward);
+    }
     return String(reward);
   }
   const labels = {
@@ -17535,6 +18384,19 @@ function summarizeMiniGameReward(reward) {
     rublesGained: "₽",
     ticketsGained: "билетов",
     expGained: "опыта",
+    exp: "опыта",
+    sugar: "сахара",
+    hides: "нычек",
+    blackMatches: "чёрных спичек",
+    black_matches: "чёрных спичек",
+    pinkMatches: "розовых спичек",
+    pink_matches: "розовых спичек",
+    greenMatches: "зелёных спичек",
+    green_matches: "зелёных спичек",
+    orange_matches: "оранжевых спичек",
+    red_matches: "красных спичек",
+    chips: "фишек",
+    soap: "мыла",
     experienceGained: "опыта",
     chipsGained: "фишек",
     wheel_xp: "опыта колеса",
@@ -17552,8 +18414,12 @@ function summarizeMiniGameReward(reward) {
     cheifir: "чифира",
     weapon: "оружие",
   };
+  const type = reward.currencyType ?? reward.currency ?? reward.type;
+  if (Object.hasOwn(labels, type) && Number(reward.amount) > 0) {
+    return `+${formatNumber(reward.amount)} ${labels[type]}`;
+  }
   const gains = Object.entries(reward)
-    .filter(([key, value]) => labels[key] && Number(value) > 0)
+    .filter(([key, value]) => Object.hasOwn(labels, key) && Number(value) > 0)
     .map(([key, value]) => `+${formatNumber(value)} ${labels[key]}`);
   if (gains.length > 0) {
     return gains.join(", ");
@@ -17610,10 +18476,14 @@ function describeMiniGameOutcome(entry) {
       parts.push(wearables.join(", "));
     }
   }
+  if (entry?.bagTitle && outcome.rewardWearables?.length) {
+    parts.push(outcome.rewardWearables.map(item => item.name).join(", "));
+  }
   return parts.join(" · ") || (entry.ok ? "действие выполнено" : "игра вернула отказ");
 }
 
 function renderMiniGameAutomationStatus(automation) {
+  if (automation?.jobs) return Object.values(automation.jobs).map(renderMiniGameAutomationStatus).join("");
   if (!automation || (!automation.running && !automation.lastResult)) {
     return "";
   }
@@ -17621,12 +18491,12 @@ function renderMiniGameAutomationStatus(automation) {
   if (!job) {
     return "";
   }
-  const labels = { katala: "Катала", fartovy: "Фартовый", poker: "Покер", wheel: "Фортуна" };
+  const labels = { katala: "Катала", fartovy: "Фартовый", poker: "Покер", wheel: "Фортуна", dice: "Кости" };
   const progress = job.planned === null
     ? `${formatNumber(job.processed || 0)} спинов`
     : `${formatNumber(job.processed || 0)} / ${formatNumber(job.planned || 0)}`;
   const spent = job.spent && Object.entries(job.spent).filter(([, value]) => Number(value) > 0)
-    .map(([key, value]) => `${formatNumber(value)} ${key === "rubles" ? "₽" : key === "tickets" ? "билет." : "зелёных спичек"}`)
+    .map(([key, value]) => `${formatNumber(value)} ${{ rubles: "₽", tickets: "билет.", freeAttempts: "бесплатных партий", chips: "фишек", soap: "мыла", slotsGrass: "зелёных спичек" }[key] || key}`)
     .join(" · ");
   const reasonLabels = {
     completed: "лимит выполнен",
@@ -17634,19 +18504,42 @@ function renderMiniGameAutomationStatus(automation) {
     target_found: "комбинация поймана",
     pending_prize: "приз ждёт решения",
     insufficient_grass: "не хватило зелёных спичек",
+    not_enough_slots_grass: "закончились зелёные спички",
+    no_free_spins: "бесплатные вращения закончились",
+    stopping: "ожидаем остановки",
+    pending_bonus: "остался неоткрытый бонус",
+    max_spins_reached: "серия завершена",
+    game_finished: "текущая партия уже завершена",
+    bet_changed: "ставка изменилась, обновите игры",
     insufficient_tickets: "не хватило билетов",
+    target_reached: "комбинация поймана",
+    no_free_plays: "бесплатная партия пока недоступна",
+    not_enough_tickets: "билеты закончились",
+    not_enough_rubles: "рубли закончились",
+    budget_reached: "бюджет израсходован",
+    active_foreign_hand: "сначала завершите открытую партию",
+    dice_action_limit: "достигнут лимит действий, партия сохранена",
+    dice_state_unresolved: "проверьте активную партию",
   };
   const reason = job.reason ? (reasonLabels[job.reason] || job.reason) : "";
   return `
     <div class="mini-game-automation ${automation.running ? "is-running" : ""}">
-      <strong>${automation.running ? "Автоплей работает" : "Последний автоплей"} · ${escapeHtml(labels[job.kind] || job.kind || "игра")}</strong>
+      <strong>${automation.running ? (job.settings?.autoSpin ? "Постоянная игра включена" : "Автоплей работает") : "Последний автоплей"} · ${escapeHtml(labels[job.kind] || job.kind || "игра")}</strong>
       <span>${escapeHtml(progress)} ${job.current ? `· ${escapeHtml(job.current)}` : ""}</span>
       <small>${escapeHtml(`Удач: ${formatNumber(job.successes || 0)}${spent ? ` · списано: ${spent}` : ""}${reason ? ` · ${reason}` : ""}`)}</small>
+      ${job.lastError ? `<small class="error-text">${escapeHtml(job.lastError)}</small>` : ""}
+      ${automation.running && job.lastOutcome ? `<small>${escapeHtml(describeMiniGameOutcome(job.lastOutcome))}</small>` : ""}
+      ${automation.running ? `<button class="text-button danger-button" type="button" data-game-automation="stop" data-game-kind="${escapeHtml(job.kind)}" ${job.stopRequested ? "disabled" : ""}>${job.stopRequested ? "Останавливаем…" : "Остановить"}</button>` : ""}
     </div>
   `;
 }
 
 const MINI_GAME_JOURNAL_REWARD_KEYS = Object.freeze({
+  hides: "hides",
+  sugar: "sugar",
+  exp: "exp",
+  expgained: "exp",
+  experiencegained: "exp",
   redgained: "red_matches",
   orangegained: "orange_matches",
   orengegained: "orange_matches",
@@ -17656,6 +18549,12 @@ const MINI_GAME_JOURNAL_REWARD_KEYS = Object.freeze({
   chipsgained: "chips",
   bluematches: "blue_matches",
   blue_matches: "blue_matches",
+  blackmatches: "black_matches",
+  black_matches: "black_matches",
+  pink_matches: "pink_matches",
+  green_matches: "green_matches",
+  red_matches: "red_matches",
+  orange_matches: "orange_matches",
   pinkmatches: "pink_matches",
   greenmatches: "green_matches",
   cigarettes: "cigarettes",
@@ -17688,16 +18587,20 @@ function collectMiniGameJournalRewardItems(entry) {
       value.forEach((item) => visitReward(item, depth + 1));
       return;
     }
-    for (const [rawKey, rawValue] of Object.entries(value)) {
-      const key = MINI_GAME_JOURNAL_REWARD_KEYS[String(rawKey).toLowerCase()];
+    const type = value.currencyType ?? value.currency ?? value.type;
+    const entries = typeof type === "string" && Object.hasOwn(MINI_GAME_JOURNAL_REWARD_KEYS, type.toLowerCase())
+      && Number(value.amount) > 0 ? [[type, value.amount]] : Object.entries(value);
+    for (const [rawKey, rawValue] of entries) {
+      const key = Object.hasOwn(MINI_GAME_JOURNAL_REWARD_KEYS, rawKey.toLowerCase())
+        && MINI_GAME_JOURNAL_REWARD_KEYS[rawKey.toLowerCase()];
       const amount = Number(rawValue);
       if (key && Number.isFinite(amount) && amount > 0) {
         rewards.push({
           key: `minigame:${key}`,
           type: BOSS_WEAPON_ICON_URLS[key] ? "weapon" : "currency",
-          label: BOSS_WEAPON_LABELS[key] || CURRENCY_LABELS[key] || key,
+          label: BOSS_WEAPON_LABELS[key] || CURRENCY_LABELS[key] || ({ hides: "Нычки", exp: "Опыт" })[key] || key,
           amount,
-          imageUrl: BOSS_WEAPON_ICON_URLS[key] || CURRENCY_ICON_URLS[key] || "",
+          imageUrl: BOSS_WEAPON_ICON_URLS[key] || CURRENCY_ICON_URLS[key] || (key === "hides" ? BOSS_STASH_ICON_URL : ""),
           symbol: BOSS_WEAPON_ICON_URLS[key] ? "⚔" : "◆",
         });
       }
@@ -17732,17 +18635,28 @@ function collectMiniGameJournalRewardItems(entry) {
 function formatMiniGameJournalAction(action) {
   const labels = {
     "fartovy-spin": "Фартовый · прокрутка",
+    "poker-bag": "Покер · сумка",
+    "wheel-bag": "Фортуна · сумка",
+    "fartovy-bag": "Фартовый · сумка за спички",
     "fartovy-bonus-open": "Фартовый · сумка",
     "fartovy-bonus-open-auto": "Фартовый · сумка",
     "fartovy-bonus-super": "Фартовый · суперигра",
     "katala-start": "Катала · новая партия",
     "katala-reroll": "Катала · пересдача",
     "katala-finish": "Катала · результат",
+    "katala-auto": "Катала · Делюги",
+    "katala-zaruba": "Катала · Заруба",
     "poker-finish": "Покер · результат",
+    "poker-soap": "Покер · за мыло", "poker-chips": "Покер · за фишки",
+    "poker-draw": "Покер · замена", "poker-daily": "Покер · Ворон", "poker-daily-claim": "Покер · Ворон",
+    "wheel-buy": "Фортуна · билеты", "wheel-risk": "Фортуна · напёрстки",
+    "fartovy-set-bet": "Фартовый · ставка", "fartovy-buy-grass": "Фартовый · покупка спичек",
+    "dice-start": "Кости · начало", "dice-roll": "Кости · бросок", "dice-claim": "Кости · комбинация",
+    "dice-bank": "Кости · сохранение", "dice-risk": "Кости · продолжение", "dice-finish": "Кости · результат", "dice-chest": "Кости · сундук",
     "wheel-spin": "Колесо фортуны · прокрутка",
     "wheel-cash": "Колесо фортуны · приз",
   };
-  return labels[action] || translateUiText(String(action || "Мини-игра").replaceAll("-", " · "));
+  return labels[action] || labels[String(action).replace(/-(auto|zaruba)$/, "")] || translateUiText(String(action || "Мини-игра").replaceAll("-", " · "));
 }
 
 function syncMiniGameHistoryToJournal(history) {
@@ -17754,7 +18668,7 @@ function syncMiniGameHistoryToJournal(history) {
       at: entry && entry.at,
       source: "misc",
       kind: entry && entry.ok === false ? "error" : rewardItems.length > 0 ? "reward" : "action",
-      message: formatMiniGameJournalAction(entry && entry.action),
+      message: entry?.bagTitle || formatMiniGameJournalAction(entry && entry.action),
       meta,
       rewardItems,
       rewardLabel: rewardItems.length > 0 ? "Выпало" : "",
@@ -17785,21 +18699,17 @@ async function handleBossWeaponBuyClick(trigger) {
     });
     return;
   }
-  if (!await confirmBossWeaponPurchase({ weaponType, count, unitPrice, totalRubles })) {
-    return;
-  }
-
-  const row = trigger.closest(".boss-weapon-pill");
-  const buttons = row ? [...row.querySelectorAll(".js-boss-weapon-buy")] : [trigger];
-  const initialLabel = trigger.textContent;
-  buttons.forEach((button) => {
-    button.disabled = true;
-  });
-  trigger.textContent = "Покупаю…";
+  const expectedAccountId = trigger.closest("#boss-actions-body")?.bossAction?.expectedAccountId;
+  if (!expectedAccountId || trigger.disabled || state.bossWeaponBuyRunning) return;
+  if (!await confirmBossWeaponPurchase({ weaponType, count, unitPrice, totalRubles })) return;
+  if (state.bossWeaponBuyRunning) return;
+  state.bossWeaponBuyRunning = weaponType;
+  showBossActionError();
+  renderBossWeaponPanel(state.bossDashboard?.actions);
   setServerStatus(`buy ${weaponType} x${count}`, "busy");
   try {
     const result = await apiRequest("POST", "/api/bosses/buy-weapon", {
-      weaponType,
+      expectedAccountId, weaponType,
       count,
       dryRun: false,
       confirmed: true,
@@ -17820,15 +18730,14 @@ async function handleBossWeaponBuyClick(trigger) {
     ]);
     setServerStatus("ready", "ok");
   } catch (error) {
+    await refreshAfterBossActionError(error);
     appendLog("Закупка оружия", error.message || String(error), {
       source: "bosses",
       kind: "error",
     });
     setServerStatus("weapon purchase error", "error");
   } finally {
-    if (trigger.isConnected) {
-      trigger.textContent = initialLabel;
-    }
+    state.bossWeaponBuyRunning = "";
     if (state.bossDashboard && Array.isArray(state.bossDashboard.actions)) {
       renderBossWeaponPanel(state.bossDashboard.actions);
     }
@@ -17840,142 +18749,281 @@ function renderMiniGameDailyStats(stats, kind) {
     .filter((entry) => entry.kind === kind)
     .slice(0, 3);
   if (rows.length === 0) {
-    return `<p class="inline-note">Достоверная дневная статистика начнёт накапливаться с новых игровых действий.</p>`;
+    return `<p class="inline-note">Среди последних 100 действий аккаунта нет записей по этой игре.</p>`;
   }
-  return `<div class="mini-game-daily-stats">${rows.map((entry) => {
-    const rewards = Object.entries(entry.rewards || {})
+  return `<div class="mini-game-daily-stats"><small>По последним 100 действиям аккаунта во всех играх</small>${rows.map((entry) => {
+    const rewards = collectMiniGameJournalRewardItems({ outcome: { reward: entry.rewards } })
       .slice(0, 4)
-      .map(([key, amount]) => `${translateUiText(key)} ${formatSignedNumber(Number(amount))}`)
+      .map(item => `${item.label} ${formatSignedNumber(item.amount)}`)
       .join(", ");
-    return `<span><strong>${escapeHtml(entry.dayKey)}</strong> · действий ${formatNumber(entry.actions)} · успешно ${formatNumber(entry.successes)}${entry.wearables ? ` · вещей ${formatNumber(entry.wearables)}` : ""}${rewards ? ` · ${escapeHtml(rewards)}` : ""}</span>`;
+    const stats = [entry.rounds
+      ? `${["fartovy", "wheel"].includes(kind) ? "вращений" : "партий"} ${formatNumber(entry.rounds)}`
+      : `действий ${formatNumber(entry.actions)}`];
+    if (kind === "dice" && entry.wins + entry.losses === entry.rounds) stats.push(`побед ${formatNumber(entry.wins)}`);
+    if (entry.actions > entry.successes) stats.push(`ошибок ${formatNumber(entry.actions - entry.successes)}`);
+    if (entry.wearables) stats.push(`вещей ${formatNumber(entry.wearables)}`);
+    if (rewards) stats.push(rewards);
+    return `<span><strong>${escapeHtml(entry.dayKey)}</strong> · ${escapeHtml(stats.join(" · "))}</span>`;
   }).join("")}</div>`;
 }
 
+function saveMiniGamePreferences() {
+  const controls = state.miscGameControls || {};
+  $("#misc-games-grid")?.querySelectorAll("input[id], select[id]").forEach((input) => {
+    if (input.id !== "fartovy-auto-spin") controls[input.id] = { value: input.value, checked: input.checked };
+  });
+  delete controls["fartovy-auto-spin"];
+  state.miscGameControls = controls;
+  syncMiniGamePlan(state.miscSelectedGame || "katala");
+  try { writeAccountStorage("pbot.minigames.preferences.v1", JSON.stringify(controls)); } catch (_error) { /* Keep session preferences. */ }
+}
+
+function renderPokerTargets(disabled) {
+  return `<div class="mini-game-targets" aria-label="Целевые комбинации">${MiniGameRules.pokerHands.map((hand, index) => `
+    <label title="${escapeHtml(hand.description)}"><input id="poker-target-${hand.code}" type="checkbox" data-poker-target="${hand.code}" ${index < 6 ? "checked" : ""} ${disabled}><span>${escapeHtml(hand.label)}</span></label>
+  `).join("")}</div>`;
+}
+
+function getSelectedPokerTargets() {
+  return [...document.querySelectorAll("[data-poker-target]:checked")].map((input) => input.dataset.pokerTarget);
+}
+
+function renderPokerGuide(poker) {
+  return `<details data-game-details="guide"><summary>Комбинации и награды</summary><div class="mini-game-guide">${MiniGameRules.pokerHands.map((hand, index) => {
+    const reward = (poker.payouts || []).find((row) => Number(row.row) === index + 1);
+    const payout = reward?.kind === "currency" ? `${CURRENCY_LABELS[reward.currency] || reward.currency} ×${formatNumber(reward.amount)}`
+      : reward?.kind === "weapon" ? `${formatNumber(reward.count)} ${ { poison: "яда", gunshot: "самопалов" }[reward.weapon] || reward.weapon }`
+      : reward?.kind === "clothing" ? reward.clothingId ? `Одежда № ${reward.clothingId}` : "Предмет одежды" : "";
+    return `<div><strong>${escapeHtml(hand.label)}</strong><span>${escapeHtml(hand.description)}</span>${payout ? `<small>${escapeHtml(payout)}</small>` : ""}</div>`;
+  }).join("")}</div></details>`;
+}
+
+function renderDiceGame(games) {
+  const dice = games.dice || {};
+  const disabled = MiniGameRules.automationFor(games.automation, "dice").running ? "disabled" : "";
+  const game = dice.activeGame;
+  const stamp = game ? JSON.stringify([game.gameId, game.seq, game.field]) : "";
+  if (stamp !== state.miscDiceStamp) {
+    state.miscDiceStamp = stamp;
+    state.miscDiceSelection = [];
+  }
+  const record = dice.record?.score ?? (typeof dice.record === "number" ? dice.record : null);
+  const betView = (dice.bets || []).find(b => Number(b.betId) === Number(game?.betId));
+  const selected = state.miscDiceSelection || [];
+  const points = MiniGameRules.scoreDice(selected.map(id => Number(game?.field?.[id])));
+  const total = points + Number(game?.currentPoints || 0);
+  const bet = `<label class="field"><span>${game ? "Следующая ставка" : "Ставка и цель"}</span><select id="dice-bet" ${disabled}>
+    ${(dice.bets || []).map(b => `<option value="${escapeHtml(String(b.betId))}">${formatNumber(b.priceRubles)} ₽ · ${formatNumber(b.target)} очков</option>`).join("")}</select></label>`;
+  const manual = game ? `<div class="game-board game-felt">
+    <strong>${Number(game.currentRound) > 10 ? "Итог" : "Раунд " + formatNumber(game.currentRound || 1) + " / 10"} · ${formatNumber(game.savedPoints)} из ${formatNumber(game.target)}</strong>
+    <div class="mini-dice-table">${Object.entries(game.field || {}).map(([id,value]) => `<button type="button" class="mini-die ${selected.includes(Number(id)) ? "is-selected" : ""}" data-dice-id="${escapeHtml(id)}" aria-pressed="${selected.includes(Number(id))}" aria-label="Кость ${escapeHtml(id)} · ${escapeHtml(String(value))}" ${game.canFinish || !game.dicesDropped ? "disabled" : disabled}>${["", "⚀", "⚁", "⚂", "⚃", "⚄", "⚅"][Number(value)] || "?"}</button>`).join("")}</div>
+    <p>${game.canFinish ? "Можно забрать результат" : `В раунде ${formatNumber(game.currentPoints || 0)} · выбрано +${formatNumber(points)}${total < 300 ? " · до сохранения " + (300 - total) : ""}`}</p>
+  </div>
+  <div class="game-actions">
+    ${game.canFinish ? `<button class="action-button" type="button" data-game-action="dice-finish" ${disabled}>Забрать результат</button>
+       ${!game.dicesDropped && game.currentRound <= 10 ? `<button type="button" class="text-button" data-game-action="dice-risk" ${disabled}>Рискнуть и продолжить</button>` : ""}`
+    : !game.dicesDropped ? `<button class="action-button" type="button" data-game-action="dice-roll" ${disabled}>Бросить кости</button>`
+    : `<button class="text-button" type="button" data-dice-suggest ${disabled}>Подобрать</button>
+       <button class="text-button" type="button" data-game-action="dice-claim" ${points ? disabled : "disabled"}>Оставить и бросить ещё</button>
+       <button class="action-button" type="button" data-game-action="dice-bank" ${total < 300 || !points ? "disabled" : disabled}>Сохранить раунд</button>`}
+  </div>
+  ${game.canFinish || disabled ? "" : `<button type="button" class="text-button" data-game-automation="resume" data-game-kind="dice">Доиграть без новой ставки</button>`}
+  <p class="dice-payout">${escapeHtml(diceRewardsText(betView))}</p>` : `<div class="game-board game-felt"><div class="dice-sign" aria-hidden="true">⚄ ⚂ ⚅</div>
+    <p>Наберите цель за 10 раундов. Сохранить можно от 300 очков.</p></div>
+    <div class="game-actions">${bet}<button class="action-button" type="button" data-game-action="dice-start" data-paid="1" ${disabled}>Начать партию</button></div><p class="dice-payout" data-dice-payout></p>`;
+  return gamePanel(games, "dice", {
+    title: "Кости", sub: [dice.level != null && "Уровень " + formatNumber(dice.level), dice.exp != null && "Опыт " + formatNumber(dice.exp), record != null && "Рекорд " + formatNumber(record)].filter(Boolean).join(" · "),
+    balances: renderMiniGameBalances("dice", dice), manual,
+    extras: diceExtras(dice, disabled),
+    automatic: `${game ? bet : ""}
+      <div class="game-fields">${gameNumber("dice-budget","Бюджет, ₽",100,0,50000,disabled)}${gameNumber("dice-max-games","Партий",10,1,100,disabled)}</div>
+      ${gameNumber("dice-bank-at","Сохранять раунд от",300,300,10000,disabled)}
+      <p>Использует выбранную ставку. Забирает итог без дополнительного риска.</p>`,
+    start: game ? "Продолжить и играть по бюджету" : "Запустить автоплей",
+  });
+}
+
 function renderMiscGames(games) {
-  const last = state.miscGameSession || {};
-  const lastPayload = unwrapMiniGameData(last.data);
-  const katalaSession = String(last.action || "").startsWith("katala-") ? lastPayload : {};
-  const katalaCards = getMiniGameCards(katalaSession);
+  const grid = $("#misc-games-grid");
+  if (!state.miscGameControls) {
+    try { state.miscGameControls = JSON.parse(readAccountStorage("pbot.minigames.preferences.v1") || "{}"); }
+    catch (_error) { state.miscGameControls = {}; }
+  }
+  const controls = state.miscGameControls || {};
+  grid.querySelectorAll("input[id], select[id]").forEach((input) => {
+    controls[input.id] = { value: input.value, checked: input.checked };
+  });
+  delete controls["fartovy-auto-spin"];
+  const detailKey = detail => detail.closest("[data-game-panel]").dataset.gamePanel + ":" + detail.dataset.gameDetails;
+  const openDetails = new Map([...grid.querySelectorAll("[data-game-details]")].map(detail => [detailKey(detail), detail.open]));
+  const focusedId = grid.contains(document.activeElement) ? document.activeElement.id : null;
+  state.miscGameControls = controls;
+  const selectedGame = state.miscSelectedGame ||= (games.wheel?.hasPendingPrize && "wheel")
+    || (games.poker?.handActive && "poker") || (games.dice?.activeGame && "dice")
+    || (games.fartovy?.bonusActive && "fartovy") || (games.automation?.running && games.automation.kind) || "katala";
+  const katala = games.katala || {};
+  const katalaSession = state.miscCardHands.katala || katala.activeHand || katala.activeGame || (katala.handActive ? katala : {});
+  const katalaCards = katala.handActive === false ? [] : getMiniGameCards(katalaSession);
+  const availability = MiniGameRules.katalaAvailability(katala);
+  const katalaFree = Boolean(games.katala && availability.freeAvailable);
+  const katalaFreeHint = katalaFree ? "Бесплатная партия доступна" : availability.nextFreeAt > Date.now()
+    ? `Бесплатно с ${new Date(availability.nextFreeAt).toLocaleString("ru-RU")}` : "Бесплатная партия пока недоступна";
   const pokerState = games.poker || {};
-  const pokerSession = String(last.action || "").startsWith("poker-") ? lastPayload : {};
-  const pokerCards = getMiniGameCards(pokerSession).length > 0
+  if (pokerState.handActive === false) {
+    state.miscCardHands.poker = null;
+    state.miscPokerSelection = [];
+  }
+  if (katala.handActive === false) { state.miscCardHands.katala = null; state.miscKatalaRerolls = 0; }
+  const pokerSession = unwrapMiniGameData(state.miscCardHands.poker);
+  const pokerCards = pokerState.handActive === false ? [] : getMiniGameCards(pokerSession).length > 0
     ? getMiniGameCards(pokerSession)
     : getMiniGameCards(pokerState.activeHand || pokerState);
+  const pokerHand = getMiniGameCards(pokerSession).length ? pokerSession : pokerState.activeHand || pokerState;
+  const combination = MiniGameRules.evaluatePokerHand(pokerCards);
+  const handLabel = MiniGameRules.pokerHands.find(hand => hand.code === combination.code)?.label;
+  const pokerRerolls = Math.max(0, Number(pokerHand.rerollsMax || 0) - Number(pokerHand.rerollsUsed || 0));
   const fartovy = games.fartovy || {};
   const wheel = games.wheel || {};
-  const dailyStats = games.dailyStats || [];
   const automation = games.automation || {};
-  const automationRunning = Boolean(automation.running);
-  const automationKind = automation.kind || "";
   const fartovyAutoSpinEnabled = Boolean(fartovy.autoSpin && fartovy.autoSpin.enabled);
-  const automationDisabled = automationRunning ? "disabled" : "";
-  const fartovyLocked = automationRunning && automationKind === "fartovy";
-  const katalaLocked = automationRunning && automationKind === "katala";
-  const pokerLocked = automationRunning && automationKind === "poker";
-  const wheelLocked = automationRunning && automationKind === "wheel";
+  const fartovyLocked = MiniGameRules.automationFor(automation, "fartovy").running;
+  const katalaLocked = MiniGameRules.automationFor(automation, "katala").running;
+  const pokerLocked = MiniGameRules.automationFor(automation, "poker").running;
+  const wheelLocked = MiniGameRules.automationFor(automation, "wheel").running;
   const fartovyDisabled = fartovyLocked ? "disabled" : "";
-  const katalaDisabled = katalaLocked ? "disabled" : "";
+  const katalaDisabled = katalaLocked || katala.available === false ? "disabled" : "";
   const pokerDisabled = pokerLocked ? "disabled" : "";
   const wheelDisabled = wheelLocked ? "disabled" : "";
   const pokerChips = getMiniGameBalanceValue(pokerState, MINI_GAME_BALANCE_DEFINITIONS.poker[0]);
   const pokerSoap = getMiniGameBalanceValue(pokerState, MINI_GAME_BALANCE_DEFINITIONS.poker[2]);
   const wheelTickets = getMiniGameBalanceValue(wheel, MINI_GAME_BALANCE_DEFINITIONS.wheel[0]);
-  const wheelRewardLabels = {
-    empty: "Пусто", prize: "Приз", ticket_1: "+1 билет", chefir_1: "+1 чифир",
-    gun_1: "+1 самопал", poison_1: "+1 яд", rubles_10: "+10 ₽", paper_12: "+12 бумаги",
-    cigs_3000: "+3 000 папирос", blue_50: "+50 синих спичек", blue_40: "+40 синих спичек",
-    blue_30: "+30 синих спичек", blue_20: "+20 синих спичек", blue_10: "+10 синих спичек",
-    wheel_xp_30: "+30 опыта колеса",
-  };
-
-  $("#misc-games-grid").innerHTML = `
-    <article class="misc-game-card">
-      <div class="misc-game-title"><span>🎰</span><strong>Фартовый</strong></div>
-      <p>Зелёные спички идут на ставки, красные и оранжевые — на сумки с наколками. Бесплатных спинов: ${escapeHtml(formatNumber(fartovy.freeSpins || 0))}.</p>
-      ${renderMiniGameBalances("fartovy", fartovy)}
-      <div class="mini-game-fields">
-        <label>Ставка <input id="fartovy-bet" type="number" min="1" max="10" value="${escapeHtml(String(fartovy.bet || 1))}" ${fartovyDisabled}></label>
-        <label>Лимит игр <input id="fartovy-max-spins" type="number" min="1" max="10000" value="${escapeHtml(String(fartovy.autoSpin?.maxSpins || 100))}" ${fartovyDisabled}></label>
-        <label>Задержка, мс <input id="fartovy-delay" type="number" min="250" max="60000" value="${escapeHtml(String(fartovy.autoSpin?.delayMs || 1000))}" ${fartovyDisabled}></label>
-        <button class="text-button" type="button" data-game-action="fartovy-set-bet" ${fartovyDisabled}>Применить</button>
-        <label>Купить зелёные спички <input id="fartovy-grass-amount" type="number" min="1" max="10000" value="10" ${fartovyDisabled}></label>
-        <button class="text-button" type="button" data-game-action="fartovy-buy-grass" data-paid="1" ${fartovyDisabled}>Купить · ₽</button>
+  const pokerEntry = MiniGameRules.pokerEntry(pokerState);
+  const pendingPrize = Boolean(wheel.hasPendingPrize || wheel.prizePending || wheel.pending);
+  const grass = getMiniGameBalanceValue(fartovy, MINI_GAME_BALANCE_DEFINITIONS.fartovy[0]);
+  const katalaLimit = Number(katalaSession.rerollsMax ?? katala.rerollsMax ?? (katala.level >= 60 ? 2 : katala.level >= 20 ? 1 : 0));
+  const katalaLeft = Math.max(0, katalaLimit - Number(katalaSession.rerollsUsed ?? state.miscKatalaRerolls ?? 0));
+  const canPlayKatala = katalaFree || getMiniGameBalanceValue(katala, MINI_GAME_BALANCE_DEFINITIONS.katala[0]) > 0;
+  const tabs = miniGameTabs(games, selectedGame, {
+    katala: katalaCards.length ? "Идёт партия" : katalaFree ? "Бесплатная партия" : "Партия · 1 ₽",
+    poker: pokerCards.length ? "Раздача открыта" : pokerState.daily?.claimable ? "Доступен Ворон" : "Фишки · " + formatNumber(pokerChips),
+    wheel: pendingPrize ? "Заберите приз" : "Билеты · " + formatNumber(wheelTickets),
+    dice: games.dice?.activeGame?.canFinish ? "Заберите итог" : games.dice?.activeGame ? "Раунд " + (games.dice.activeGame.currentRound || 1) + " / 10" : "Ставок · " + (games.dice?.bets?.length || 0),
+    fartovy: fartovy.bonusActive ? "Бонусная игра" : fartovy.freeSpins ? "Бесплатно · " + formatNumber(fartovy.freeSpins) : "Спички · " + formatNumber(grass),
+  });
+  const cards = gamePanel(games, "katala", {
+    title: "Катала", sub: "Уровень " + formatNumber(katala.level) + (katala.totalPlays != null ? " · партий " + formatNumber(katala.totalPlays) : ""),
+    balances: renderMiniGameBalances("katala", katala),
+    manual: cardsTable(katalaCards, 2, { action: katalaLeft && !katalaLocked ? "katala-reroll" : null },
+      katalaCards.length ? katalaLeft ? "Нажмите карту для пересдачи · осталось " + katalaLeft : "Замены закончились" : katalaFreeHint)
+      + `<div class="game-actions">${katalaCards.length
+        ? `<button type="button" class="action-button" data-game-action="katala-finish" ${katalaDisabled}>Забрать результат</button>`
+        : `<button type="button" class="action-button" data-game-action="katala-start" data-free-only="${katalaFree ? 1 : 0}" data-paid="${katalaFree ? 0 : 1}" ${katalaDisabled} ${canPlayKatala ? "" : "disabled"}>${katalaFree ? "Играть бесплатно" : canPlayKatala ? "Начать · 1 ₽" : "Не хватает рублей"}</button>`}</div>`,
+    extras: '<details data-game-details="rules"><summary>Как выбираются карты</summary><p>Бот оставляет подходящую карту и пересдаёт вторую. С 20 уровня возможна одна замена, с 60 — две.</p></details>',
+    automatic: `<label class="field"><span>Целевая комбинация</span>
+      <select id="katala-targets" ${katalaDisabled}><option value="AA">AA · два туза</option><option value="KK">KK · два короля</option>
+      <option value="QQ">QQ · две дамы</option><option value="AA,KK">AA или KK</option><option value="AA,KK,QQ">AA, KK или QQ</option><option value="AK">AK · туз и король</option></select></label>
+      <div class="game-fields">${gameNumber("katala-max-attempts","Бюджет, ₽",100,0,1000,katalaDisabled)}${gameNumber("katala-delay","Пауза, мс",900,500,60000,katalaDisabled)}</div>
+      <p>Платная партия стоит 1 ₽. При бюджете 0 используем только бесплатную. После совпадения продолжаем до лимита.</p>`,
+    blocker: katalaCards.length ? "Сначала завершите открытую партию" : "",
+    start: "Ловить комбинацию",
+  });
+  const soapAvailable = pokerSoap >= pokerEntry.soapCost && pokerEntry.remaining !== 0;
+  const poker = gamePanel(games, "poker", {
+    title: "Покер", sub: pokerEntry.remaining == null ? "Раздачи за фишки и мыло"
+      : "За мыло сегодня осталось " + formatNumber(pokerEntry.remaining) + " из " + formatNumber(pokerState.entry.soapDailyLimit),
+    balances: renderMiniGameBalances("poker", pokerState),
+    manual: cardsTable(pokerCards, 5, { action: pokerRerolls > 0 && !pokerLocked ? "poker-select" : null, selected: state.miscPokerSelection },
+      pokerCards.length ? [handLabel, !pokerRerolls ? "Замены закончились" : state.miscPokerSelection.length
+        ? "Карта отмечена" : "Выберите карту для замены", pokerRerolls ? "осталось " + pokerRerolls : ""].filter(Boolean).join(" · ")
+        : !soapAvailable && pokerChips < pokerEntry.chipsCost ? "Нет доступных раздач за мыло или фишки" : "Выберите, чем оплатить раздачу")
+      + `<div class="game-actions">${pokerCards.length ? `
+        <button type="button" class="text-button" data-game-action="poker-suggest" ${pokerRerolls <= 0 ? "disabled" : pokerDisabled}>Подобрать замену</button>
+        <button type="button" class="text-button" data-game-action="poker-draw" ${!state.miscPokerSelection.length || pokerLocked || pokerRerolls <= 0 ? "disabled" : ""}>Заменить карту</button>
+        <button type="button" class="action-button" data-game-action="poker-finish" ${pokerDisabled}>Забрать комбинацию</button>` : `
+        <button type="button" class="action-button" data-game-action="poker-chips" data-paid="1" ${pokerChips < pokerEntry.chipsCost || pokerLocked ? "disabled" : ""}>Фишки · ${pokerEntry.chipsCost}</button>
+        <button type="button" class="text-button" data-game-action="poker-soap" data-paid="1" ${soapAvailable ? pokerDisabled : "disabled"}>Мыло · ${pokerEntry.soapCost}</button>`}
+        ${pokerState.daily?.claimable ? `<button type="button" class="text-button" data-game-action="poker-daily" ${pokerDisabled}>Забрать Ворона</button>` : ""}
+      </div>`,
+    extras: renderPokerGuide(pokerState),
+    automatic: `<div class="game-fields">
+        <div>${gameCheck("poker-auto-chips","За фишки",true,pokerDisabled)}${gameNumber("poker-chip-hands","Раздач за фишки",10,0,1000,pokerDisabled)}</div>
+        <div>${gameCheck("poker-auto-soap","За мыло",false,pokerDisabled)}${gameNumber("poker-soap-hands","Раздач за мыло",0,0,1000,pokerDisabled)}</div>
       </div>
-      <div class="button-row compact-actions">
-        <button class="action-button" type="button" data-game-automation="start" data-game-kind="fartovy" ${automationDisabled}>Крутить на всё</button>
-        ${automationRunning && automationKind === "fartovy"
-          ? `<label class="mini-game-check"><input id="fartovy-auto-spin" type="checkbox" ${fartovyAutoSpinEnabled ? "checked" : ""} disabled> Автопрокрут при наличии ставки</label><button class="text-button danger-button" type="button" data-game-automation="stop">Остановить прокрутку</button>`
-          : `<label class="mini-game-check"><input id="fartovy-auto-bonus" type="checkbox" checked ${automationDisabled}> Авторазбор бонуса</label><label class="mini-game-check"><input id="fartovy-auto-spin" type="checkbox" ${fartovyAutoSpinEnabled ? "checked" : ""} ${automationDisabled}> Автопрокрут при наличии ставки</label>`}
+      <details data-game-details="targets"><summary>Цели подбора · <span id="poker-target-count"></span></summary>${renderPokerTargets(pokerDisabled)}</details>
+      ${gameCheck("poker-stop-target","Остановиться при совпадении",false,pokerDisabled)}
+      <details data-game-details="settings"><summary>Замены, пауза и Ворон</summary>
+        <div class="game-fields">${gameNumber("poker-max-draws","Замен за партию",2,0,5,pokerDisabled)}${gameNumber("poker-delay","Пауза, мс",900,500,60000,pokerDisabled)}</div>
+        ${gameCheck("poker-auto-raven","Забирать ежедневную награду",true,pokerDisabled)}
+      </details>`,
+    blocker: pokerCards.length || pokerState.handActive ? "Сначала завершите раздачу" : "",
+    start: "Запустить покер",
+  });
+  const wheelProgress = MiniGameRules.wheelProgress(wheel);
+  const fortune = gamePanel(games, "wheel", {
+    title: "Колесо фортуны", sub: (wheel.wheelLevel != null ? "Уровень " + formatNumber(wheel.wheelLevel) : "")
+      + (wheelProgress ? ` · опыт ${formatNumber(wheelProgress.current)} / ${formatNumber(wheelProgress.target)} · осталось ${formatNumber(wheelProgress.remaining)}` : ""),
+    balances: renderMiniGameBalances("wheel", wheel),
+    manual: wheelTable({ ...wheel, hasPendingPrize: pendingPrize }) + `<div class="game-actions">
+        ${pendingPrize ? `<button class="action-button" type="button" data-game-action="wheel-cash" ${wheelDisabled}>Забрать 500 ₽</button>
+          <button class="text-button" type="button" data-game-action="wheel-risk" ${wheelDisabled}>Играть в напёрстки</button>`
+        : `<button class="action-button" type="button" data-game-action="wheel-spin" ${wheelTickets <= 0 || wheelLocked ? "disabled" : ""}>${wheelTickets > 0 ? "Крутить · 1 билет" : "Нет билетов"}</button>`}
+      </div>`,
+    extras: `${wheel.tattooSet?.setName ? `<details data-game-details="tattoos"><summary>${escapeHtml(wheel.tattooSet.setName)} · ${formatNumber(wheel.tattooSet.setOwned)} / ${formatNumber(wheel.tattooSet.setCount)}</summary>
+      <p class="dice-payout">${escapeHtml(String(wheel.tattooSet.setDescription || "").replace(/\n+/g, "\n"))}</p></details>` : ""}
+      <details data-game-details="buy"><summary>Купить билеты · 10 ₽ за штуку</summary>
+      <div class="game-actions">${gameNumber("wheel-ticket-count","Количество",1,1,425,wheelDisabled)}<button class="text-button" type="button" data-game-action="wheel-buy" data-paid="1" ${wheelDisabled}>Купить</button></div>
+    </details>`,
+    automatic: `${gameNumber("wheel-max-spins","Лимит вращений",25,1,1000,wheelDisabled)}
+      <label class="field"><span>При главном призе</span><select id="wheel-prize-choice" ${wheelDisabled}>
+        <option value="pause">Остановиться и спросить</option><option value="cash">Забирать 500 ₽</option><option value="risk">Играть в напёрстки</option>
+      </select></label><p>Автоплей расходует только билеты. В напёрстках вместо 500 ₽ можно получить другой приз.</p>`,
+    blocker: pendingPrize ? "Сначала решите, как забрать приз" : "", start: "Запустить автоплей",
+  });
+  const slots = gamePanel(games, "fartovy", {
+    title: "Фартовый", sub: "Уровень " + formatNumber(fartovy.level) + (fartovy.expToNextLevel ? " · до следующего " + formatNumber(fartovy.expToNextLevel) + " опыта" : ""),
+    balances: renderMiniGameBalances("fartovy", fartovy),
+    manual: slotsTable(fartovy, fartovyDisabled),
+    extras: `<details data-game-details="buy"><summary>Купить зелёные спички · 1 ₽ за штуку</summary>
+      <div class="game-actions">${gameNumber("fartovy-grass-amount","Количество",10,1,10000,fartovyDisabled)}<button class="text-button" type="button" data-game-action="fartovy-buy-grass" data-paid="1" ${fartovyDisabled}>Купить</button></div>
+    </details>`,
+    automatic: `<div class="game-fields">
+        ${gameNumber("fartovy-bet","Ставка",fartovy.bet || 1,1,10,fartovyDisabled)}
+        ${gameNumber("fartovy-max-spins","Лимит вращений",fartovy.autoSpin?.maxSpins || 100,1,10000,fartovyDisabled)}
       </div>
-      ${renderMiniGameDailyStats(dailyStats, "fartovy")}
-    </article>
-
-    <article class="misc-game-card">
-      <div class="misc-game-title"><span>🃏</span><strong>Катала</strong></div>
-      <p>Уровень ${escapeHtml(formatNumber(games.katala?.level || 0))} · партий ${escapeHtml(formatNumber(games.katala?.totalPlays || 0))}. Нажми карту, которую хочешь пересдать.</p>
-      ${renderMiniGameBalances("katala", games.katala || {})}
-      ${renderPlayingCards(katalaCards, { action: katalaCards.length && !katalaLocked ? "katala-reroll" : null })}
-      <div class="button-row compact-actions">
-        ${katalaCards.length === 0 ? `<button class="action-button" type="button" data-game-action="katala-start" data-paid="1" ${katalaDisabled}>Начать · до 1 ₽</button>` : `<button class="action-button" type="button" data-game-action="katala-finish" ${katalaDisabled}>Забрать результат</button>`}
-        ${automationRunning && automationKind === "katala"
-          ? `<button class="text-button danger-button" type="button" data-game-automation="stop">Остановить автоплей</button>`
-          : `<label>Цель <input id="katala-targets" type="text" value="AA" placeholder="AA, AK, KK" ${automationDisabled}></label><label>Лимит, ₽ <input id="katala-max-attempts" type="number" min="1" max="1000" value="100" ${automationDisabled}></label><label>Задержка, мс <input id="katala-delay" type="number" min="500" max="60000" value="900" ${automationDisabled}></label><button class="text-button" type="button" data-game-automation="start" data-game-kind="katala" ${automationDisabled}>Ловить комбинацию</button>`}
-      </div>
-      ${renderMiniGameDailyStats(dailyStats, "katala")}
-    </article>
-
-    <article class="misc-game-card">
-      <div class="misc-game-title"><span>♠</span><strong>Покер</strong></div>
-      <p>Фишки или мыло запускают партию, розовые спички идут на сумки с наколками. Ежедневный Ворон: ${pokerState.daily?.claimable ? "награду можно забрать" : "пока недоступен"}.</p>
-      ${renderMiniGameBalances("poker", pokerState)}
-      ${renderPlayingCards(pokerCards, { action: pokerCards.length && !pokerLocked ? "poker-select" : null, selected: state.miscPokerSelection })}
-      <div class="button-row compact-actions">
-        ${pokerCards.length === 0 ? `
-          <button class="text-button" type="button" data-game-action="poker-soap" data-paid="1" ${pokerSoap < 5 || pokerLocked ? "disabled" : ""}>Начать · 5 мыла</button>
-          <button class="text-button" type="button" data-game-action="poker-chips" data-paid="1" ${pokerChips <= 0 || pokerLocked ? "disabled" : ""}>Начать · 1 фишка</button>
-        ` : `
-          <button class="text-button" type="button" data-game-action="poker-draw" ${state.miscPokerSelection.length === 0 || pokerLocked ? "disabled" : ""}>Заменить выбранные</button>
-          <button class="action-button" type="button" data-game-action="poker-finish" ${pokerDisabled}>Забрать комбинацию</button>
-        `}
-      </div>
-      <details class="inline-settings">
-        <summary>Автоматика покера</summary>
-        <div class="inline-settings-body">
-          <label class="toggle"><input id="poker-auto-chips" type="checkbox" checked ${automationDisabled}><span>Играть за фишки</span></label>
-          <label class="toggle"><input id="poker-auto-soap" type="checkbox" ${automationDisabled}><span>Играть за мыло</span></label>
-          <label class="toggle"><input id="poker-auto-raven" type="checkbox" checked ${automationDisabled}><span>Забирать ежедневного Ворона при claimable</span></label>
-          <div class="field-grid">
-            <label class="field"><span>Раздач за фишки</span><input id="poker-chip-hands" type="number" min="0" max="1000" value="10" ${automationDisabled}></label>
-            <label class="field"><span>Раздач за мыло</span><input id="poker-soap-hands" type="number" min="0" max="1000" value="0" ${automationDisabled}></label>
-            <label class="field"><span>Целевые комбинации</span><input id="poker-targets" type="text" value="straight,flush,full_house,four_of_a_kind,straight_flush,royal_flush" ${automationDisabled}></label>
-            <label class="field"><span>Макс. замен</span><input id="poker-max-draws" type="number" min="0" max="5" value="1" ${automationDisabled}></label>
-            <label class="field"><span>Задержка, мс</span><input id="poker-delay" type="number" min="500" max="60000" value="900" ${automationDisabled}></label>
-          </div>
-          ${automationRunning && automationKind === "poker"
-            ? `<button class="text-button danger-button" type="button" data-game-automation="stop">Остановить покер</button>`
-            : `<button class="action-button action-button-ghost" type="button" data-game-automation="start" data-game-kind="poker" ${automationDisabled}>Запустить покер</button>`}
-        </div>
-      </details>
-    </article>
-
-    <article class="misc-game-card">
-      <div class="misc-game-title"><span>☸</span><strong>Колесо фортуны</strong></div>
-      <p>Билеты идут на вращения, синие спички — на сумки с наколками. Уровень ${escapeHtml(formatNumber(wheel.wheelLevel || 0))} · банк ${escapeHtml(formatNumber(wheel.jackpotBank || 0))}.</p>
-      ${renderMiniGameBalances("wheel", wheel)}
-      <div class="mini-wheel-grid">${(wheel.slots || []).map((slot) => `<span class="mini-wheel-slot">${escapeHtml(wheelRewardLabels[slot.rewardId] || String(slot.rewardId || "?").replaceAll("_", " "))}</span>`).join("")}</div>
-      <div class="mini-game-fields">
-        <label>Билетов <input id="wheel-ticket-count" type="number" min="1" max="425" value="1" ${wheelDisabled}></label>
-        <button class="text-button" type="button" data-game-action="wheel-buy" data-paid="1" ${wheelDisabled}>Купить · 10 ₽/шт.</button>
-      </div>
-      <div class="button-row compact-actions">
-        <button class="action-button" type="button" data-game-action="wheel-spin" ${wheelTickets <= 0 || wheelLocked ? "disabled" : ""}>Крутить</button>
-        ${wheel.hasPendingPrize ? `<button class="text-button" type="button" data-game-action="wheel-cash" ${wheelDisabled}>Забрать валютой</button><button class="text-button" type="button" data-game-action="wheel-risk" ${wheelDisabled}>Рискнуть призом</button>` : ""}
-        ${automationRunning && automationKind === "wheel"
-          ? `<button class="text-button danger-button" type="button" data-game-automation="stop">Остановить автоплей</button>`
-          : `<label>Лимит спинов <input id="wheel-max-spins" type="number" min="1" max="1000" value="25" ${automationDisabled}></label><button class="text-button" type="button" data-game-automation="start" data-game-kind="wheel" ${automationDisabled}>Автоплей</button>`}
-      </div>
-    </article>
-  `;
+      <button class="text-button" type="button" data-game-action="fartovy-set-bet" ${fartovyDisabled}>Применить ставку и для ручной игры</button>
+      ${gameCheck("fartovy-free-only","Только бесплатные вращения",false,fartovyDisabled)}
+      ${gameCheck("fartovy-auto-bonus","Автоматически открывать бонус",true,fartovyDisabled)}
+      <details data-game-details="settings" ${fartovyAutoSpinEnabled ? "open" : ""}><summary>Пауза и постоянная игра</summary>
+        ${gameNumber("fartovy-delay","Пауза, мс",fartovy.autoSpin?.delayMs || 1000,250,60000,fartovyDisabled)}
+        ${gameCheck("fartovy-auto-spin","Продолжать при пополнении спичек",fartovyAutoSpinEnabled,fartovyDisabled)}
+        <p>При включении бот возобновляет серии автоматически, в том числе после перезапуска. Остановка отключит этот режим.</p>
+      </details>`,
+    start: "Запустить серию",
+  });
+  renderMiniGameGrid(grid, tabs, cards + poker + fortune + renderDiceGame(games) + slots);
+  grid.querySelectorAll("input[id], select[id]").forEach((input) => {
+    if (controls[input.id]) {
+      if (input.tagName !== "SELECT" || [...input.options].some((option) => option.value === controls[input.id].value)) input.value = controls[input.id].value;
+      if (input.type === "checkbox") input.checked = controls[input.id].checked;
+    }
+  });
+  for (const detail of grid.querySelectorAll("[data-game-details]")) {
+    if (openDetails.has(detailKey(detail))) detail.open = openDetails.get(detailKey(detail));
+  }
+  for (const panel of grid.querySelectorAll("[data-game-panel]")) {
+    const kind = panel.dataset.gamePanel;
+    panel.hidden = kind !== selectedGame;
+    const pending = state.miscGamePending.has(kind);
+    panel.setAttribute("aria-busy", String(pending));
+    if (pending) {
+      for (const control of panel.querySelectorAll("input:enabled, select:enabled, button:enabled")) {
+        control.disabled = true;
+        control.dataset.gameBusy = "true";
+      }
+    } else syncMiniGamePlan(kind);
+  }
+  if ($("#poker-target-count")) $("#poker-target-count").textContent = String(getSelectedPokerTargets().length);
+  if (focusedId) document.getElementById(focusedId)?.focus({ preventScroll: true });
   renderMiniGameHistory(games.history || [], automation);
 }
 
@@ -18008,12 +19056,16 @@ function collectionGroupMatchesStatus(group, statusFilter) {
   return true;
 }
 
-function collectionGroupMatchesFilters(group) {
+function readCollectionFilters() {
   const search = wearableCollectionSearchText($("#wearable-collection-search")?.value);
   const bonusFilter = $("#wearable-collection-bonus-filter")?.value || "all";
   const statusFilter = $("#wearable-collection-status-filter")?.value || "all";
   const kindFilter = state.wearableCollectionKindFilter || "all";
+  return { search, bonusFilter, statusFilter, kindFilter, active: Boolean(search || [bonusFilter, statusFilter, kindFilter].some(key => key !== "all")) };
+}
 
+function collectionGroupMatchesFilters(group, filters = readCollectionFilters(), source = "") {
+  const { search, bonusFilter, statusFilter, kindFilter } = filters;
   if (
     kindFilter !== "all"
     && !(group.items || []).some((item) => String(item.type || "") === kindFilter)
@@ -18025,18 +19077,20 @@ function collectionGroupMatchesFilters(group) {
     const haystack = wearableCollectionSearchText([
       group.name,
       group.description,
-      group.sourceLabel,
+      group.sourceLabel, source, ...(group.sourceLabels || []),
+      ...wearableBonusEntries(group.potentialBonuses).map(([key]) => wearableBonusLabel(key)),
       ...(group.items || []).map((item) => `${item.name} ${item.description || ""}`),
     ].join(" "));
-    if (!haystack.includes(search)) {
+    if (!search.split(/\s+/).every(word => haystack.includes(word))) {
       return false;
     }
   }
 
-  if (bonusFilter === "damage" && !["poison", "gunshot", "knife"].some((key) => collectionHasBonus(group, key))) {
+  if (bonusFilter === "damage" && !["poison", "gunshot", "knife", "damage"].some((key) => collectionHasBonus(group, key))) {
     return false;
   }
-  if (["poison", "gunshot", "knife", "maxEnergy"].includes(bonusFilter) && !collectionHasBonus(group, bonusFilter)) {
+  if (["poison", "gunshot", "knife", "maxEnergy", "biceps", "bossAttackLimit", "comboSaveChance"].includes(bonusFilter)
+      && !collectionHasBonus(group, bonusFilter)) {
     return false;
   }
   if (bonusFilter === "visual" && !group.visualOnly) {
@@ -18044,7 +19098,7 @@ function collectionGroupMatchesFilters(group) {
   }
   if (bonusFilter === "other") {
     const otherKeys = Object.entries(group.potentialBonuses || {})
-      .filter(([key, value]) => Number(value) !== 0 && !["poison", "gunshot", "knife", "maxEnergy"].includes(key));
+      .filter(([key, value]) => Number(value) !== 0 && !["poison", "gunshot", "knife", "damage", "maxEnergy"].includes(key));
     if (otherKeys.length === 0) {
       return false;
     }
@@ -18068,6 +19122,9 @@ function renderWearableCollectionMatrix(payload) {
     ["gunshot", "Самопал"],
     ["knife", "Финка"],
     ["maxEnergy", "Энергия"],
+    ["biceps", "Бицуха"],
+    ["bossAttackLimit", "Лимит атак"],
+    ["comboSaveChance", "Сохранение комбо"],
   ];
   target.innerHTML = definitions.map(([key, label]) => {
     const matching = groups.filter((group) => collectionHasBonus(group, key));
@@ -18084,13 +19141,35 @@ function renderWearableCollectionMatrix(payload) {
   }).join("");
 }
 
+function wearableImage(item, mark = "◇") {
+  const image = item.imageUrl;
+  const fallback = item.alternateImageUrl || item.items?.find(piece => piece.imageUrl && piece.imageUrl !== image)?.imageUrl
+    || item.items?.[0]?.alternateImageUrl;
+  if (!image) return `<span aria-hidden="true">${mark}</span>`;
+  return `<img data-collection-preview="${escapeHtml(fallback || "")}" src="${escapeHtml(image)}" alt=""
+    loading="lazy" decoding="async" referrerpolicy="no-referrer"><span hidden aria-hidden="true">${mark}</span>`;
+}
+
+function handleCollectionImageError(event) {
+  const img = event.target;
+  if (!img.matches?.("img[data-collection-preview]")) return;
+  if (img.dataset.collectionPreview) {
+    const alternate = img.dataset.collectionPreview;
+    img.dataset.collectionPreview = "";
+    img.src = alternate;
+  } else {
+    img.hidden = true;
+    if (img.nextElementSibling) img.nextElementSibling.hidden = false;
+  }
+}
+
 function renderWearableSpecials(specials) {
   const target = $("#wearable-collection-specials");
   if (!target) {
     return;
   }
   target.innerHTML = (specials || []).map((item) => {
-    const availability = item.owned
+    const availability = item.owned == null ? buildBadge("нет данных", "neutral") : item.owned
       ? buildBadge("есть в коллекции", "success")
       : buildBadge("не найдено", "neutral");
     const affected = item.id === "keychain" && Number(item.affectedBossCount) > 0
@@ -18099,7 +19178,7 @@ function renderWearableSpecials(specials) {
     return `
       <article class="wearable-special-card ${item.owned ? "is-owned" : ""}" data-special="${escapeHtml(item.id)}">
         <div class="wearable-special-art">
-          ${item.imageUrl ? `<img src="${escapeHtml(item.imageUrl)}" alt="" loading="lazy">` : `<span aria-hidden="true">★</span>`}
+          ${wearableImage(item, "★")}
         </div>
         <div class="wearable-special-copy">
           <div class="wearable-special-title">
@@ -18127,14 +19206,14 @@ function wearableCollectionGroupMarkup(group) {
     >
       <summary>
         <span class="wearable-set-preview">
-          ${group.imageUrl ? `<img src="${escapeHtml(group.imageUrl)}" alt="" loading="lazy">` : `<span aria-hidden="true">◇</span>`}
+          ${wearableImage(group)}
         </span>
         <span class="wearable-set-main">
           <span class="wearable-set-title-line">
             <strong>${escapeHtml(group.name)}</strong>
             ${group.special === "raven" ? `<span class="wearable-rare-label">ОСОБЫЙ</span>` : ""}
           </span>
-          <small>${escapeHtml(wearableCollectionTypeLabel(group.type))} · ${escapeHtml(group.sourceLabel)}</small>
+          <small>${escapeHtml(wearableCollectionTypeLabel(group.type))} · ${escapeHtml(group.sourceLabel)}${group.requiresFullSet && !group.complete ? " · бонус за весь комплект" : ""}</small>
           <span class="wearable-set-bonuses">${renderWearableBonusChips(group.potentialBonuses, "только внешний вид")}</span>
         </span>
         <span class="wearable-set-progress">
@@ -18168,20 +19247,21 @@ function renderWearableCollectionGroupDetail(details) {
       </div>
       <div>
         <span>Уже действует у тебя</span>
-        <div class="wearable-set-bonuses">${renderWearableBonusChips(group.collectedBonuses, "ничего не собрано")}</div>
+        <div class="wearable-set-bonuses">${renderWearableBonusChips(group.collectedBonuses, group.collected ? "нет активного бонуса" : "ничего не собрано")}</div>
       </div>
     </div>
     ${group.description ? `<p class="wearable-set-description">${escapeHtml(group.description)}</p>` : ""}
-    ${(group.sourceLabels || []).length > 1 ? `<p class="wearable-set-description"><strong>Где достаётся:</strong> ${escapeHtml(group.sourceLabels.join(" · "))}</p>` : ""}
+    ${CollectionView.groupTools(group)}
     <div class="wearable-piece-grid">
       ${(group.items || []).map((item) => `
         <article class="wearable-piece ${item.owned ? "is-owned" : "is-missing"}">
           <div class="wearable-piece-art">
-            ${item.imageUrl ? `<img src="${escapeHtml(item.imageUrl)}" alt="" loading="lazy">` : `<span aria-hidden="true">◇</span>`}
+            ${wearableImage(item)}
             <span class="wearable-piece-state" title="${item.owned ? "Есть в коллекции" : "Не собрано"}">${item.owned ? "✓" : "−"}</span>
           </div>
           <strong>${escapeHtml(item.name || group.name)}</strong>
           <small>${item.zone ? `Зона ${escapeHtml(formatNumber(item.zone))}` : escapeHtml(wearableCollectionTypeLabel(item.type))}</small>
+          ${CollectionView.pieceTitle(item)}
           <div class="wearable-piece-bonuses">${renderWearableBonusChips(item.combatStatsBonus, "без бонуса")}</div>
         </article>
       `).join("")}
@@ -18191,11 +19271,12 @@ function renderWearableCollectionGroupDetail(details) {
 }
 
 function renderWearableCategory(category) {
-  const filtered = (category.groups || []).filter(collectionGroupMatchesFilters);
+  const filtered = category.groups || [];
   const bonusGroups = filtered.filter((group) => !group.visualOnly);
   const cosmeticGroups = filtered.filter((group) => group.visualOnly);
   const allBonuses = renderWearableBonusChips(category.totals?.potentialBonuses, "боевых бонусов нет");
-  const collectedBonuses = renderWearableBonusChips(category.totals?.collectedBonuses, "ничего не собрано");
+  const collectedBonuses = renderWearableBonusChips(category.totals?.collectedBonuses,
+    category.totals?.collected ? "нет активного бонуса" : "ничего не собрано");
   const emptyMessage = "По выбранным фильтрам здесь ничего нет.";
 
   return `
@@ -18208,7 +19289,7 @@ function renderWearableCategory(category) {
         </div>
         <div class="wearable-category-counters">
           <strong>${escapeHtml(formatNumber(category.totals?.collected || 0))} / ${escapeHtml(formatNumber(category.totals?.total || 0))}</strong>
-          <span>${escapeHtml(formatNumber(category.totals?.totalSets || 0))} комплектов</span>
+          <span>Комплектов · ${escapeHtml(formatNumber(category.totals?.totalSets || 0))}</span>
         </div>
       </div>
       <div class="wearable-category-total">
@@ -18227,7 +19308,7 @@ function renderWearableCategory(category) {
         </div>
       ` : ""}
       ${cosmeticGroups.length > 0 ? `
-        <details class="wearable-cosmetic-folder">
+        <details class="wearable-cosmetic-folder" ${category.revealMatches ? "open" : ""}>
           <summary>
             <span class="wearable-folder-icon" aria-hidden="true"></span>
             <span><strong>Только внешний вид</strong><small>${escapeHtml(formatNumber(cosmeticGroups.length))} комплектов без боевого бонуса</small></span>
@@ -18263,21 +19344,30 @@ function renderWearableCollectionCategories() {
     state.wearableCollectionCategoryFilter = "all";
   }
   const selectedCategoryId = String(state.wearableCollectionCategoryFilter || "all");
+  const filters = readCollectionFilters();
+  const matches = categories.map(category => CollectionView.filteredCategory(
+    category, (category.groups || []).filter(group => collectionGroupMatchesFilters(group, filters, category.title)),
+    Boolean(filters.search || filters.bonusFilter === "visual"),
+  ));
+  const total = matches.reduce((sum, category) => sum + category.groups.length, 0);
   const categoryFilters = [
-    {
-      id: "all",
-      title: "Все",
-      total: payload.totals?.total || 0,
-    },
-    ...categories.map((category) => ({
+    { id: "all", title: "Все", total },
+    ...matches.map(category => ({
       id: String(category.id),
       title: category.title,
-      total: category.totals?.total || 0,
+      total: category.groups.length,
     })),
   ];
-  const visibleCategories = selectedCategoryId === "all"
-    ? categories
-    : categories.filter((category) => String(category.id) === selectedCategoryId);
+  const visibleCategories = matches.filter(category => category.groups.length
+    && (selectedCategoryId === "all" || String(category.id) === selectedCategoryId));
+  const groups = visibleCategories.flatMap(category => category.groups);
+  const remaining = groups.reduce((sum, group) => sum + Math.max(0, Number(group.total || 0) - Number(group.collected || 0)), 0);
+  $("#wearable-collection-count").textContent = groups.length
+    ? `Комплектов: ${formatNumber(groups.length)} · недостающих вещей: ${formatNumber(remaining)}`
+    : total > 0 ? `Здесь нет совпадений. В других источниках · ${formatNumber(total)}` : "Подходящих комплектов нет";
+  $("#wearable-collection-reset").disabled = !filters.active && selectedCategoryId === "all";
+  const expanded = new Map([...categoryTarget.querySelectorAll("details[data-collection-group-key][open]")]
+    .map(node => [node.dataset.collectionGroupKey, node.querySelector("[data-show-missing]")?.checked]));
 
   navTarget.innerHTML = categoryFilters.map((category) => `
     <button
@@ -18291,6 +19381,15 @@ function renderWearableCollectionCategories() {
     </button>
   `).join("");
   categoryTarget.innerHTML = visibleCategories.map(renderWearableCategory).join("");
+  for (const details of categoryTarget.querySelectorAll("details[data-collection-group-key]")) {
+    if (expanded.has(details.dataset.collectionGroupKey)) {
+      const folder = details.closest(".wearable-cosmetic-folder");
+      if (folder) folder.open = true;
+      details.open = true;
+      renderWearableCollectionGroupDetail(details);
+      if (expanded.get(details.dataset.collectionGroupKey)) details.querySelector("[data-show-missing]")?.click();
+    }
+  }
 }
 
 function handleWearableCollectionCategoryNavClick(event) {
@@ -18318,7 +19417,7 @@ function renderWearableCollectionDashboard(payload) {
     <div class="wearable-owned-bonus-card">
       <div class="wearable-owned-bonus-copy">
         <strong>Собранные вещи дают</strong>
-        <span>Сумма только тех предметов и наколок, которые уже есть у тебя</span>
+        <span>Учтены активные бонусы. Некоторые требуют полного комплекта.</span>
       </div>
       <div class="wearable-set-bonuses">
         ${renderWearableBonusChips(totals.collectedBonuses, "собранных боевых бонусов пока нет")}
@@ -18335,10 +19434,16 @@ function renderWearableCollectionDashboard(payload) {
     </div>
   `);
   renderWearableSpecials(payload.specials || []);
+  CollectionView.renderCameras();
   renderWearableCollectionMatrix(payload);
   const updated = payload.catalogGeneratedAt || payload.generatedAt;
   $("#wearable-collection-updated").textContent = updated ? `Каталог: ${formatDate(updated)}` : "";
-  $("#wearable-collection-status").hidden = true;
+  const notices = [
+    payload.outdated && "Каталог не обновился. Показана сохранённая версия.",
+    payload.inventoryOutdated && "Инвентарь временно недоступен. Показаны последние данные этого аккаунта.",
+  ].filter(Boolean);
+  $("#wearable-collection-status").textContent = notices.join(" ");
+  $("#wearable-collection-status").hidden = !notices.length;
   renderWearableCollectionCategories();
 }
 
@@ -18353,7 +19458,12 @@ function scheduleWearableCollectionRender() {
 }
 
 async function handleWearableCollectionDashboard(options = {}) {
+  const account = friendAccountId();
+  const request = (state.collectionRequest || 0) + 1;
+  state.collectionRequest = request;
   const button = $("#wearable-collection-refresh");
+  const inventory = $("#wearable-collection-inventory");
+  inventory.disabled = true;
   const status = $("#wearable-collection-status");
   const forceRefresh = Boolean(options.forceRefresh);
   if (button) {
@@ -18368,11 +19478,13 @@ async function handleWearableCollectionDashboard(options = {}) {
   }
 
   try {
-    const payload = await apiRequest("GET", `/api/collection/dashboard${forceRefresh ? "?refresh=1" : ""}`);
+    const payload = await apiRequest("GET", `/api/collection/dashboard${forceRefresh ? "?refresh=1" : ""}`, undefined, { timeoutMs: 120000 });
+    if (account !== friendAccountId() || String(payload.selfUserId) !== account || state.collectionRequest !== request) return null;
     renderWearableCollectionDashboard(payload);
     appendLog("Коллекция вещей", `${formatNumber(payload.totals?.total || 0)} предметов · ${formatNumber(payload.totals?.bonusSets || 0)} комплектов с бонусом`);
     return payload;
   } catch (error) {
+    if (account !== friendAccountId() || state.collectionRequest !== request) return null;
     if (status) {
       status.hidden = false;
       status.textContent = `Не удалось загрузить каталог: ${error.message || String(error)}`;
@@ -18380,7 +19492,8 @@ async function handleWearableCollectionDashboard(options = {}) {
     appendLog("Коллекция вещей", error.message || String(error));
     return null;
   } finally {
-    if (button) {
+    if (button && state.collectionRequest === request) {
+      inventory.disabled = false;
       button.disabled = false;
       button.textContent = "Обновить каталог";
     }
@@ -18420,10 +19533,11 @@ function lootRewardItemMarkup(item) {
   const image = item?.image
     || (item?.type === "currency" ? CURRENCY_ICON_URLS[item.id] : null)
     || (item?.type === "weapon" ? BOSS_WEAPON_ICON_URLS[item.id] : null);
+  const stat = BOSS_WEAPON_LABELS[item?.tattooStat];
   const bonus = item?.tattooTotalBonus !== null && item?.tattooTotalBonus !== undefined
-    ? ` · бонус ${formatNumber(item.tattooTotalBonus)}`
+    ? ` · весь комплект +${formatNumber(item.tattooTotalBonus)}${stat ? " · " + stat : ""}`
     : "";
-  const details = item?.setName || item?.bossTitle || item?.description || "";
+  const details = bonus ? "" : item?.setName || (item?.type === "key" ? "" : item?.bossTitle) || item?.description || "";
   return `
     <span class="loot-reward-chip ${item?.type === "clothing" || item?.type === "tattoo" ? "is-special" : ""}">
       ${image ? `<img src="${escapeHtml(image)}" alt="" loading="lazy">` : ""}
@@ -18480,6 +19594,10 @@ function renderLootRewardGroups(rewards, options = {}) {
     return `<div class="loot-reward-empty">${escapeHtml(options.empty || "Содержимое пока не получено.")}</div>`;
   }
 
+  if (options.rareFirst) {
+    const rare = key => key === "tattoos" || key === "clothing";
+    groups.sort((left, right) => Number(rare(right.key)) - Number(rare(left.key)));
+  }
   return groups.map(lootRewardGroupMarkup).join("");
 }
 
@@ -18625,6 +19743,13 @@ function bagImageUrl(bag) {
 }
 
 function bagCurrencyMeta(bag) {
+  if (bag?.family === "games") {
+    const labels = {
+      pink_matches: "розовых", blue_matches: "синих", black_matches: "чёрных",
+      red_matches: "красных", orange_matches: "оранжевых",
+    };
+    return { label: `${labels[bag.currency]} спичек`, iconUrl: CURRENCY_ICON_URLS[bag.currency] };
+  }
   if (bag?.family === "brigade") {
     return {
       label: "повязок",
@@ -18644,12 +19769,47 @@ function brigadeArmbandSummary(balances) {
     }));
 }
 
-function selectDefaultZarubaBagMode(payload) {
-  const groups = Array.isArray(payload?.zaruba?.groups) ? payload.zaruba.groups : [];
-  if (groups.some((group) => group.mode === state.bagsZarubaMode && group.bags?.length > 0)) return;
-  state.bagsZarubaMode = groups.find((group) => group.bags?.some((bag) => bag.canOpen))?.mode
-    || groups.find((group) => group.bags?.length > 0)?.mode
-    || "pacan";
+function selectBagMode(groups, current) {
+  if (groups.some(group => group.mode === current)) return current;
+  return groups.find((group) => group.bags?.some((bag) => bag.canOpen))?.mode
+    || groups.find(group => group.bags?.some(bag => bag.unlocked && !bag.completed))?.mode
+    || groups[0]?.mode || null;
+}
+
+function renderGameBagSummary(groups) {
+  const ready = groups.flatMap(group => group.bags).filter(bag => bag.canOpen).length;
+  return groups.map(group => Object.entries(group.balances).map(([key, amount]) => `
+    <article class="bags-summary-item bags-balance-card">
+      <img src="${escapeHtml(CURRENCY_ICON_URLS[key])}" alt="">
+      <div><small>${escapeHtml(CURRENCY_LABELS[key])}</small>
+        <strong>${amount == null ? "—" : formatNumber(amount)}</strong><em>${escapeHtml(group.label)}</em></div>
+    </article>`).join("")).join("") + `
+    <article class="bags-summary-item bags-ready-card">
+      <span aria-hidden="true">✓</span>
+      <div><small>Можно открыть</small><strong>${formatNumber(ready)}</strong><em>во всех играх</em></div>
+    </article>`;
+}
+
+function gameBagArt(bag) {
+  const sign = { poker: "♠", wheel: "✷", dice: "⚄", fartovy: "777" }[bag.mode];
+  return `<div class="game-bag-art" data-matches="${escapeHtml(bag.currency)}" aria-hidden="true">
+    <svg viewBox="0 0 80 70" fill="none" stroke="currentColor" stroke-width="3" stroke-linejoin="round">
+      <path d="M27 19v-7q0-5 5-5h16q5 0 5 5v7"/>
+      <rect x="5" y="18" width="70" height="46" rx="8" fill="currentColor" fill-opacity=".09"/>
+      <path d="M6 32h68M17 18v46m46-46v46" opacity=".55"/>
+      <path d="M13 29h8v8h-8zM59 29h8v8h-8z" fill="currentColor"/>
+      <text x="40" y="54" text-anchor="middle" fill="currentColor" stroke="none" font-weight="800" font-size="${bag.mode === "fartovy" ? 16 : 24}">${sign}</text>
+    </svg>
+  </div>`;
+}
+
+function gameBagProgress(bag) {
+  const balance = bag.balance == null ? "—" : formatNumber(bag.balance);
+  const percent = Math.min(100, 100 * (bag.balance || 0) / bag.cost);
+  return `<div class="bag-card-progress">
+    <span><b>${escapeHtml(CURRENCY_LABELS[bag.currency])}</b><em>${balance} / ${formatNumber(bag.cost)}</em></span>
+    <div class="loot-progress-track"><span style="width:${percent}%"></span></div>
+  </div>`;
 }
 
 function renderBagReward() {
@@ -18663,11 +19823,11 @@ function renderBagReward() {
   }
   const visual = reward.imageUrl
     ? `<img src="${escapeHtml(reward.imageUrl)}" alt="" loading="lazy" onerror="this.hidden=true">`
-    : `<span aria-hidden="true">${reward.kind === "exchange" ? "◆" : "✓"}</span>`;
+    : `<span aria-hidden="true">${reward.kind === "error" ? "!" : reward.kind === "exchange" ? "◆" : "✓"}</span>`;
   target.innerHTML = `
     <div class="bags-last-reward-art">${visual}</div>
     <div>
-      <span>${reward.kind === "exchange" ? "ПЕРЕПЛАВКА ГОТОВА" : "ПОЛУЧЕНО"}</span>
+      <span>${reward.kind === "error" ? "ПРОВЕРЬТЕ СОСТОЯНИЕ" : reward.kind === "exchange" ? "ПЕРЕПЛАВКА ГОТОВА" : "ПОЛУЧЕНО"}</span>
       <strong>${escapeHtml(reward.title || "Новая вещь")}</strong>
       <small>${escapeHtml(reward.subtitle || "Баланс и прогресс уже обновлены.")}</small>
     </div>
@@ -18675,18 +19835,36 @@ function renderBagReward() {
   `;
 }
 
+function renderBagFamilies(payload) {
+  document.querySelectorAll("[data-bags-family]").forEach((button) => {
+    const active = button.dataset.bagsFamily === state.bagsFamily;
+    button.classList.toggle("is-active", active);
+    button.setAttribute("aria-selected", String(active));
+    if (button.dataset.bagsFamily === "brigade") {
+      button.disabled = payload?.brigade?.available === false;
+      button.title = button.disabled ? "Игра не вернула бригадные сумки." : "";
+    }
+  });
+}
+
 function renderBagsDashboard(payload) {
   state.bagsDashboard = payload;
-  selectDefaultZarubaBagMode(payload);
+  const games = state.bagsFamily === "games";
   const exchange = payload.exchange || {};
   const zarubaGroups = Array.isArray(payload.zaruba?.groups) ? payload.zaruba.groups : [];
+  const groups = games ? payload.games?.groups || [] : zarubaGroups;
+  const modeKey = games ? "bagsGameMode" : "bagsZarubaMode";
+  state[modeKey] = selectBagMode(groups, state[modeKey]);
   const brigadeBags = Array.isArray(payload.brigade?.bags) ? payload.brigade.bags : [];
   const allZarubaBags = zarubaGroups.flatMap((group) => group.bags || []);
   const openableZaruba = allZarubaBags.filter((bag) => bag.canOpen).length;
   const openableBrigade = brigadeBags.filter((bag) => bag.canOpen).length;
   const armbands = brigadeArmbandSummary(payload.brigade?.balances);
   const summary = $("#bags-summary");
-  if (summary) {
+  summary.classList.toggle("is-games", games);
+  if (games) {
+    summary.innerHTML = renderGameBagSummary(groups);
+  } else {
     const standardSummary = `
       <article class="bags-summary-item bags-balance-card">
         <img src="${escapeHtml(CURRENCY_ICON_URLS.signet)}" alt="">
@@ -18734,30 +19912,23 @@ function renderBagsDashboard(payload) {
   $("#bags-updated").textContent = payload.generatedAt
     ? `обновлено ${formatDate(payload.generatedAt)}`
     : "обновлено";
-  document.querySelectorAll("[data-bags-family]").forEach((button) => {
-    const active = button.dataset.bagsFamily === state.bagsFamily;
-    button.classList.toggle("is-active", active);
-    button.setAttribute("aria-selected", String(active));
-    if (button.dataset.bagsFamily === "brigade") {
-      button.disabled = payload.brigade?.available === false;
-      button.title = button.disabled ? "На аккаунте нет бригады." : "";
-    }
-  });
+  renderBagFamilies(payload);
 
-  const modeSwitch = $("#bags-zaruba-mode-switch");
-  modeSwitch.hidden = state.bagsFamily !== "zaruba";
-  modeSwitch.innerHTML = zarubaGroups.map((group) => {
-    const active = group.mode === state.bagsZarubaMode;
+  const modeSwitch = $("#bags-mode-switch");
+  modeSwitch.hidden = state.bagsFamily === "brigade";
+  modeSwitch.innerHTML = groups.map((group) => {
+    const active = group.mode === state[modeKey];
     const canOpen = (group.bags || []).filter((bag) => bag.canOpen).length;
     return `<button type="button" class="${active ? "is-active" : ""}" data-bags-mode="${escapeHtml(group.mode)}" aria-pressed="${active}">${escapeHtml(group.label)}${canOpen ? `<b>${canOpen}</b>` : ""}</button>`;
   }).join("");
 
-  const selectedGroup = zarubaGroups.find((group) => group.mode === state.bagsZarubaMode);
+  const selectedGroup = groups.find((group) => group.mode === state[modeKey]);
   const bags = state.bagsFamily === "brigade" ? brigadeBags : selectedGroup?.bags || [];
+  const readyOnly = $("#bags-ready-only").checked;
   const visibleBags = [...bags].sort((left, right) => {
     const priority = (bag) => bag.canOpen ? 0 : bag.unlocked && !bag.completed ? 1 : bag.completed ? 2 : 3;
     return priority(left) - priority(right);
-  });
+  }).filter(bag => !readyOnly || bag.canOpen);
   const listTitle = $("#bags-list-title");
   const listCount = $("#bags-list-count");
   if (listTitle) {
@@ -18767,11 +19938,17 @@ function renderBagsDashboard(payload) {
   }
   if (listCount) {
     const openableCount = bags.filter((bag) => bag.canOpen).length;
-    listCount.textContent = `${formatNumber(bags.length)} ${russianPlural(bags.length, "сумка", "сумки", "сумок")} · ${formatNumber(openableCount)} ${openableCount === 1 ? "доступна" : "доступно"}`;
+    const dice = games && selectedGroup?.mode === "dice";
+    const unit = dice ? russianPlural(bags.length, "сундук", "сундука", "сундуков")
+      : russianPlural(bags.length, "сумка", "сумки", "сумок");
+    listCount.textContent = `${formatNumber(bags.length)} ${unit} · доступно ${formatNumber(openableCount)}`;
     listCount.className = openableCount > 0 ? "badge" : "badge badge-neutral";
   }
   const list = $("#bags-list");
-  if (state.bagsFamily === "brigade" && payload.brigade?.available === false) {
+  const expanded = new Set([...list.querySelectorAll(".bag-sets-details[open]")].map(node => node.closest("[data-bag-key]")?.dataset.bagKey));
+  if (games && selectedGroup?.issue && (!bags.length || readyOnly || bags.every(bag => bag.balance === null))) {
+    list.innerHTML = `<div class="bags-empty-state"><strong>${escapeHtml(selectedGroup.label)}</strong><span>${escapeHtml(selectedGroup.issue)}</span></div>`;
+  } else if (state.bagsFamily === "brigade" && payload.brigade?.available === false) {
     list.innerHTML = `<div class="bags-empty-state"><strong>Бригадные сумки недоступны</strong><span>Аккаунт не состоит в бригаде или игра пока не вернула её состояние.</span></div>`;
   } else {
     list.innerHTML = visibleBags.map((bag) => {
@@ -18781,32 +19958,35 @@ function renderBagsDashboard(payload) {
         : 0;
       const currency = bagCurrencyMeta(bag);
       const shortfall = Math.max(0, Number(bag.cost || 0) - Number(bag.balance || 0));
-      const status = bag.completed
-        ? "Комплект собран"
-        : !bag.unlocked
-          ? "Пока закрыта"
-          : shortfall > 0
-            ? `Не хватает ${formatNumber(shortfall)}`
-            : "Можно открыть";
+      const status = bag.canOpen ? "Можно открыть"
+        : bag.completed ? "Комплект собран"
+        : !bag.unlocked ? bag.lockReason || "Пока закрыта"
+        : games && shortfall > 0 ? `Ещё ${formatNumber(shortfall)} ${russianPlural(shortfall, "спичка", "спички", "спичек")}`
+        : shortfall > 0 ? `Не хватает ${formatNumber(shortfall)} ${currency.label}`
+        : "Недоступно";
+      const key = JSON.stringify([bag.family, bag.mode, bag.bagId]);
       const sets = Array.isArray(bag.sets) ? bag.sets : [];
       return `
-        <article class="bag-card ${bag.canOpen ? "is-openable" : ""} ${bag.completed ? "is-complete" : ""} ${!bag.unlocked ? "is-locked" : ""}">
+        <article data-bag-key="${escapeHtml(key)}" class="bag-card ${bag.canOpen ? "is-openable" : ""} ${bag.completed ? "is-complete" : ""} ${!bag.unlocked ? "is-locked" : ""}">
           <div class="bag-card-main">
-            <div class="bag-card-art"><img src="${escapeHtml(bagImageUrl(bag))}" alt="" loading="lazy"></div>
+            <div class="bag-card-art">${games ? gameBagArt(bag) : `<img src="${escapeHtml(bagImageUrl(bag))}" alt="" loading="lazy">`}</div>
             <div class="bag-card-copy">
               <div class="bag-card-title"><strong>${escapeHtml(bag.title)}</strong>${buildBadge(status, bag.canOpen ? "success" : "neutral")}</div>
-              <div class="bag-card-progress">
+              ${games ? gameBagProgress(bag) : `<div class="bag-card-progress">
                 <span><b>Прогресс вещей</b><em>${formatNumber(progress.collected || 0)} / ${formatNumber(progress.total || 0)}</em></span>
                 <div class="loot-progress-track"><span style="width:${percent}%"></span></div>
               </div>
-              <details class="bag-sets-details">
-                <summary>${formatNumber(sets.length)} комплектов · осталось ${formatNumber(progress.remaining || 0)} вещей</summary>
-                <div>${sets.map((set) => `<span><b>${escapeHtml(set.setName)}</b><em>${formatNumber(set.collected)} / ${formatNumber(set.total)}</em></span>`).join("")}</div>
-              </details>
+              <details class="bag-sets-details" ${expanded.has(key) ? "open" : ""}>
+                <summary>Комплекты и бонусы · ${formatNumber(sets.length)}</summary>
+                <div>${sets.map(set => `<span>
+                  <b>${escapeHtml(set.setName)}</b><em>${formatNumber(set.collected)} / ${formatNumber(set.total)}</em>
+                  <small>${escapeHtml(bagSetBonus(set))}</small>
+                </span>`).join("")}</div>
+              </details>`}
             </div>
           </div>
           <div class="bag-card-action">
-            <div class="bag-card-cost" title="Доступно: ${formatNumber(bag.balance || 0)}">
+            <div class="bag-card-cost" ${bag.balance == null ? 'title="Баланс неизвестен"' : `title="Доступно: ${formatNumber(bag.balance)}"`}>
               <img src="${escapeHtml(currency.iconUrl)}" alt="">
               <span><small>Цена открытия</small><strong>${formatNumber(bag.cost || 0)} ${escapeHtml(currency.label)}</strong></span>
             </div>
@@ -18817,27 +19997,58 @@ function renderBagsDashboard(payload) {
               data-bag-family="${escapeHtml(bag.family)}"
               data-bag-mode="${escapeHtml(bag.mode || "")}"
               data-bag-id="${escapeHtml(bag.bagId)}"
-              ${bag.canOpen ? "" : "disabled"}
-            >${bag.canOpen ? "Открыть сумку" : bag.completed ? "Собрано" : !bag.unlocked ? "Закрыто" : `Не хватает ${formatNumber(shortfall)}`}</button>
+              ${bag.canOpen && !state.bagsActionPending ? "" : "disabled"}
+            >${bag.completed ? "Собрано" : bag.mode === "dice" ? "Открыть сундук" : !bag.unlocked ? "Закрыта" : "Открыть сумку"}</button>
           </div>
         </article>
       `;
-    }).join("") || `<div class="bags-empty-state"><strong>Сумок пока нет</strong><span>Обновите раздел чуть позже.</span></div>`;
+    }).join("") || (readyOnly && bags.length
+      ? '<div class="bags-empty-state"><strong>Сейчас нечего открывать</strong><button type="button" class="text-button" data-bags-show-all>Показать все сумки категории</button></div>'
+      : `<div class="bags-empty-state"><strong>Сумок пока нет</strong><span>Обновите раздел чуть позже.</span></div>`);
   }
 
+  if (games) {
+    renderBagReward();
+    return;
+  }
   const forgeButton = $("#bags-forge-button");
-  const orePerSignet = Number(exchange.orePerSignet || 15);
-  $("#bags-forge-title").textContent = `${formatNumber(orePerSignet)} руды → 1 печатка`;
-  const availableExchanges = Number(exchange.availableExchanges || 0);
-  $("#bags-forge-status").textContent = exchange.canExchange
-    ? `Хватит на ${formatNumber(availableExchanges)} ${russianPlural(availableExchanges, "переплавку", "переплавки", "переплавок")} · сейчас ${formatNumber(exchange.ore || 0)} руды.`
-    : `Нужно ещё ${formatNumber(Math.max(0, orePerSignet - Number(exchange.ore || 0)))} руды.`;
-  forgeButton.disabled = !exchange.canExchange;
-  forgeButton.textContent = exchange.canExchange ? `Переплавить ${formatNumber(orePerSignet)}` : "Недостаточно руды";
+  const orePerSignet = Number(exchange.orePerSignet);
+  $("#bags-forge-title").textContent = orePerSignet > 0 ? `${formatNumber(orePerSignet)} руды → 1 печатка` : "Курс неизвестен";
+  const ore = exchange.ore == null ? null : Number(exchange.ore);
+  const known = orePerSignet > 0 && typeof exchange.canExchange === "boolean" && Number.isFinite(ore);
+  const availableExchanges = Number(exchange.availableExchanges ?? Math.floor(ore / orePerSignet));
+  const canForge = known && exchange.canExchange && ore >= orePerSignet;
+  const needOre = known && ore < orePerSignet;
+  $("#bags-forge-status").textContent = canForge
+    ? `Хватит на ${formatNumber(availableExchanges)} ${russianPlural(availableExchanges, "переплавку", "переплавки", "переплавок")} · сейчас ${formatNumber(ore)} руды.`
+    : needOre ? `Нужно ещё ${formatNumber(orePerSignet - ore)} руды.` : "Обновите данные переплавки.";
+  forgeButton.disabled = !canForge || state.bagsActionPending;
+  forgeButton.textContent = canForge ? `Переплавить ${formatNumber(orePerSignet)}` : needOre ? "Недостаточно руды" : "Нет данных";
   renderBagReward();
 }
 
+function bagSetBonus(set) {
+  const bonuses = wearableBonusEntries(set.bonuses);
+  return bonuses.map(([key, amount]) => `+${formatNumber(amount)}${key === "comboSaveChance" ? "%" : ""} ${wearableBonusLabel(key)}`)
+    .join(" · ") || set.boostText || "";
+}
+
 function bagRewardFromAction(result) {
+  if (result?.bag?.family === "games") {
+    const items = collectMiniGameJournalRewardItems(result.history);
+    const wearable = items.find(item => item.type === "tattoo" || item.type === "clothing");
+    const title = items.map(item => item.type === "tattoo" || item.type === "clothing"
+      ? item.label : `${item.label} +${formatNumber(item.amount)}`).join(" · ");
+    const balance = result.group?.balances?.[result.bag.currency];
+    const after = balance == null ? "Обновите баланс спичек"
+      : `${CURRENCY_LABELS[result.bag.currency]} ${formatNumber(result.bag.balance)} → ${formatNumber(balance)}`;
+    return {
+      kind: "bag",
+      title: title || describeMiniGameOutcome(result.history),
+      subtitle: `${result.bag.title} · ${after}${result.history?.historyUnavailable ? " · Не удалось сохранить историю" : ""}`,
+      imageUrl: wearable?.imageUrl || items[0]?.imageUrl || "",
+    };
+  }
   const response = result?.result || {};
   const granted = response.granted || response.reward || {};
   const tattoo = granted.tattoo || granted.item || {};
@@ -18852,40 +20063,82 @@ function bagRewardFromAction(result) {
   };
 }
 
-async function handleBagsDashboard(options = {}) {
-  if (state.bagsRefreshRunning) return state.bagsDashboard;
-  state.bagsRefreshRunning = true;
+function selectBagsFamily(family) {
+  if (state.bagsActionPending) return;
+  const changeSource = (state.bagsFamily === "games") !== (family === "games");
+  state.bagsFamily = family;
+  if (!changeSource && state.bagsDashboard) {
+    renderBagsDashboard(state.bagsDashboard);
+    return;
+  }
+  if (changeSource) {
+    state.bagsRefreshRequest++;
+    state.bagsRefreshPromise = null;
+    state.bagsDashboard = null;
+    state.bagsLastReward = null;
+    renderBagReward();
+    $("#bags-summary").replaceChildren();
+    $("#bags-mode-switch").hidden = true;
+    $("#bags-list-title").textContent = family === "games" ? "Азартные активности"
+      : family === "brigade" ? "Бригадные сумки" : "Зарубские сумки";
+    $("#bags-list-count").textContent = "";
+    $("#bags-list").innerHTML = '<p class="inline-note">Загружаю сумки…</p>';
+    $("#bags-updated").textContent = "Обновляю…";
+    renderBagFamilies(null);
+  }
+  void handleBagsDashboard({ silent: true });
+}
+
+function handleBagsDashboard(options = {}) {
+  if (state.bagsActionPending) return state.bagsDashboard;
+  if (state.bagsRefreshPromise) return state.bagsRefreshPromise;
+  const running = refreshBagsDashboard(options);
+  state.bagsRefreshPromise = running;
+  return running.finally(() => {
+    if (state.bagsRefreshPromise === running) state.bagsRefreshPromise = null;
+  });
+}
+
+async function refreshBagsDashboard(options) {
+  const request = ++state.bagsRefreshRequest;
+  const games = state.bagsFamily === "games";
   if (!options.silent) setServerStatus("обновляем сумки", "busy");
   try {
-    const payload = await apiRequest("GET", "/api/misc/bags");
+    const payload = await apiRequest("GET", games ? "/api/misc/bags?family=games" : "/api/misc/bags");
+    if (request !== state.bagsRefreshRequest) return state.bagsDashboard || state.bagsRefreshPromise;
+    if (games && !payload.games?.groups) throw new Error("Перезапустите сервер Pbot для загрузки игровых сумок.");
+    if (games && String(payload.selfUserId) !== friendAccountId()) throw new Error("Сменился аккаунт. Обновите страницу.");
     renderBagsDashboard(payload);
     if (!options.silent) setServerStatus("ready", "ok");
     return payload;
   } catch (error) {
+    if (request !== state.bagsRefreshRequest) return state.bagsDashboard || state.bagsRefreshPromise;
     if (!options.silent) appendDiagnosticError("misc", error);
+    $("#bags-updated").textContent = "Не удалось обновить";
     const list = $("#bags-list");
     if (list && !state.bagsDashboard) {
       list.innerHTML = `<div class="bags-empty-state"><strong>Не удалось загрузить сумки</strong><span>${escapeHtml(formatUserFacingError(error) || "Повторите обновление.")}</span></div>`;
     }
     return null;
-  } finally {
-    state.bagsRefreshRunning = false;
   }
 }
 
 async function handleBagOpen(button) {
-  if (!state.bagsDashboard || !button) return;
+  if (!state.bagsDashboard || !button || button.disabled || state.bagsActionPending) return;
   const family = button.dataset.bagFamily;
   const mode = button.dataset.bagMode || null;
   const bagId = button.dataset.bagId;
+  if (family !== state.bagsFamily) return;
+  const games = family === "games";
   const bags = family === "brigade"
     ? state.bagsDashboard.brigade?.bags || []
-    : (state.bagsDashboard.zaruba?.groups || []).flatMap((group) => group.bags || []);
-  const bag = bags.find((entry) => entry.bagId === bagId && (family === "brigade" || entry.mode === mode));
-  if (!bag) return;
+    : (state.bagsDashboard[family]?.groups || []).flatMap((group) => group.bags || []);
+  const bag = bags.find(entry => String(entry.bagId) === bagId && (family === "brigade" || String(entry.mode) === mode));
+  if (!bag?.canOpen) return;
   const currency = bagCurrencyMeta(bag);
   if (!window.confirm(`Открыть «${bag.title}» за ${formatNumber(bag.cost)} ${currency.label}?`)) return;
-  const originalLabel = button.textContent;
+  state.bagsActionPending = true;
+  const request = ++state.bagsRefreshRequest;
   button.disabled = true;
   button.textContent = "Открываю…";
   try {
@@ -18895,9 +20148,23 @@ async function handleBagOpen(button) {
       mode,
       bagId,
       confirmed: true,
-      expectedStateVersion: state.bagsDashboard.stateVersion,
+      ...(games
+        ? { expectedAccountId: state.bagsDashboard.selfUserId, expectedStateVersion: bag.stateVersion }
+        : { expectedStateVersion: state.bagsDashboard.stateVersion }),
     });
+    if (request !== state.bagsRefreshRequest) return;
+    state.bagsActionPending = false;
     state.bagsLastReward = bagRewardFromAction(result);
+    getPageLoadEntry("collection").loadedAt = null;
+    if (games) {
+      const groups = state.bagsDashboard.games.groups.map(group => group.mode === mode ? result.group : group);
+      renderBagsDashboard({ ...state.bagsDashboard, generatedAt: result.history.at, games: { groups } });
+      getPageLoadEntry("games").loadedAt = null;
+      getPageLoadEntry("stashes").loadedAt = null;
+      syncMiniGameHistoryToJournal([result.history]);
+      void handleEconomyRefresh({ afterPurchase: true }).catch(() => {});
+      return;
+    }
     renderBagsDashboard(result.dashboard);
     appendLog(`Сумки · ${bag.title}`, state.bagsLastReward.title, { source: "misc", kind: "reward", important: true });
     void Promise.allSettled([
@@ -18905,21 +20172,25 @@ async function handleBagOpen(button) {
       handleZarubaDashboard({ silent: true, syncControls: false }),
     ]);
   } catch (error) {
+    if (request !== state.bagsRefreshRequest) return;
     appendDiagnosticError("misc", error);
+    state.bagsActionPending = false;
+    state.bagsLastReward = { kind: "error", title: formatUserFacingError(error), subtitle: games
+      ? "Проверьте остаток спичек перед повторным открытием." : "Проверьте баланс и комплект перед повторным открытием." };
+    if (state.bagsDashboard) renderBagsDashboard(state.bagsDashboard);
     await handleBagsDashboard({ silent: true });
-  } finally {
-    button.disabled = false;
-    button.textContent = originalLabel;
   }
 }
 
 async function handleBagOreExchange() {
   const dashboard = state.bagsDashboard;
-  if (!dashboard?.exchange?.canExchange) return;
+  if (!dashboard?.exchange?.canExchange || state.bagsActionPending || $("#bags-forge-button").disabled) return;
   const orePerSignet = Number(dashboard.exchange.orePerSignet || 15);
   if (!window.confirm(`Переплавить ${formatNumber(orePerSignet)} руды в 1 печатку?`)) return;
   const button = $("#bags-forge-button");
   button.disabled = true;
+  state.bagsActionPending = true;
+  const request = ++state.bagsRefreshRequest;
   button.textContent = "Переплавляю…";
   try {
     const before = dashboard.exchange;
@@ -18929,10 +20200,14 @@ async function handleBagOreExchange() {
       confirmed: true,
       expectedStateVersion: dashboard.stateVersion,
     });
+    if (request !== state.bagsRefreshRequest) return;
+    state.bagsActionPending = false;
     const after = result.dashboard?.exchange || {};
+    const gained = Number(after.signet) - Number(before.signet);
     state.bagsLastReward = {
       kind: "exchange",
-      title: `+${formatNumber(Math.max(1, Number(after.signet || 0) - Number(before.signet || 0)))} печатка`,
+      title: gained > 0 ? `+${formatNumber(gained)} ${russianPlural(gained, "печатка", "печатки", "печаток")}`
+        : "Переплавка принята. Баланс ещё не обновился.",
       subtitle: `Руда: ${formatNumber(before.ore || 0)} → ${formatNumber(after.ore || 0)}`,
       imageUrl: CURRENCY_ICON_URLS.signet,
     };
@@ -18943,7 +20218,11 @@ async function handleBagOreExchange() {
       handleZarubaDashboard({ silent: true, syncControls: false }),
     ]);
   } catch (error) {
+    if (request !== state.bagsRefreshRequest) return;
     appendDiagnosticError("misc", error);
+    state.bagsActionPending = false;
+    state.bagsLastReward = { kind: "error", title: formatUserFacingError(error), subtitle: "Проверьте руду и печатки перед повторной переплавкой." };
+    if (state.bagsDashboard) renderBagsDashboard(state.bagsDashboard);
     await handleBagsDashboard({ silent: true });
   }
 }
@@ -18965,14 +20244,14 @@ function renderLootContainersDashboard(payload, options = {}) {
   const openingKind = state.lootContainerOpeningKind;
 
   renderStatGrid($("#loot-containers-summary"), [
-    { label: "Тушёнка", value: formatNumber(parcel.stewBalance || 0), iconUrl: CURRENCY_ICON_URLS.stew },
-    { label: "До следующей тушёнки", value: `${formatNumber(parcel.progress?.remaining || 0)} очк.` },
+    { label: "Тушёнка", value: parcel.stewBalance == null || parcel.ok === false ? "—" : formatNumber(parcel.stewBalance), iconUrl: CURRENCY_ICON_URLS.stew },
+    { label: "До следующей тушёнки", value: parcel.progress?.remaining == null || parcel.ok === false ? "—" : `${formatNumber(parcel.progress.remaining)} очк.` },
     {
       label: "Мыло",
       value: baul.soapBalance === null || baul.soapBalance === undefined ? "—" : formatNumber(baul.soapBalance),
       iconUrl: CURRENCY_ICON_URLS.soap,
     },
-    { label: "Уровень баула", value: baul.active ? `${formatNumber(baul.level)} / ${formatNumber(baul.maxLevel || 25)}` : "не активен" },
+    { label: "Уровень баула", value: baul.ok === false ? "—" : baul.active ? `${formatNumber(baul.level)} / ${formatNumber(baul.maxLevel)}` : "не активен" },
   ]);
   const stats = payload?.stats || {};
   renderStatGrid($("#loot-parcel-statistics"), [
@@ -18986,25 +20265,20 @@ function renderLootContainersDashboard(payload, options = {}) {
 
   setLootBadge(
     $("#loot-parcel-badge"),
-    parcel.canOpen ? "готова" : parcel.error ? "ошибка" : "нет тушёнки",
-    parcel.canOpen ? "success" : parcel.error ? "danger" : "neutral",
+    parcel.ok === false ? "нет данных" : parcel.canOpen ? "готова" : "нет тушёнки",
+    parcel.ok === false ? "danger" : parcel.canOpen ? "success" : "neutral",
   );
-  $("#loot-parcel-status").innerHTML = `
-    <strong class="loot-resource-value">
-      ${lootResourceIconMarkup("stew")}
-      <span>${formatNumber(parcel.stewBalance || 0)} тушёнки</span>
-    </strong>
-    <span>Стоимость открытия: ${formatNumber(parcel.cost?.amount || 1)}</span>
-  `;
+  $("#loot-parcel-status").innerHTML = parcelClothingMarkup(parcel);
   const parcelStep = Math.max(1, Number(parcel.progress?.step || 50));
   const parcelCurrent = Math.max(0, Number(parcel.progress?.current || 0));
   const parcelPercent = Math.max(0, Math.min(100, Math.round((parcelCurrent / parcelStep) * 100)));
+  $("#loot-parcel-progress").hidden = parcel.ok === false || parcel.progress?.remaining == null;
   $("#loot-parcel-progress").innerHTML = `
     <div>
       <span>Прогресс к следующей тушёнке</span>
       <strong>${escapeHtml(parcel.progress?.text || `${formatNumber(parcelCurrent)} / ${formatNumber(parcelStep)}`)}</strong>
     </div>
-    <div class="loot-progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="${parcelStep}" aria-valuenow="${parcelCurrent}">
+    <div class="loot-progress-track" role="progressbar" aria-label="Прогресс к следующей тушёнке" aria-valuemin="0" aria-valuemax="${parcelStep}" aria-valuenow="${parcelCurrent}">
       <span style="width:${parcelPercent}%"></span>
     </div>
   `;
@@ -19017,45 +20291,51 @@ function renderLootContainersDashboard(payload, options = {}) {
     fresh: Boolean(options.result && options.result.kind === "parcel"),
   });
   const parcelButton = $("#loot-parcel-open");
-  parcelButton.disabled = openingKind !== null || !parcel.canOpen;
+  parcelButton.disabled = openingKind !== null || parcel.ok === false || !parcel.canOpen;
   parcelButton.innerHTML = openingKind === "parcel"
     ? "Открываем…"
     : `Открыть · ${lootResourceIconMarkup("stew", "loot-button-resource-icon")} ${formatNumber(parcel.cost?.amount || 1)}`;
 
   const earlyWrap = $("#loot-baul-early-wrap");
   const earlyInput = $("#loot-baul-allow-early");
-  earlyWrap.hidden = !baul.belowMaxLevel;
-  if (!baul.belowMaxLevel) {
-    earlyInput.checked = false;
-  }
+  earlyWrap.hidden = !baul.belowMaxLevel || !baul.canOpen;
+  const earlyKey = JSON.stringify([payload.selfUserId, baul.previewKey]);
+  if (earlyWrap.hidden || earlyInput.dataset.forBaul !== earlyKey) earlyInput.checked = false;
+  earlyInput.dataset.forBaul = earlyKey;
   const earlyAllowed = Boolean(earlyInput.checked);
+  const baulProblem = baul.ok === false ? "Нет данных баула"
+    : !baul.active ? "Не активен"
+    : !baul.pending?.items?.length ? "Нет наград"
+    : baul.soapBalance == null ? "Нет баланса мыла"
+    : baul.canAfford === false ? `Не хватает ${formatNumber(Math.max(0, Number(baul.cost?.amount || 20) - baul.soapBalance))} мыла`
+    : !baul.canOpen ? "Недоступно" : "";
   setLootBadge(
     $("#loot-baul-badge"),
-    !baul.active
-      ? "не активен"
-      : baul.isMaxLevel
-        ? "MAX · можно забирать"
-        : `ур. ${formatNumber(baul.level)} из ${formatNumber(baul.maxLevel || 25)}`,
-    baul.isMaxLevel ? "success" : "neutral",
+    baulProblem || (baul.isMaxLevel ? "MAX · можно забирать" : `ур. ${formatNumber(baul.level)} из ${formatNumber(baul.maxLevel)}`),
+    baul.isMaxLevel && !baulProblem ? "success" : "neutral",
   );
-  const expText = baul.isMaxLevel
+  const expText = !baul.active ? "" : baul.isMaxLevel
     ? "Максимальный уровень достигнут"
     : `${formatNumber(baul.currentExp || 0)} / ${formatNumber(baul.expToNext || 0)} опыта`;
   const soapText = baul.soapBalance === null || baul.soapBalance === undefined
     ? "баланс мыла не получен"
     : `${formatNumber(baul.soapBalance)} мыла · нужно ${formatNumber(baul.cost?.amount || 20)}`;
   $("#loot-baul-status").innerHTML = `
-    <strong>${baul.active ? `Баул ${formatNumber(baul.level)} уровня` : "Активного баула нет"}</strong>
+    <strong>${baul.ok === false ? "Обновите данные баула" : baul.active ? `Баул ${formatNumber(baul.level)} уровня` : "Активного баула нет"}</strong>
     <span>${escapeHtml(expText)}</span>
     <span class="loot-resource-line">${lootResourceIconMarkup("soap")}${escapeHtml(soapText)}</span>
-    ${baul.belowMaxLevel ? `<em>Лучше дождаться 25-го уровня: содержимое ещё будет расти.</em>` : ""}
+    ${baul.belowMaxLevel ? `<em>Награды растут до ${formatNumber(baul.maxLevel)}-го уровня.</em>` : ""}
   `;
   $("#loot-baul-rewards").innerHTML = renderLootRewardGroups(
     baul.pending,
-    { empty: baul.active ? "В бауле пока нет накопленных наград." : "Активного баула нет." },
+    { rareFirst: true, empty: !baul.ok ? "Содержимое недоступно." : baul.active ? "В бауле пока нет накопленных наград." : "Активного баула нет." },
   );
+  if (baul.belowMaxLevel) {
+    $("#loot-baul-early-wrap span").textContent = "Открыть раньше, до " + formatNumber(baul.maxLevel) + "-го уровня";
+  }
+  updateBaulEstimate();
   const baulButton = $("#loot-baul-open");
-  baulButton.disabled = openingKind !== null
+  baulButton.disabled = openingKind !== null || Boolean(baulProblem)
     || !baul.canOpen
     || (baul.belowMaxLevel && !earlyAllowed);
   baulButton.textContent = openingKind === "baul"
@@ -19069,7 +20349,11 @@ function renderLootContainersDashboard(payload, options = {}) {
   renderLootContainerHistory(payload?.history || []);
 }
 
+let lootDashboardRequest = 0;
 async function handleLootContainersDashboard(options = {}) {
+  if (state.lootContainerOpeningKind) return state.lootContainersDashboard;
+  const request = ++lootDashboardRequest;
+  const account = friendAccountId();
   const refreshButton = $("#loot-containers-refresh");
   if (refreshButton) {
     refreshButton.disabled = true;
@@ -19081,6 +20365,11 @@ async function handleLootContainersDashboard(options = {}) {
   try {
     const query = options.rebuild ? "?rebuild=1" : "";
     const payload = await apiRequest("GET", `/api/misc/loot-containers${query}`);
+    if (request !== lootDashboardRequest || account !== friendAccountId() || String(payload.selfUserId) !== account) return null;
+    if (!options.keepFeedback) {
+      lootFeedback("parcel");
+      lootFeedback("baul");
+    }
     renderLootContainersDashboard(payload);
     void loadBaulAutomation();
     if (!options.silent) {
@@ -19089,6 +20378,13 @@ async function handleLootContainersDashboard(options = {}) {
     }
     return payload;
   } catch (error) {
+    if (request !== lootDashboardRequest || account !== friendAccountId()) return null;
+    $("#loot-parcel-open").disabled = true;
+    $("#loot-baul-open").disabled = true;
+    $("#loot-baul-allow-early").checked = false;
+    $("#loot-baul-early-wrap").hidden = true;
+    lootFeedback("parcel", "Сведения устарели. Обновите содержимое.", true);
+    lootFeedback("baul", "Сведения устарели. Обновите содержимое.", true);
     setServerStatus("loot containers error", "error");
     appendLog("Посылки и баулы", error.message || String(error), {
       source: "misc",
@@ -19096,7 +20392,7 @@ async function handleLootContainersDashboard(options = {}) {
     });
     return null;
   } finally {
-    if (refreshButton) {
+    if (refreshButton && request === lootDashboardRequest) {
       refreshButton.disabled = false;
       refreshButton.textContent = "Обновить содержимое";
     }
@@ -19105,65 +20401,90 @@ async function handleLootContainersDashboard(options = {}) {
 
 function lootContainerReasonLabel(reason) {
   const labels = {
-    baul_below_max_level: "Баул ещё не достиг 25-го уровня.",
+    baul_below_max_level: "Баул ещё не достиг максимального уровня.",
+    min_level: "Ждём нужный уровень.",
+    soap_daily_limit: "Остатка лимита на сегодня не хватает на открытие.",
+    soap_disabled: "Расход мыла отключён.",
+    wearable_not_present: "В бауле пока нет наколки.",
+    settings_changed: "Настройки изменились. Открытие отменено.",
+    preview_changed: "Содержимое, цена или баланс изменились. Проверьте обновлённые данные.",
+    opening_rejected: "Игра не подтвердила открытие.",
+    nothing_to_claim: "Игра сообщает, что награды уже получены.",
+    grant_failed_retry: "Игра не подтвердила выдачу. Проверьте баланс перед повторным открытием.",
+    baul_empty: "Баул ещё пуст.",
+    try_later: "Игра просит повторить позднее.",
     baul_no_pending_rewards: "В бауле пока нет наград.",
     baul_not_active: "Активного баула нет.",
+    soap_balance_unavailable: "Не удалось получить баланс мыла. Обновите содержимое.",
+    parcel_status_unavailable: "Не удалось получить данные посылки.",
+    baul_status_unavailable: "Не удалось получить данные баула.",
     not_enough_soap: "Недостаточно мыла.",
     not_enough_stew: "Недостаточно тушёнки.",
   };
-  return labels[reason] || reason || "Открытие не выполнено.";
+  return Object.hasOwn(labels, reason) ? labels[reason] : "Игра не подтвердила открытие. Проверьте баланс.";
 }
 
 async function handleLootContainerOpen(kind) {
+  if (state.lootContainerOpeningKind || $(`#loot-${kind}-open`).disabled) return;
   const dashboard = state.lootContainersDashboard;
-  const target = kind === "baul" ? dashboard?.baul : dashboard?.parcel;
-  if (!dashboard || !target) {
+  const target = dashboard?.[kind];
+  const account = friendAccountId();
+  if (!account || String(dashboard?.selfUserId) !== account || !target?.previewKey) {
     await handleLootContainersDashboard();
     return;
   }
-
   const allowBelowMax = kind === "baul" && Boolean($("#loot-baul-allow-early")?.checked);
   const confirmation = kind === "parcel"
-    ? `Открыть одну посылку за ${formatNumber(target.cost?.amount || 1)} тушёнку? Сейчас на балансе ${formatNumber(target.stewBalance || 0)}.`
-    : `Открыть баул ${formatNumber(target.level || 0)} уровня за ${formatNumber(target.cost?.amount || 20)} мыла?${target.belowMaxLevel ? " До максимального 25-го уровня содержимое ещё увеличивается." : ""}`;
-  if (!window.confirm(confirmation)) {
-    return;
-  }
+    ? `Открыть одну посылку за ${formatNumber(target.cost.amount)} тушёнку? На балансе ${formatNumber(target.stewBalance)}.`
+      + (target.clothingProgress?.poolExhausted ? " Сейчас новые вещи из посылок не выпадают." : "")
+    : baulConfirmation(target);
+  if (!window.confirm(confirmation)) return;
 
+  ++lootDashboardRequest;
   state.lootContainerOpeningKind = kind;
+  $("#loot-containers-refresh").disabled = true;
   renderLootContainersDashboard(dashboard);
+  lootFeedback(kind);
   setServerStatus(`opening ${kind}`, "busy");
-  let failureMessage = null;
+  let result;
+  let refresh = false;
   try {
     const payload = await apiRequest("POST", "/api/misc/loot-containers/open", {
-      kind,
-      dryRun: false,
-      confirmed: true,
-      allowBelowMax,
+      kind, dryRun: false, confirmed: true, allowBelowMax,
+      expectedAccountId: account, expectedPreview: target.previewKey,
     });
-    if (!payload.opened) {
-      throw new Error(lootContainerReasonLabel(payload.reason));
-    }
+    if (account !== friendAccountId()) return;
+    if (!payload.opened) throw new Error(lootContainerReasonLabel(payload.reason));
+    result = payload.result;
     state.lootContainersDashboard = payload.dashboard;
-    renderLootContainersDashboard(payload.dashboard, { result: payload.result });
+    getPageLoadEntry("collection").loadedAt = null;
+    const message = kind === "parcel" ? "Посылка открыта." : "Баул открыт. Награды добавлены в журнал.";
+    lootFeedback(kind, payload.warning || message, Boolean(payload.warning));
     setServerStatus("ready", "ok");
+    void handleEconomyRefresh().catch(() => {});
   } catch (error) {
-    failureMessage = error.message || String(error);
+    if (account !== friendAccountId()) return;
+    const reason = error.message || String(error);
+    refresh = true;
     setServerStatus("loot open error", "error");
-    appendLog("Открытие контейнера", failureMessage);
+    appendLog("Открытие контейнера", reason, { source: "misc", kind: "error" });
+    lootFeedback(kind, reason, true);
   } finally {
     state.lootContainerOpeningKind = null;
-    if (state.lootContainersDashboard) {
-      renderLootContainersDashboard(state.lootContainersDashboard);
+    $("#loot-containers-refresh").disabled = false;
+    if (account === friendAccountId() && refresh) {
+      await handleLootContainersDashboard({ silent: true, keepFeedback: true });
+    } else if (account === friendAccountId() && state.lootContainersDashboard) {
+      renderLootContainersDashboard(state.lootContainersDashboard, { result });
     }
   }
 }
 
 function renderMiscDashboard(payload) {
-  state.miscDashboard = payload;
-  renderMiscMonthly(payload.monthly || {});
-  renderMiscStashes(payload.stashes || {}, payload.vparit || {});
-  renderMiscGames(payload.miniGames || {});
+  state.miscDashboard = { ...state.miscDashboard, ...payload };
+  if (payload.monthly) renderMiscMonthly(payload.monthly);
+  if (payload.stashes) renderMiscStashes(payload.stashes, payload.vparit || {});
+  if (payload.miniGames) renderMiscGames(payload.miniGames);
   if (payload.vparit && payload.vparit.running) {
     scheduleVparitPoll();
   }
@@ -19180,12 +20501,15 @@ function scheduleVparitPoll() {
 }
 
 async function handleVparitStatusPoll() {
-  if (document.hidden || state.activeMiscSection !== "stashes") {
+  const account = friendAccountId();
+  if (!account || !state.miscDashboard) return;
+  if (document.hidden || !$("#misc-tab-trigger").classList.contains("is-active") || state.activeMiscSection !== "stashes") {
     state.miscVparitPollTimerId = setTimeout(() => void handleVparitStatusPoll(), 3000);
     return;
   }
   try {
-    const vparit = await apiRequest("GET", "/api/misc/stashes/vparit-status");
+    const vparit = await apiRequest("GET", "/api/misc/stashes/vparit-status?account=" + encodeURIComponent(account));
+    if (account !== friendAccountId() || !state.miscDashboard) return;
     const wasRunning = Boolean(state.miscDashboard && state.miscDashboard.vparit && state.miscDashboard.vparit.running);
     if (state.miscDashboard) {
       state.miscDashboard.vparit = vparit;
@@ -19197,12 +20521,14 @@ async function handleVparitStatusPoll() {
     }
     state.miscVparitPollTimerId = null;
     if (wasRunning) {
-      appendLog("Нычки", `готово: ${formatNumber(vparit.sold)} успешно · ${formatNumber(vparit.failed)} ошибок`);
-      await handleMiscDashboard({ silent: true, forceRefresh: true });
+      appendLog("Нычки", `${vparit.lastResult?.cancelled ? "остановлено" : "завершено"} · ${formatNumber(vparit.sold)} успешно · ${formatNumber(vparit.failed)} ошибок`);
+      await handleMiscDashboard({ section: "stashes", silent: true, forceRefresh: true });
     }
   } catch (error) {
+    if (account !== friendAccountId()) return;
     state.miscVparitPollTimerId = null;
     appendLog("Нычки", `не удалось обновить прогресс: ${error.message || String(error)}`);
+    if (state.miscDashboard?.vparit?.running) state.miscVparitPollTimerId = setTimeout(() => void handleVparitStatusPoll(), 3000);
   }
 }
 
@@ -19214,60 +20540,104 @@ function scheduleMiscPoll() {
 }
 
 async function handleMiniGameAutomationPoll() {
-  if (document.hidden || state.activeMiscSection !== "games") {
+  const account = friendAccountId();
+  if (document.hidden || !$("#misc-tab-trigger").classList.contains("is-active") || state.activeMiscSection !== "games") {
     scheduleMiscPoll();
     return;
   }
   try {
     const automation = await apiRequest("GET", "/api/misc/minigame/automation");
+    if (account !== friendAccountId()) return;
+    const finished = MiniGameRules.gameRunEnded(state.miscDashboard?.miniGames?.automation, automation);
     if (state.miscDashboard && state.miscDashboard.miniGames) {
       state.miscDashboard.miniGames.automation = automation;
-      renderMiscGames(state.miscDashboard.miniGames);
+      if (!syncMiniGameJobs(automation)) renderMiscGames(state.miscDashboard.miniGames);
     }
-    if (automation.running) {
+    if (automation.running && !finished) {
       scheduleMiscPoll();
       return;
     }
 
     state.miscPollTimerId = null;
-    await handleMiscDashboard({ silent: true });
+    const updated = await handleMiscDashboard({ section: "games", silent: true, forceRefresh: finished });
+    if (!updated && automation.running && account === friendAccountId()) scheduleMiscPoll();
   } catch (error) {
+    if (account !== friendAccountId()) return;
     state.miscPollTimerId = null;
     appendLog("Автоплей", `не удалось обновить прогресс: ${error.message || String(error)}`);
+    if (state.miscDashboard?.miniGames?.automation?.running) scheduleMiscPoll();
   }
 }
 
+const miscRequests = new Map();
+
 async function handleMiscDashboard(options = {}) {
-  if (!options.silent) {
-    setServerStatus("loading MISC", "busy");
-  }
+  const account = friendAccountId();
+  const section = options.section || state.activeMiscSection;
+  if (!["deals", "stashes", "games"].includes(section)) return null;
+  const label = PAGE_LOAD_DEFINITIONS[section].label;
+  const forceRefresh = options.forceRefresh === true || !options.silent;
+  const game = section === "games" && options.game;
+  const key = game ? "games-" + game : section;
+  const query = game ? "&game=" + encodeURIComponent(game) : "";
+  const request = apiRequest("GET", `/api/misc/dashboard?section=${section}${query}${forceRefresh ? "&refresh=1" : ""}`);
+  miscRequests.set(key, request);
+  if (!options.silent) setServerStatus("loading MISC", "busy");
   try {
-    const forceRefresh = options.forceRefresh === true || !options.silent;
-    const payload = await apiRequest(
-      "GET",
-      forceRefresh ? "/api/misc/dashboard?refresh=1" : "/api/misc/dashboard",
-    );
+    const payload = await request;
+    if (account !== friendAccountId() || (payload.selfUserId && String(payload.selfUserId) !== account)) return null;
+    if (request !== miscRequests.get(key)) return state.miscDashboard || payload;
+    if (payload.refreshedGame) {
+      payload.miniGames = MiniGameRules.mergeGameUpdate(state.miscDashboard?.miniGames, payload.miniGames, payload.refreshedGame);
+    }
     renderMiscDashboard(payload);
     if (!options.silent) {
-      appendLog("Раздел «Разное» обновлён", `${payload.monthly.completedCount} заданий месяца · ${payload.stashes.totals.readyCollections} комплектов нычек готово`);
+      appendLog(label, "Данные обновлены");
       setServerStatus("ready", "ok");
     }
     return payload;
   } catch (error) {
-    setServerStatus("MISC error", "error");
-    appendLog("Раздел «Разное»", error.message || String(error), {
-      source: "misc",
-      kind: "error",
-    });
+    if (account !== friendAccountId() || request !== miscRequests.get(key)) return null;
+    if (!options.silent) setServerStatus("MISC error", "error");
+    appendLog(label, error.message || String(error), { source: "misc", kind: "error" });
+    if (options.silent && options.throwOnError) throw error;
     return null;
   }
 }
 
 async function handleMiscAutomationToggle() {
-  const enabled = $("#misc-monthly-auto").checked;
-  await apiRequest("POST", "/api/misc/automation", { enabled });
-  appendLog("Ежедневная делюга", enabled ? "автоматика включена" : "автоматика выключена");
-  await handleMiscDashboard({ silent: true });
+  const toggle = $("#misc-monthly-auto");
+  const enabled = toggle.checked;
+  const account = friendAccountId();
+  const container = $("#monthly-policy-controls");
+  const revision = container.dataset.revision || "0";
+  const save = enabled && container.dataset.dirty === "true";
+  toggle.disabled = true;
+  let saved = false;
+  try {
+    const policy = save ? readQuestPolicyControls(container) : {};
+    const automation = await apiRequest("POST", "/api/misc/automation", { ...policy, enabled });
+    if (account !== friendAccountId()) return;
+    saved = true;
+    if (state.miscDashboard?.monthly) state.miscDashboard.monthly.automation = automation;
+    if (save && (container.dataset.revision || "0") === revision) {
+      container.dataset.dirty = "false";
+      $("#monthly-policy-status").textContent = "Настройки сохранены";
+    }
+    monthlyFeedback(enabled ? "Автовыполнение включено" : "Автовыполнение выключено");
+    appendLog("Ежедневная делюга", enabled ? "автоматика включена" : "автоматика выключена");
+    await refreshMonthly();
+  } catch (error) {
+    if (account !== friendAccountId()) return;
+    if (!saved) toggle.checked = !enabled;
+    monthlyFeedback(error.message, true);
+    appendLog("Ежедневная делюга", error.message, { source: "misc", kind: "error" });
+  } finally {
+    if (account === friendAccountId()) {
+      toggle.disabled = false;
+      showCurrentMonthly();
+    }
+  }
 }
 
 function readQuestPolicyControls(container) {
@@ -19294,18 +20664,26 @@ async function saveMonthlyPolicy() {
   const container = $("#monthly-policy-controls");
   const button = $("#monthly-policy-save");
   const status = $("#monthly-policy-status");
+  const account = friendAccountId();
   button.disabled = true;
   const revision = container.dataset.revision || "0";
   try {
     status.textContent = "Сохраняю…";
-    await apiRequest("POST", "/api/misc/automation", readQuestPolicyControls(container));
-    if ((container.dataset.revision || "0") === revision) container.dataset.dirty = "false";
-    status.textContent = "Настройки сохранены";
-    await handleMiscDashboard({ silent: true });
+    const automation = await apiRequest("POST", "/api/misc/automation", readQuestPolicyControls(container));
+    if (account !== friendAccountId()) return;
+    if (state.miscDashboard?.monthly) state.miscDashboard.monthly.automation = automation;
+    if ((container.dataset.revision || "0") === revision) {
+      container.dataset.dirty = "false";
+      status.textContent = "Настройки сохранены";
+    } else status.textContent = "Есть новые несохранённые изменения";
+    await refreshMonthly();
   } catch (error) {
-    status.textContent = error.message || String(error);
+    if (account === friendAccountId()) status.textContent = error.message || String(error);
   } finally {
-    button.disabled = false;
+    if (account === friendAccountId()) {
+      button.disabled = false;
+      showCurrentMonthly();
+    }
   }
 }
 
@@ -19333,136 +20711,277 @@ function readZarubaBossRules() {
 
 let monthlyPurchasePending = false;
 
-async function handleMonthlyDayPurchase(event) {
-  const button = event.target.closest("[data-monthly-buy]");
-  if (!button || monthlyPurchasePending) return;
+function monthlyFeedback(text, failed = false) {
+  const box = $("#monthly-action-status");
+  box.hidden = !text;
+  box.textContent = text || "";
+  box.dataset.error = String(failed);
+}
+
+function showCurrentMonthly() {
+  if (state.miscDashboard?.monthly) renderMiscMonthly(state.miscDashboard.monthly);
+}
+
+async function refreshMonthly() {
+  return handleMiscDashboard({ section: "deals", silent: true, forceRefresh: true });
+}
+
+async function handleMonthlyReward(event) {
+  const button = event.target.closest("[data-monthly-buy], [data-monthly-claim]");
+  if (!button || button.disabled || monthlyPurchasePending) return;
   const monthly = state.miscDashboard?.monthly;
+  if (!monthly?.active || monthly.dayConflict) return;
+  const claim = button.hasAttribute("data-monthly-claim");
+  const tier = Number(button.dataset.monthlyClaim);
   const dayId = Number(button.dataset.monthlyBuy);
-  const priceSoap = Number(monthly?.buyPriceSoapByDay?.[String(dayId)]);
-  if (!monthly || !Number.isSafeInteger(priceSoap) || priceSoap <= 0) return;
-  if (!window.confirm(`Купить пропущенный день ${dayId} за ${formatNumber(priceSoap)} мыла?`)) return;
+  const priceSoap = Number(monthly.buyPriceSoapByDay?.[String(dayId)]);
+  if (claim) {
+    if (!monthly.claimableTiers?.includes(tier)) return;
+  } else {
+    if (!Number.isSafeInteger(priceSoap) || priceSoap <= 0) return;
+    if (!window.confirm(`Купить пропущенный день ${dayId} за ${formatNumber(priceSoap)} мыла?`)) return;
+  }
+  const account = friendAccountId();
   monthlyPurchasePending = true;
-  renderMiscMonthly(monthly);
+  showCurrentMonthly();
+  monthlyFeedback(claim ? "Получаю награду…" : "Проверяю цену дня…");
   try {
-    await apiRequest("POST", "/api/misc/monthly/buy-day", {
-      dayId, year: Number(monthly.year), month: Number(monthly.month), priceSoap,
+    await apiRequest("POST", "/api/misc/monthly/" + (claim ? "claim" : "buy-day"), {
+      year: Number(monthly.year), month: Number(monthly.month),
+      ...(claim ? { tier } : { dayId, priceSoap }),
     });
-    appendLog("Делюги", `День ${dayId} куплен за ${formatNumber(priceSoap)} мыла`);
+    if (account !== friendAccountId()) return;
+    const message = claim ? `Награда за ${monthlyDayCount(tier)} получена` : `День ${dayId} куплен за ${formatNumber(priceSoap)} мыла`;
+    monthlyFeedback(message);
+    appendLog("Делюги", message);
+    void handleEconomyRefresh();
   } catch (error) {
-    appendLog("Покупка дня", error.message || String(error), { source: "misc", kind: "error" });
+    if (account !== friendAccountId()) return;
+    monthlyFeedback(error.message || String(error), true);
+    appendLog("Делюги", error.message || String(error), { source: "misc", kind: "error" });
   } finally {
-    await handleMiscDashboard({ silent: true, forceRefresh: true });
-    monthlyPurchasePending = false;
-    if (state.miscDashboard?.monthly) renderMiscMonthly(state.miscDashboard.monthly);
+    if (account === friendAccountId()) {
+      const updated = await refreshMonthly();
+      if (account === friendAccountId()) {
+        monthlyPurchasePending = false;
+        if (!updated) monthlyFeedback("Обновите календарь, чтобы сверить результат с игрой.", true);
+        showCurrentMonthly();
+      }
+    }
   }
 }
 
+function describeMonthlyStep(result) {
+  const action = result.action || {};
+  const claimed = (result.claims || []).filter(entry => entry.ok);
+  const partial = claimed.length < (result.claims || []).length;
+  const summary = claimed.length ? `Наград получено — ${claimed.length}. ` : "";
+  const reason = action.reason || action.result?.reason;
+  const status = {
+    already_completed: "Сегодняшнее задание уже выполнено.",
+    no_active_day: "Нет активного задания.",
+    not_enough_energy: "Не хватает энергии.",
+    task_category_disabled: "Категория отключена в настройках.",
+    master_already_queued: "Мастер уже в очереди ходок.",
+    prison_already_queued: "Задание уже в очереди ходок.",
+    boss_already_queued: "Босс уже в очереди.",
+    business_profit_not_ready: "Прибыль ещё не готова.",
+    stash_recipient_is_self: "Выберите получателя нычек, отличного от себя.",
+    no_duplicate_stashes: "Дубликатов нычек нет.",
+    no_available_targets: "Нет доступных игроков.",
+    stash_give_failed: "Игра отклонила передачу нычки.",
+    stash_inventory_unavailable: "Не удалось проверить нычки.",
+    stash_give_unconfirmed: "Ответ игры не получен. Проверьте остаток перед повтором.",
+    stash_busy: "Сейчас выполняется другая операция с нычками.",
+    prison_queued: "Задание добавлено в очередь ходок.",
+    boss_queued: "Босс добавлен в очередь.",
+    business_profit: "Прибыль собрана.",
+    master_work: "Шаг у мастера выполнен.",
+    prison_work: "Шаг в тюрьме выполнен.",
+    podogrev: "Подогрев получен.",
+    katala: "Партия у Каталы завершена.",
+    katala_automation_running: "Катала уже играет. Дождитесь окончания партии.",
+    active_foreign_hand: "Завершите открытую партию у Каталы.",
+    katala_price_unknown: "Не удалось уточнить стоимость партии у Каталы.",
+  };
+  const failed = result.ok === false || action.ok === false || partial || (action.result?.failures?.length > 0 && !action.result?.successes?.length);
+  const count = action.result?.successes?.length;
+  const message = result.error || action.note || (partial && "Игра не подтвердила выдачу всех наград.")
+    || (action.ok === false && "Игра отклонила действие.") || status[reason] || status[action.type]
+    || (count != null ? `Успешных действий — ${formatNumber(count)}.` : "Задание проверено.");
+  return { message: summary + message, failed };
+}
+
 async function handleMiscAutomationTick() {
-  setServerStatus("checking daily task", "busy");
+  const button = $("#misc-monthly-run-btn");
+  if (button.disabled || $("#monthly-policy-controls").dataset.dirty === "true") return;
+  const account = friendAccountId();
+  button.dataset.pending = "true";
+  button.disabled = true;
+  monthlyFeedback("Проверяю задание…");
   try {
     const result = await apiRequest("POST", "/api/misc/automation/tick", {});
-    appendLog("Ежедневная делюга", result.action ? result.action.type || result.action.reason : "проверено");
-    await handleMiscDashboard({ silent: true });
-    setServerStatus("ready", "ok");
+    if (account !== friendAccountId()) return;
+    const { message, failed } = describeMonthlyStep(result);
+    monthlyFeedback(message, failed);
+    appendLog("Делюги", message, failed ? { source: "misc", kind: "error" } : {});
+    await refreshMonthly();
   } catch (error) {
-    setServerStatus("daily task error", "error");
-    appendLog("Ежедневная делюга", error.message || String(error), {
-      source: "misc",
-      kind: "error",
-    });
+    if (account !== friendAccountId()) return;
+    monthlyFeedback(error.message || String(error), true);
+    appendLog("Делюги", error.message || String(error), { source: "misc", kind: "error" });
+  } finally {
+    if (account === friendAccountId()) {
+      button.dataset.pending = "false";
+      showCurrentMonthly();
+    }
   }
 }
 
 async function handleVparitAll() {
-  const totals = state.miscDashboard && state.miscDashboard.stashes ? state.miscDashboard.stashes.totals : null;
-  if (!totals || !window.confirm(`Впарить ${formatNumber(totals.readyCollections)} готовых коллекций? Каждая отправится ровно один раз. Ожидается ${formatCurrencyAmounts(totals.rewards)}.`)) {
-    return;
+  if (state.miscVparitPending || state.stashActionPending) return;
+  const totals = state.miscDashboard?.stashes?.totals;
+  const job = state.miscDashboard?.vparit;
+  const stop = Boolean(job?.running);
+  if (!stop) {
+    if (!totals?.readyCollections) return;
+    const reward = formatCurrencyAmounts(totals.rewards);
+    const expected = reward === "ничего" ? "" : `\nОжидается ${reward}.`;
+    if (!window.confirm(`Впарить все копии?\nНаборов — ${formatNumber(totals.readyCollections)}, копий — ${formatNumber(totals.sellableCycles)}.${expected}`)) return;
   }
-  const result = await apiRequest("POST", "/api/misc/stashes/vparit-all", {});
-  appendLog("Нычки", result.started ? "впаривание запущено" : result.reason || "не запущено");
-  if (result.job && state.miscDashboard) {
-    state.miscDashboard.vparit = result.job;
-    renderMiscStashes(state.miscDashboard.stashes || {}, result.job);
-  }
-  if (result.started || (result.job && result.job.running)) {
+  const account = friendAccountId();
+  state.miscVparitPending = true;
+  $("#misc-vparit-all-btn").disabled = true;
+  try {
+    const result = await apiRequest("POST", "/api/misc/stashes/vparit-" + (stop ? "stop" : "all"),
+      stop ? { startedAt: job.startedAt, expectedAccountId: account } : { expectedAccountId: account });
+    if (account !== friendAccountId() || !state.miscDashboard) return;
+    if (result.job) state.miscDashboard.vparit = result.job;
+    appendLog("Нычки", result.stopping ? "Остановка после текущего набора" : result.started ? "Впаривание запущено" : "Статус обновлён");
+    if (result.job?.running) scheduleVparitPoll();
+    else await handleMiscDashboard({ section: "stashes", silent: true, forceRefresh: true });
+  } catch (error) {
+    if (account !== friendAccountId()) return;
+    appendDiagnosticError("misc", error);
     scheduleVparitPoll();
+  } finally {
+    if (account === friendAccountId()) {
+      state.miscVparitPending = false;
+      if (state.miscDashboard) renderMiscStashes(state.miscDashboard.stashes || {}, state.miscDashboard.vparit || {});
+    }
   }
 }
 
 async function handleMiscGameClick(event) {
+  const panel = event.target.closest("[data-game-panel]");
+  const button = event.target.closest("button");
+  if (!button || button.disabled) return;
+  if (button.dataset.gameBags) {
+    openBagsTab(button.dataset.gameBags);
+    return;
+  }
+  if (button.hasAttribute("data-game-retry")) {
+    button.disabled = true;
+    try { await handleMiscDashboard({ section: "games", game: button.dataset.gameRetry }); }
+    catch (error) { appendLog("Игры", error.message, { source: "misc", kind: "error" }); }
+    finally { button.disabled = false; }
+    return;
+  }
+  if (!panel || !button.matches("[data-game-automation], [data-game-card-action], [data-game-action]")) {
+    return performMiscGameClick(event);
+  }
+  const kind = panel.dataset.gamePanel;
+  const pending = state.miscGamePending;
+  if (pending.has(kind)) return;
+  if (button.dataset.gameAutomation === "start") {
+    for (const input of panel.querySelectorAll('input[type="number"]:enabled')) {
+      if (!input.id.includes("grass-amount") && !input.id.includes("ticket-count")) {
+        if (!input.value.trim()) { input.focus(); input.reportValidity(); return; }
+        if (!input.reportValidity()) return;
+      }
+    }
+  }
+  const amount = { "wheel-buy": "#wheel-ticket-count", "fartovy-buy-grass": "#fartovy-grass-amount", "fartovy-set-bet": "#fartovy-bet" }[button.dataset.gameAction];
+  if (amount && (!$(amount).value.trim() || !$(amount).reportValidity())) { $(amount).focus(); return; }
+  pending.add(kind);
+  try {
+    const operation = performMiscGameClick(event);
+    if (panel.isConnected) {
+      panel.setAttribute("aria-busy", "true");
+      for (const control of panel.querySelectorAll("input:enabled, select:enabled, button:enabled")) {
+        control.disabled = true;
+        control.dataset.gameBusy = "true";
+      }
+    }
+    await operation;
+  } finally {
+    pending.delete(kind);
+    if (pending === state.miscGamePending) {
+      for (const item of document.querySelectorAll(`[data-game-panel="${kind}"] [data-game-busy]`)) {
+        delete item.dataset.gameBusy;
+        item.disabled = false;
+      }
+      document.querySelector(`[data-game-panel="${kind}"]`)?.setAttribute("aria-busy", "false");
+      syncMiniGamePlan(kind);
+    }
+  }
+}
+
+async function performMiscGameClick(event) {
+  const accountId = friendAccountId();
+  const gameTab = event.target.closest("[data-game-tab]");
+  if (gameTab) {
+    selectMiniGame(gameTab.dataset.gameTab);
+    return;
+  }
+  const diceButton = event.target.closest("[data-dice-id], [data-dice-suggest]");
+  if (diceButton && !diceButton.disabled) {
+    const game = state.miscDashboard?.miniGames?.dice?.activeGame;
+    if (diceButton.hasAttribute("data-dice-suggest")) state.miscDiceSelection = MiniGameRules.chooseDice(game?.field).ids;
+    else {
+      const id = Number(diceButton.dataset.diceId);
+      const selection = state.miscDiceSelection || [];
+      state.miscDiceSelection = selection.includes(id) ? selection.filter((value) => value !== id) : [...selection, id];
+    }
+    renderMiscGames(state.miscDashboard?.miniGames || {});
+    return;
+  }
   const automationButton = event.target.closest("[data-game-automation]");
   if (automationButton) {
     const command = automationButton.dataset.gameAutomation;
+    const kind = automationButton.dataset.gameKind;
     automationButton.disabled = true;
     try {
       if (command === "stop") {
-        const result = await apiRequest("POST", "/api/misc/minigame/automation/stop", {});
-        appendLog("Автоплей", result.stopped ? "остановка запрошена" : result.reason || "не запущен");
-      } else if (command === "start") {
-        const kind = automationButton.dataset.gameKind;
-        let request;
-        let confirmation;
-        if (kind === "katala") {
-          const targets = $("#katala-targets").value;
-          const maxAttempts = Number($("#katala-max-attempts").value || 1);
-          request = {
-            kind,
-            targets,
-            maxAttempts,
-            delayMs: Number($("#katala-delay").value || 900),
-          };
-          confirmation = `Запустить Каталу до ${formatNumber(maxAttempts)} партий (максимум ${formatNumber(maxAttempts)} ₽) с целью: ${targets || "не выбрано"}?`;
-        } else if (kind === "fartovy") {
-          const bet = Number($("#fartovy-bet").value || 1);
-          request = {
-            kind,
-            bet,
-            autoBonus: $("#fartovy-auto-bonus").checked,
-            autoSpin: false,
-            maxSpins: Number($("#fartovy-max-spins").value || 100),
-            delayMs: Number($("#fartovy-delay").value || 1000),
-            superGameSide: "left",
-          };
-          const fartovyState = state.miscDashboard?.miniGames?.fartovy || {};
-          const grass = getMiniGameBalanceValue(fartovyState, MINI_GAME_BALANCE_DEFINITIONS.fartovy[0]);
-          const currentCost = Math.floor(grass / Math.max(1, bet)) * Math.max(1, bet);
-          const maxSpins = Math.max(1, Number(request.maxSpins || 1));
-          const boundedCost = Math.min(currentCost, maxSpins * Math.max(1, bet));
-          confirmation = `Крутить Фартового до ${formatNumber(maxSpins)} игр по ставке ${formatNumber(bet)}? Будет потрачено до ${formatNumber(boundedCost)} зелёных спичек без учёта бесплатных спинов.`;
-        } else if (kind === "poker") {
-          const allowChips = $("#poker-auto-chips").checked;
-          const allowSoap = $("#poker-auto-soap").checked;
-          const chipHands = allowChips ? Number($("#poker-chip-hands").value || 0) : 0;
-          const soapHands = allowSoap ? Number($("#poker-soap-hands").value || 0) : 0;
-          request = {
-            kind,
-            allowChips,
-            allowSoap,
-            chipHands,
-            soapHands,
-            targets: $("#poker-targets").value,
-            maxDraws: Number($("#poker-max-draws").value || 1),
-            delayMs: Number($("#poker-delay").value || 900),
-            autoDailyRaven: $("#poker-auto-raven").checked,
-          };
-          confirmation = `Запустить Покер: до ${formatNumber(chipHands)} раздач за фишки и ${formatNumber(soapHands)} за мыло (до ${formatNumber(soapHands * 5)} мыла)?`;
-        } else {
-          const maxSpins = Number($("#wheel-max-spins").value || 1);
-          request = { kind: "wheel", maxSpins };
-          confirmation = `Запустить Колесо фортуны до ${formatNumber(maxSpins)} спинов? Автоплей остановится перед неразобранным призом.`;
+        const result = await apiRequest("POST", "/api/misc/minigame/automation/stop", { kind, expectedAccountId: accountId });
+        if (accountId !== friendAccountId()) return;
+        const message = result.stopped ? "Остановка запрошена" : "Автоплей завершён";
+        gameFeedback(kind, "");
+        if (result.job && state.miscDashboard?.miniGames) {
+          state.miscDashboard.miniGames.automation = result.job;
+          if (result.job.running) scheduleMiscPoll();
         }
-        if (!window.confirm(confirmation)) {
-          return;
+        appendLog("Автоплей", message);
+      } else if (command === "start" || command === "resume" && kind === "dice") {
+        const request = miniGameInputs(kind);
+        if (command === "resume") {
+          if (!request.resume) return;
+          Object.assign(request, { budgetRubles: 0, maxGames: 1, bankAt: request.bankAt >= 300 ? request.bankAt : 300 });
+        } else if (!window.confirm(miniGameConfirmation(kind, request, state.miscDashboard.miniGames[kind]))) return;
+        const result = await apiRequest("POST", "/api/misc/minigame/automation/start", { ...request, expectedAccountId: accountId });
+        if (accountId !== friendAccountId()) return;
+        if (result.job && state.miscDashboard?.miniGames) {
+          state.miscDashboard.miniGames.automation = result.job;
+          if (result.job.running) scheduleMiscPoll();
         }
-        const result = await apiRequest("POST", "/api/misc/minigame/automation/start", request);
-        appendLog("Автоплей", result.started ? `${kind}: запущен` : result.reason || "не запущен");
+        gameFeedback(kind, result.started ? "" : result.reason === "already_running" ? "Автоплей уже запущен" : result.reason || "Не запущен", !result.started);
+        appendLog("Автоплей", result.started ? gamePanelNames[kind] + " · запущен" : result.reason || "не запущен");
       }
-      await handleMiscDashboard({ silent: true });
+      await handleMiscDashboard({ section: "games", game: kind, silent: true });
     } catch (error) {
-      appendLog("Автоплей", error.message || String(error), {
-        source: "misc",
-        kind: "error",
-      });
+      if (accountId !== friendAccountId()) return;
+      gameFeedback(kind, error.message, true);
+      appendLog("Автоплей", error.message || String(error), { source: "misc", kind: "error" });
     } finally {
       automationButton.disabled = false;
     }
@@ -19471,19 +20990,30 @@ async function handleMiscGameClick(event) {
 
   const cardButton = event.target.closest("[data-game-card-action]");
   if (cardButton) {
+    if (cardButton.disabled) return;
     const cardAction = cardButton.dataset.gameCardAction;
     const cardIndex = Number(cardButton.dataset.cardIndex || 0);
     if (cardAction === "poker-select") {
       state.miscPokerSelection = state.miscPokerSelection.includes(cardIndex)
-        ? state.miscPokerSelection.filter((value) => value !== cardIndex)
-        : [...state.miscPokerSelection, cardIndex].sort((left, right) => left - right);
+        ? [] : [cardIndex];
       renderMiscGames(state.miscDashboard ? state.miscDashboard.miniGames || {} : {});
       return;
     }
     if (cardAction === "katala-reroll") {
-      const result = await apiRequest("POST", "/api/misc/minigame", { action: "katala-reroll", cardIndex });
-      state.miscGameSession = result;
-      await handleMiscDashboard({ silent: true });
+      cardButton.disabled = true;
+      try {
+        const result = await apiRequest("POST", "/api/misc/minigame", { action: "katala-reroll", cardIndex, expectedAccountId: accountId });
+        if (accountId !== friendAccountId()) return;
+        if (result.ok) {
+          state.miscCardHands = MiniGameRules.updateCardHands(state.miscCardHands, result);
+          state.miscKatalaRerolls = (state.miscKatalaRerolls || 0) + 1;
+          gameFeedback("katala", "");
+        } else gameFeedback("katala", result.data?.message || "Замена отклонена", true);
+        await handleMiscDashboard({ section: "games", game: "katala", silent: true });
+      } catch (error) {
+        gameFeedback("katala", error.message, true);
+        appendLog("Катала", error.message || String(error), { source: "misc", kind: "error" });
+      } finally { cardButton.disabled = false; }
       return;
     }
   }
@@ -19492,13 +21022,47 @@ async function handleMiscGameClick(event) {
     return;
   }
   const action = button.dataset.gameAction;
-  if (button.dataset.paid === "1" && !window.confirm(`Выполнить платное действие «${button.textContent.trim()}»?`)) {
+  const kind = button.closest("[data-game-panel]").dataset.gamePanel;
+  if (button.disabled) return;
+  if (action === "dice-risk" && !window.confirm("Продолжить партию вместо получения результата? При обломах можно потерять уже набранные очки.")) return;
+  if (action === "wheel-risk" && !window.confirm("Сыграть в напёрстки вместо гарантированных 500 ₽?")) return;
+  if (action === "dice-start") {
+    const bet = (state.miscDashboard?.miniGames?.dice?.bets || []).find((item) => Number(item.betId) === Number($("#dice-bet").value));
+    if (!bet || !window.confirm(`Начать кости за ${formatNumber(bet.priceRubles)} ₽, цель ${formatNumber(bet.target)} очков?`)) return;
+  }
+  const paidPrompt = action === "dice-chest" ? `Открыть сундук № ${button.dataset.chest} за ${formatNumber(Number(button.dataset.price))} чёрных спичек?`
+    : action === "wheel-buy" ? `Купить ${formatNumber(Number($("#wheel-ticket-count").value))} билетов за ${formatNumber(Number($("#wheel-ticket-count").value) * 10)} ₽?`
+    : action === "fartovy-buy-grass" ? `Купить зелёные спички за ${formatNumber(Number($("#fartovy-grass-amount").value))} ₽?`
+    : `Выполнить платное действие «${button.textContent.trim()}»?`;
+  if (action !== "dice-start" && button.dataset.paid === "1" && !window.confirm(paidPrompt)) {
     return;
   }
   button.disabled = true;
   try {
-    const request = { action };
-    if (action === "poker-draw") {
+    const request = { action, expectedAccountId: accountId };
+    if (kind === "dice") request.expectedGame = diceStamp(state.miscDashboard?.miniGames?.dice?.activeGame);
+    if (action === "dice-chest") {
+      request.chestId = Number(button.dataset.chest);
+      request.expectedPrice = Number(button.dataset.price);
+    } else if (action === "fartovy-spin") {
+      request.freeOnly = button.dataset.freeOnly === "1";
+      request.expectedBet = Number(button.dataset.bet);
+    } else if (action === "fartovy-bonus-open") {
+      if (["left","right"].includes(button.dataset.box)) { request.superGame = true; request.side = button.dataset.box; }
+      else request.boxId = Number(button.dataset.box);
+    } else if (action === "katala-start") {
+      request.freeOnly = button.dataset.freeOnly === "1";
+    } else if (action === "poker-chips" || action === "poker-soap") {
+      const entry = MiniGameRules.pokerEntry(state.miscDashboard?.miniGames?.poker);
+      request.expectedPrice = action === "poker-soap" ? entry.soapCost : entry.chipsCost;
+    } else if (action === "poker-suggest") {
+      request.targets = getSelectedPokerTargets();
+    } else if (action === "dice-start") {
+      request.betId = Number($("#dice-bet").value);
+      request.expectedPrice = state.miscDashboard?.miniGames?.dice?.bets?.find(b => Number(b.betId) === request.betId)?.priceRubles;
+    } else if (action === "dice-claim" || action === "dice-bank") {
+      request.diceIds = [...(state.miscDiceSelection || [])];
+    } else if (action === "poker-draw") {
       request.cardIndexes = [...state.miscPokerSelection];
     } else if (action === "fartovy-set-bet") {
       request.bet = Number($("#fartovy-bet").value || 1);
@@ -19508,18 +21072,25 @@ async function handleMiscGameClick(event) {
       request.count = Number($("#wheel-ticket-count").value || 1);
     }
     const result = await apiRequest("POST", "/api/misc/minigame", request);
-    if (action === "poker-finish" || action === "katala-finish") {
-      state.miscGameSession = null;
-      state.miscPokerSelection = [];
-    } else {
-      state.miscGameSession = result;
-      if (action === "poker-draw") {
-        state.miscPokerSelection = [];
-      }
+    if (accountId !== friendAccountId()) return;
+    if (result.ok && action === "fartovy-bonus-open") state.miscSlotsSuperGame = Boolean(result.data?.superGame?.available && !result.data?.superGame?.resolved);
+    if (result.ok && (action === "katala-start" || action === "katala-finish")) state.miscKatalaRerolls = 0;
+    gameFeedback(kind, result.ok ? "" : result.data?.message || result.error || "Игра отклонила действие", !result.ok);
+    if (action === "poker-suggest") {
+      if (result.ok) gameFeedback(kind, result.data?.replaceIndexes?.length ? "Отмечена карта для замены." : "Подбор не предлагает замен.");
+      state.miscPokerSelection = result.data?.replaceIndexes || [];
+      renderMiscGames(state.miscDashboard?.miniGames || {});
+      return;
     }
-    appendLog("Мини-игра", `${action}: ${result.ok ? "готово" : "отказ"}`);
-    await handleMiscDashboard({ silent: true });
+    if (action.startsWith("dice-") && result.ok) state.miscDiceSelection = [];
+    state.miscCardHands = MiniGameRules.updateCardHands(state.miscCardHands, result);
+    if (result.ok && action.startsWith("poker-")) state.miscPokerSelection = [];
+    appendLog("Мини-игра", formatMiniGameJournalAction(action) + " · " + (result.ok ? "готово" : result.data?.error || result.data?.message || "отказ"));
+    const fresh = await handleMiscDashboard({ section: "games", game: kind, silent: true });
+    if (!fresh && accountId === friendAccountId()) gameFeedback(kind, "Ответ получен. Обновите игры, чтобы проверить новое состояние.", true);
   } catch (error) {
+    if (accountId !== friendAccountId()) return;
+    gameFeedback(kind, error.message, true);
     appendLog("Мини-игра", error.message || String(error), {
       source: "misc",
       kind: "error",
@@ -19531,29 +21102,46 @@ async function handleMiscGameClick(event) {
 
 async function handleFartovyAutoSpinChange(event) {
   const checkbox = event.target.closest("#fartovy-auto-spin");
-  if (!checkbox || checkbox.disabled) {
-    return;
+  if (!checkbox || checkbox.disabled || state.miscGamePending.has("fartovy")) return;
+  const enabled = checkbox.checked;
+  const accountId = friendAccountId();
+  const request = miniGameInputs("fartovy");
+  checkbox.checked = !enabled;
+  if (enabled) {
+    if (request.freeOnly || !request.autoBonus) {
+      gameFeedback("fartovy", "Для постоянной игры разрешите расход спичек и автоматическое открытие бонусов.", true);
+      return;
+    }
+    for (const id of ["fartovy-bet", "fartovy-max-spins", "fartovy-delay"]) {
+      if (!$("#" + id).reportValidity()) return;
+    }
+    const cap = formatNumber(request.bet * request.maxSpins);
+    if (!window.confirm(`Включить постоянную игру?\nДо ${cap} зелёных спичек за серию. После каждой серии и перезапуска бот продолжит игру, пока вы его не остановите. Общего лимита нет.`)) return;
   }
-  checkbox.disabled = true;
+  const pending = state.miscGamePending;
+  pending.add("fartovy");
+  renderMiscGames(state.miscDashboard.miniGames);
   try {
     const result = await apiRequest("POST", "/api/misc/minigame/fartovy/autospin", {
-      enabled: checkbox.checked,
-      bet: Number($("#fartovy-bet").value || 1),
-      autoBonus: $("#fartovy-auto-bonus").checked,
-      maxSpins: Number($("#fartovy-max-spins").value || 100),
-      delayMs: Number($("#fartovy-delay").value || 1000),
-      superGameSide: "left",
+      ...request, enabled, expectedAccountId: accountId,
     });
-    appendLog("Фартовый", result.settings.enabled ? "автопрокрут включён" : "автопрокрут выключен");
-    await handleMiscDashboard({ silent: true });
+    if (accountId !== friendAccountId()) return;
+    state.miscDashboard.miniGames.fartovy.autoSpin = result.settings;
+    if (result.job) state.miscDashboard.miniGames.automation = result.job;
+    const message = result.settings.enabled ? "Постоянная игра включена" : "Постоянная игра выключена";
+    gameFeedback("fartovy", "");
+    appendLog("Фартовый", message);
+    await handleMiscDashboard({ section: "games", silent: true, forceRefresh: true });
   } catch (error) {
-    checkbox.checked = !checkbox.checked;
-    appendLog("Фартовый", error.message || String(error), {
-      source: "misc",
-      kind: "error",
-    });
+    if (accountId !== friendAccountId()) return;
+    gameFeedback("fartovy", error.message, true);
+    appendLog("Фартовый", error.message || String(error), { source: "misc", kind: "error" });
   } finally {
-    checkbox.disabled = false;
+    pending.delete("fartovy");
+    if (pending === state.miscGamePending && state.miscDashboard?.miniGames) {
+      renderMiscGames(state.miscDashboard.miniGames);
+      if (state.miscDashboard.miniGames.automation?.running) scheduleMiscPoll();
+    }
   }
 }
 
@@ -19766,6 +21354,47 @@ function updateLetsCookRoleControls(settings = {}, event = {}, strategy = {}) {
   if (roleNote) roleNote.textContent = letsCookRoleSwitchText(event, strategy, { ...settings, preferredRole: selectedRole });
 }
 
+function setCookingNote(text = "", failed = false) {
+  const note = $("#lets-cook-notice");
+  note.hidden = !text;
+  note.classList.toggle("is-error", failed);
+  note.textContent = text;
+}
+
+function resetLetsCook() {
+  clearTimeout(state.letsCookPollTimerId);
+  state.letsCookPollTimerId = null;
+  state.letsCookRequest++;
+  state.letsCookDashboard = null;
+  state.letsCookDirty = false;
+  state.letsCookBusy = false;
+  $("#lets-cook-details").open = false;
+  $("#lets-cook-details").dataset.phase = "loading";
+  $("#lets-cook-brief-phase").textContent = "загрузка";
+  $("#lets-cook-cook-partner").value = "";
+  $("#lets-cook-baryga-partner").value = "";
+  $("#lets-cook-auto").checked = false;
+  $("#lets-cook-soap-energy").checked = false;
+  $("#lets-cook-offer-status").replaceChildren();
+  $("#lets-cook-ranking").replaceChildren();
+  setCookingNote();
+  syncCookingActions();
+}
+
+function syncCookingActions() {
+  const d = state.letsCookDashboard;
+  const busy = state.letsCookBusy;
+  const playable = d && !d.unavailable && !d.inactive && ["active", "claim_only"].includes(d.state?.phase);
+  $("#lets-cook-auto").disabled = !!busy || !d || (d.unavailable && !d.automation.settings.enabled);
+  $("#lets-cook-save-btn").disabled = !!busy || !d || !!d.unavailable;
+  $("#lets-cook-refresh-btn").disabled = !!busy;
+  const step = $("#lets-cook-tick-btn");
+  step.disabled = !!busy || !playable || !!state.letsCookDirty;
+  const max = d?.automation?.settings?.maxActionsPerTick || 20;
+  step.textContent = d?.state?.phase === "claim_only" ? "Проверить награды" : `До ${max} действий сейчас`;
+  $("#lets-cook-details .event-control-card").inert = !!busy;
+}
+
 function renderLetsCookDashboard(payload, options = {}) {
   state.letsCookDashboard = payload;
   const event = payload.state || {};
@@ -19783,8 +21412,10 @@ function renderLetsCookDashboard(payload, options = {}) {
   phase.textContent = active ? "активно" : event.phase === "claim_only" ? "только награды" : "неактивно";
   phase.className = active ? "badge" : "badge badge-neutral";
   const briefPhase = $("#lets-cook-brief-phase");
-  briefPhase.textContent = phase.textContent;
+  $("#lets-cook-details").dataset.phase = inactive ? "inactive" : "active";
+  briefPhase.textContent = phase.textContent + (settings.enabled ? inactive ? " · авто ждёт старта" : " · авто" : "");
   briefPhase.className = phase.className;
+  syncCookingActions();
 
   const lockerIdByRole = { cook: 13, baryga: 14, watcher: 15 };
   const currentLocker = (event.lockers || []).find((locker) => locker.lockerId === lockerIdByRole[currentRole]) || null;
@@ -19910,10 +21541,11 @@ function renderLetsCookDashboard(payload, options = {}) {
   `).join("");
 
   if (state.letsCookPollTimerId) clearTimeout(state.letsCookPollTimerId);
+  state.letsCookPollTimerId = null;
   const eventsSectionActive = document.querySelector(".tab-button.is-active")?.dataset.tab === "misc"
     && state.activeMiscSection === "events";
   if (settings.enabled && eventsSectionActive) {
-    state.letsCookPollTimerId = setTimeout(() => void handleLetsCookDashboard({ silent: true, syncControls: false }), 10000);
+    state.letsCookPollTimerId = setTimeout(() => void handleLetsCookDashboard({ silent: true, syncControls: false }), inactive ? 60000 : 10000);
   }
 }
 
@@ -19923,10 +21555,17 @@ async function handleLetsCookDashboard(options = {}) {
     state.letsCookPollTimerId = setTimeout(() => void handleLetsCookDashboard(options), 10000);
     return;
   }
+  const request = ++state.letsCookRequest;
+  const account = state.activeStorageAccountId;
   if (!options.silent) setServerStatus("loading event", "busy");
   try {
     const payload = await apiRequest("GET", "/api/events/lets-cook");
-    renderLetsCookDashboard(payload, { syncControls: options.syncControls !== false });
+    if (request !== state.letsCookRequest || account !== state.activeStorageAccountId) return null;
+    if (payload?.automation?.accountId && String(payload.automation.accountId) !== String(account)) throw new Error("Сменился аккаунт.");
+    if (!payload?.state?.phase) throw new Error("Игра не вернула состояние события.");
+    const previousError = $("#lets-cook-details").dataset.phase === "error";
+    renderLetsCookDashboard(payload, { syncControls: !state.letsCookDirty && (options.syncControls !== false || previousError) });
+    if (previousError && !state.letsCookDirty) setCookingNote();
     if (!options.silent) {
       const inactive = payload.inactive === true || !["active", "claim_only"].includes(payload.state.phase);
       appendLog("Пора варить", inactive
@@ -19936,6 +21575,25 @@ async function handleLetsCookDashboard(options = {}) {
     }
     return payload;
   } catch (error) {
+    if (request !== state.letsCookRequest || account !== state.activeStorageAccountId) return null;
+    // The local switch must still be able to stop a saved automation while
+    // the remote event status is unavailable.
+    const saved = await apiRequest("GET", "/api/events/lets-cook/automation").catch(() => null);
+    if (request !== state.letsCookRequest || account !== state.activeStorageAccountId) return null;
+    state.letsCookDashboard = saved?.settings && String(saved.accountId) === String(account)
+      ? { unavailable: true, automation: saved } : null;
+    $("#lets-cook-auto").checked = !!state.letsCookDashboard?.automation.settings.enabled;
+    $("#lets-cook-details").dataset.phase = "error";
+    $("#lets-cook-brief-phase").textContent = $("#lets-cook-auto").checked ? "нет данных · авто включено" : "нет данных";
+    $("#lets-cook-phase").textContent = "нет данных";
+    setCookingNote("Не удалось загрузить событие. Обновите его перед запуском.", true);
+    syncCookingActions();
+    clearTimeout(state.letsCookPollTimerId);
+    state.letsCookPollTimerId = null;
+    if ($("#lets-cook-auto").checked && document.querySelector(".tab-button.is-active")?.dataset.tab === "misc"
+      && state.activeMiscSection === "events") {
+      state.letsCookPollTimerId = setTimeout(() => void handleLetsCookDashboard({ silent: true }), 60000);
+    }
     setServerStatus("event error", "error");
     appendLog("Пора варить", error.message || String(error), {
       source: "events",
@@ -20008,108 +21666,83 @@ function confirmLetsCookSoapSpending() {
   });
 }
 
-async function handleLetsCookSave() {
+async function handleLetsCookSave(event) {
+  if (state.letsCookBusy || !state.letsCookDashboard) return;
+  const account = state.activeStorageAccountId;
+  const oldSettings = state.letsCookDashboard.automation.settings;
+  const wasEnabled = !!oldSettings.enabled;
+  const stopping = event?.target?.id === "lets-cook-auto" && !$("#lets-cook-auto").checked;
+  state.letsCookBusy = true;
+  syncCookingActions();
   try {
-    const settings = collectLetsCookSettings();
-    const soapWasAllowed = state.letsCookDashboard?.automation?.settings?.allowSoapEnergy === true;
-    if (settings.allowSoapEnergy && !soapWasAllowed) {
-      const confirmed = await confirmLetsCookSoapSpending();
-      if (!confirmed) {
+    let settings = { enabled: false };
+    if (!stopping) {
+      for (const id of ["#lets-cook-interval", "#lets-cook-actions"]) {
+        const input = $(id);
+        if (!input.value || !input.reportValidity()) throw new Error("Проверьте интервал и число действий за проверку.");
+      }
+      settings = collectLetsCookSettings();
+      if (settings.allowSoapEnergy && !oldSettings.allowSoapEnergy && !await confirmLetsCookSoapSpending()) {
+        if (account !== state.activeStorageAccountId) return;
         $("#lets-cook-soap-energy").checked = false;
-        setServerStatus("ready", "ok");
+        $("#lets-cook-auto").checked = wasEnabled;
+        setCookingNote("Мыло не разрешено. Для сохранения остальных настроек нажмите «Применить».");
         return;
       }
     }
+    if (account !== state.activeStorageAccountId) return;
     setServerStatus("saving event automation", "busy");
-    await apiRequest("POST", "/api/events/lets-cook/automation", settings);
-    appendLog("Пора варить", settings.enabled
-      ? `автопрохождение включено · мыло ${settings.allowSoapEnergy ? "разрешено" : "запрещено"}`
-      : "автопрохождение выключено");
-    await handleLetsCookDashboard({ silent: true });
-    setServerStatus("ready", "ok");
+    const result = await apiRequest("POST", "/api/events/lets-cook/automation", { ...settings, expectedAccountId: account });
+    if (account !== state.activeStorageAccountId) return;
+    if (state.letsCookDashboard && result?.settings) state.letsCookDashboard.automation = result;
+    if (!stopping) state.letsCookDirty = false;
+    const message = stopping ? "Автопрохождение выключено." + (state.letsCookDirty ? " Изменения в форме ещё не сохранены." : "")
+      : settings.enabled ? "Настройки сохранены. Автопрохождение включено." : "Настройки сохранены. Автопрохождение выключено.";
+    appendLog("Пора варить", message);
+    setCookingNote(message);
+    const fresh = await handleLetsCookDashboard({ silent: true });
+    if (fresh && account === state.activeStorageAccountId) setServerStatus("ready", "ok");
   } catch (error) {
+    if (account !== state.activeStorageAccountId) return;
+    $("#lets-cook-auto").checked = wasEnabled;
     setServerStatus("event save error", "error");
-    appendLog("Пора варить", error.message || String(error), {
-      source: "events",
-      kind: "error",
-    });
+    setCookingNote(error.message || "Не удалось сохранить настройки.", true);
+    appendLog("Пора варить", error.message || String(error), { source: "events", kind: "error" });
+  } finally {
+    if (account === state.activeStorageAccountId) {
+      state.letsCookBusy = false;
+      syncCookingActions();
+    }
   }
 }
 
 async function handleLetsCookTick() {
-  const button = $("#lets-cook-tick-btn");
-  button.disabled = true;
+  if (state.letsCookBusy || state.letsCookDirty || $("#lets-cook-tick-btn").disabled) return;
+  const account = state.activeStorageAccountId;
+  state.letsCookBusy = true;
+  syncCookingActions();
   setServerStatus("running event tick", "busy");
   try {
     const result = await apiRequest("POST", "/api/events/lets-cook/tick", {
-      maxActions: Number($("#lets-cook-actions").value || 20),
+      maxActions: Number($("#lets-cook-actions").value || 20), expectedAccountId: account,
     });
-    appendLog("Пора варить", formatLetsCookAction(result.action));
-    await handleLetsCookDashboard({ silent: true });
-    setServerStatus("ready", "ok");
+    if (account !== state.activeStorageAccountId) return;
+    const action = result.action || result.lastAction;
+    const message = result.skipped ? "Предыдущая проверка ещё идёт." : action ? formatLetsCookAction(action) : "Проверка завершена.";
+    setCookingNote(message);
+    appendLog("Пора варить", message);
+    const fresh = await handleLetsCookDashboard({ silent: true, syncControls: false });
+    if (fresh && account === state.activeStorageAccountId) setServerStatus("ready", "ok");
   } catch (error) {
+    if (account !== state.activeStorageAccountId) return;
     setServerStatus("event tick error", "error");
-    appendLog("Пора варить", error.message || String(error), {
-      source: "events",
-      kind: "error",
-    });
+    setCookingNote(error.message || "Проверка не удалась.", true);
+    appendLog("Пора варить", error.message || String(error), { source: "events", kind: "error" });
   } finally {
-    button.disabled = false;
-  }
-}
-
-function renderBaulAutomation(automation) {
-  state.baulAutomation = automation;
-  $("#baul-auto-enabled").checked = Boolean(automation.enabled);
-  $("#baul-auto-require-wearable").checked = Boolean(automation.requireWearable);
-  $("#baul-auto-allow-soap").checked = Boolean(automation.allowSoap);
-  $("#baul-auto-min-level").value = automation.minLevel ?? 25;
-  $("#baul-auto-soap-limit").value = automation.soapDailyLimit ?? 0;
-  $("#baul-auto-status").textContent = automation.lastError
-    ? `Остановлено: ${automation.lastError}`
-    : `${automation.enabled ? "Включена" : "Выключена"} · мыло сегодня ${formatNumber(automation.soapSpentToday || 0)} / ${formatNumber(automation.soapDailyLimit || 0)}`;
-  if (automation.lastAction && automation.lastAction.at) {
-    appendLog("Автоматика баула", automation.lastAction.reason || automation.lastAction.type || "обновлена", {
-      key: `baul:${automation.lastAction.at}`,
-      at: automation.lastAction.at,
-      source: "misc",
-      kind: automation.lastError ? "error" : "automation",
-    });
-  }
-}
-
-async function loadBaulAutomation() {
-  try {
-    renderBaulAutomation(await apiRequest("GET", "/api/misc/baul-automation"));
-  } catch (error) {
-    appendLog("Автоматика баула", error.message || String(error), { source: "misc", kind: "error" });
-  }
-}
-
-async function handleBaulAutomationSave() {
-  const current = state.baulAutomation || {};
-  const allowSoap = $("#baul-auto-allow-soap").checked;
-  const soapDailyLimit = Number($("#baul-auto-soap-limit").value || 0);
-  if (allowSoap && soapDailyLimit <= 0) {
-    $("#baul-auto-allow-soap").checked = false;
-    appendLog("Автоматика баула", "Для расхода мыла задайте положительный суточный лимит.", { source: "misc", kind: "error" });
-    return;
-  }
-  if (allowSoap && !window.confirm(`Разрешить автоматике баула тратить до ${formatNumber(soapDailyLimit)} мыла за московские сутки?`)) {
-    $("#baul-auto-allow-soap").checked = false;
-    return;
-  }
-  try {
-    renderBaulAutomation(await apiRequest("POST", "/api/misc/baul-automation", {
-      expectedVersion: current.version,
-      enabled: $("#baul-auto-enabled").checked,
-      minLevel: Number($("#baul-auto-min-level").value || 25),
-      requireWearable: $("#baul-auto-require-wearable").checked,
-      allowSoap: $("#baul-auto-allow-soap").checked,
-      soapDailyLimit,
-    }));
-  } catch (error) {
-    appendLog("Автоматика баула", error.message || String(error), { source: "misc", kind: "error" });
+    if (account === state.activeStorageAccountId) {
+      state.letsCookBusy = false;
+      syncCookingActions();
+    }
   }
 }
 
@@ -20131,7 +21764,10 @@ function zarubaModeIconUrl(mode) {
   if (id === 3 || /авторитет/.test(name)) {
     return "/assets/game-icons/extracted/png-4x/avtoritetnaya-posylka-4x.png";
   }
-  return "/assets/pbot-logo-square.png";
+  if (id === 4 || /воров/.test(name)) {
+    return `${GAME_ASSET_BASE_URL}/PrisonV3/bosses/Icon/icon_vorovskoy.png`;
+  }
+  return CURRENCY_ICON_URLS.signet;
 }
 
 function zarubaTaskKindLabel(kind) {
@@ -20175,6 +21811,7 @@ const ZARUBA_TASK_UI_DEFINITIONS = Object.freeze({
     actionLabel: "Напрячь терпилу через взаимодействие с игроком",
     imageUrl: `${GAME_ASSET_BASE_URL}/Zaruba/ZarubActiv/i_winPlayer.webp`,
   }),
+  10: Object.freeze({ kind: "economy", objective: "cigarettes", actionLabel: "Заработать папиросы" }),
   11: Object.freeze({ kind: "master", objective: "knowledge", actionLabel: "Получить знания у мастера" }),
   12: Object.freeze({ kind: "katala", objective: "katala", actionLabel: "Сыграть с Каталой" }),
   13: Object.freeze({
@@ -20213,90 +21850,22 @@ function resolveZarubaTaskUiKnowledge(task) {
   };
 }
 
-function buildZarubaTaskCatalogUiView(payload) {
-  const serverCatalog = payload && payload.taskCatalog && typeof payload.taskCatalog === "object"
-    ? payload.taskCatalog
-    : null;
-  if (serverCatalog && Array.isArray(serverCatalog.entries)) {
-    return serverCatalog;
-  }
-  const byType = new Map();
-  for (const task of Array.isArray(payload && payload.tasks) ? payload.tasks : []) {
-    if (!task || typeof task !== "object") continue;
-    const knowledge = resolveZarubaTaskUiKnowledge(task);
-    const key = task.rawType === undefined || task.rawType === null
-      ? `label:${String(task.label || "unknown")}`
-      : `type:${String(task.rawType)}`;
-    const previous = byType.get(key);
-    byType.set(key, {
-      key,
-      rawType: task.rawType ?? null,
-      kind: knowledge.kind,
-      objective: knowledge.objective,
-      known: knowledge.known,
-      status: knowledge.status,
-      actionLabel: knowledge.actionLabel,
-      labelPattern: task.label || "",
-      samples: [...new Set([...(previous && previous.samples || []), task.label].filter(Boolean))],
-      occurrences: Number(previous && previous.occurrences || 0) + 1,
-    });
-  }
-  const entries = [...byType.values()];
-  const known = entries.filter((entry) => entry.known).length;
-  return {
-    summary: { observed: entries.length, known, unknown: entries.length - known },
-    entries,
-  };
-}
-
-function renderZarubaTaskCatalog(payload) {
-  const catalog = buildZarubaTaskCatalogUiView(payload);
-  const entries = Array.isArray(catalog.entries) ? catalog.entries : [];
-  const summary = catalog.summary || {};
-  const summaryTarget = $("#zaruba-task-catalog-summary");
-  const target = $("#zaruba-task-catalog");
-  if (summaryTarget) {
-    summaryTarget.textContent = `${formatNumber(summary.known || 0)}/${formatNumber(summary.observed || 0)} известных`;
-    summaryTarget.className = `badge ${Number(summary.unknown || 0) > 0 ? "badge-danger" : "badge-success"}`;
-  }
-  if (!target) return;
-  target.innerHTML = entries.map((entry) => {
-    const sample = Array.isArray(entry.samples) && entry.samples.length > 0
-      ? entry.samples[entry.samples.length - 1]
-      : entry.labelPattern || `Тип ${entry.rawType ?? "?"}`;
-    const actionLabel = entry.actionLabel || "Действие ещё не определено";
-    return `
-      <article class="zaruba-task-catalog-entry">
-        <div>
-          <strong>${escapeHtml(sample)}</strong>
-          ${buildBadge(entry.known ? "известно" : "неизвестно", entry.known ? "success" : "danger")}
-        </div>
-        <small>Тип ${escapeHtml(entry.rawType ?? "?")} · ${escapeHtml(zarubaTaskKindLabel(entry.kind))} · встречалось ${escapeHtml(formatNumber(entry.occurrences || 0))}</small>
-        <small>${escapeHtml(actionLabel)}</small>
-      </article>
-    `;
-  }).join("") || `<p class="inline-note">Пул заполнится при получении первого задания.</p>`;
-}
-
-function populateZarubaMasterSelect(preferredId = null) {
+function populateZarubaMasterSelect(preferredId = null, available = state.prisonDashboard?.masters) {
   const select = $("#zaruba-intellect-master");
   if (!select) return;
-  const masters = (state.prisonDashboard?.masters || [])
+  const masters = (available || [])
     .filter((master) => master && master.isUnlocked !== false && Number(master.id) > 0);
   const selectedId = preferredId || select.value || "";
   const options = [
     { value: "", label: "Автовыбор по энергии" },
-    ...masters.map((master) => ({
-      value: String(master.id),
-      label: master.name || `Мастер #${master.id}`,
+    ...masters.map(master => ({
+      value: String(master.id), label: master.name || `Мастер № ${master.id}`,
     })),
   ];
-  if (!syncSelectOptions(select, options)) {
-    return;
+  if (selectedId && !options.some(item => item.value === String(selectedId))) {
+    options.push({ value: String(selectedId), label: `Мастер № ${selectedId} · сохранён` });
   }
-  if (masters.some((master) => String(master.id) === String(selectedId))) {
-    select.value = String(selectedId);
-  }
+  if (syncSelectOptions(select, options)) select.value = String(selectedId);
 }
 
 function zarubaActivityLabel(entry) {
@@ -20304,6 +21873,10 @@ function zarubaActivityLabel(entry) {
   const labels = {
     start: "Заруба начата",
     claim: "Награда получена",
+    skip: "Задание пропущено",
+    wait: "Ожидание",
+    direct: "Выполнено действие",
+    noop: "Проверка",
     completed: "Задание выполнено",
     task_completed: "Задание выполнено",
     enqueue: "Цель добавлена в очередь",
@@ -20315,9 +21888,21 @@ function zarubaActivityLabel(entry) {
 }
 
 function zarubaActivityDetails(entry) {
-  const details = entry?.details || {};
+  const details = entry?.details || entry || {};
+  if (entry?.type === "skip" && details.soap) return [details.label, `${formatNumber(details.soap)} мыла`].filter(Boolean).join(" · ");
+  if (entry?.type === "queued" && details.count) return `Заданий в очереди · ${formatNumber(details.count)}`;
   const reason = String(details.reason || "").toLowerCase();
   const reasons = {
+    tasks_unavailable: "Игра ещё не вернула список заданий",
+    round_settling: "Время вышло, ждём результат",
+    mode_limit_reached: "В выбранном режиме закончились попытки на сегодня",
+    mode_locked: "Выбранный режим закрыт",
+    mode_unavailable: "Режим недоступен. Выберите другой",
+    claim_cost_unverified: "Проверьте стоимость получения награды в игре",
+    master_not_selected: "Выберите резервного мастера в настройках",
+    queue_tasks_already_processed: "Задания уже переданы в очередь",
+    queue_integration_disabled: "Автопостановка в очередь выключена",
+    nothing_to_do: "Доступных действий нет",
     insufficient_energy: "Недостаточно энергии",
     insufficient_chefir: "Не хватает чифира с учётом резерва",
     no_active_zaruba: "Активной зарубы нет",
@@ -20330,7 +21915,7 @@ function zarubaActivityDetails(entry) {
     || details.label
     || details.message
     || reasons[reason]
-    || (reason && reason !== "manual_tasks_only" ? translateUiText(reason.replaceAll("_", " ")) : "");
+    || (reason && reason !== "manual_tasks_only" ? translateUiText(String(details.reason).replaceAll("_", " ")) : "");
 }
 
 function meaningfulZarubaHistory(history) {
@@ -20365,186 +21950,69 @@ function renderZarubaSpending(spending = {}) {
 }
 
 function renderZarubaDashboard(payload, options = {}) {
+  const initial = !state.zarubaDashboard;
   state.zarubaDashboard = payload;
   const automation = payload.automation || {};
   const modes = Array.isArray(payload.modes) ? payload.modes : [];
-  const tasks = Array.isArray(payload.tasks)
-    ? payload.tasks
-    : payload.task
-      ? [payload.task]
-      : [];
-  const activeBossTasks = getActiveZarubaBossTasks(tasks);
-  const bossQueueToolbar = activeBossTasks.length > 1
-    ? `<div class="zaruba-task-queue-toolbar">
-        <span>Боссовые задания не меняют вашу очередь автоматически.</span>
-        <button class="action-button action-button-mini" type="button" data-zaruba-boss-queue-all>Добавить всех с ключами</button>
-      </div>`
-    : "";
+  const tasks = Array.isArray(payload.tasks) ? payload.tasks : payload.task ? [payload.task] : [];
+  const round = ZarubaView.roundAt(payload);
+  const busy = Boolean(state.zarubaMutation || state.zarubaStale);
+  const controls = $("#zaruba-policy-controls");
+  const preserveControls = !initial && (options.syncControls === false || controls.dataset.dirty === "true");
   const select = $("#zaruba-mode-select");
-  const currentMode = select ? select.value : "";
-  const preserveControls = options.syncControls === false;
-  const selectedMode = preserveControls
-    && modes.some((mode) => String(mode.id) === String(currentMode) && mode.unlocked)
-    ? currentMode
-    : automation.selectedMode || modes.find((mode) => mode.unlocked)?.id || "";
+  const selectedMode = automation.selectedMode
+    || modes.find(mode => String(mode.id) === String(payload.active?.mode) && mode.unlocked)?.id
+    || modes.find(mode => mode.unlocked && !mode.exhausted)?.id || "";
+  const selected = modes.find(mode => String(mode.id) === String(selectedMode));
+  if (syncSelectOptions(select, modes.map(mode => ({
+    value: String(mode.id), label: zarubaModeLabel(mode), disabled: !mode.unlocked || mode.exhausted,
+  })))) select.value = String(selectedMode);
+
+  $("#zaruba-heading").textContent = ZarubaView.heading(payload, round, modes);
+  const info = $("#zaruba-active");
+  const infoHtml = ZarubaView.roundInfo(payload, round, renderZarubaSpending(payload.spending));
+  info.hidden = !infoHtml;
+  info.innerHTML = infoHtml;
+  const updated = $("#zaruba-updated");
+  updated.textContent = payload.generatedAt ? `обновлено ${formatDate(payload.generatedAt)}` : "";
   renderStatGrid($("#zaruba-summary"), [
     { label: "Уровень", value: formatNumber(payload.progress?.level || 0) },
     { label: "Опыт", value: `${formatNumber(payload.progress?.xp || 0)} / ${formatNumber(payload.progress?.xpRequired || 0)}` },
     { label: "Печатки", value: formatNumber(payload.balances?.signet || 0) },
     { label: "Руда", value: formatNumber(payload.balances?.ore || 0) },
   ]);
-  const updated = $("#zaruba-updated");
-  if (updated) {
-    updated.textContent = payload.generatedAt ? `обновлено ${formatDate(payload.generatedAt)}` : "обновлено сейчас";
+  const modeList = $("#zaruba-modes");
+  const markup = ZarubaView.modesHtml(modes, selectedMode, busy);
+  if (modeList._lastHtml !== markup) {
+    modeList.innerHTML = markup;
+    modeList._lastHtml = markup;
   }
-  $("#zaruba-modes").innerHTML = modes.map((mode) => `
-    <article class="zaruba-mode-card ${mode.unlocked ? "" : "is-locked"} ${String(mode.id) === String(selectedMode) ? "is-selected" : ""}">
-      <div class="zaruba-mode-head">
-        <img class="zaruba-mode-icon" src="${escapeHtml(zarubaModeIconUrl(mode))}" alt="" loading="lazy">
-        <div>
-          <strong>${escapeHtml(mode.name)}</strong>
-          ${mode.unlocked ? buildBadge("доступен", "success") : buildBadge("закрыт", "neutral")}
-        </div>
-      </div>
-      <span>${escapeHtml(zarubaModeLabel(mode))}</span>
-      ${mode.lockReason ? `<small>${escapeHtml(mode.lockReason)}</small>` : ""}
-      <button class="text-button" type="button" data-zaruba-mode="${escapeHtml(mode.id)}" ${mode.unlocked ? "" : "disabled"}>Выбрать</button>
-    </article>
-  `).join("") || `<p class="inline-note">Игра не вернула список режимов.</p>`;
-  const selectReady = syncSelectOptions(select, modes.map((mode) => ({
-    value: String(mode.id),
-    label: zarubaModeLabel(mode),
-    disabled: !mode.unlocked,
-  })));
-  if (selectReady && modes.some((mode) => String(mode.id) === String(selectedMode) && mode.unlocked)) {
-    select.value = String(selectedMode);
-  }
-  const activeEndsAt = Number(payload.active?.endUnix) > 0
-    ? new Date(Number(payload.active.endUnix) * 1000)
-    : null;
-  $("#zaruba-active").innerHTML = payload.active
-    ? `
-      <div class="zaruba-active-heading"><strong>Заруба активна · режим ${escapeHtml(payload.active.mode || "—")}</strong>${renderZarubaSpending(payload.spending)}</div>
-      <span>${escapeHtml(tasks.filter((task) => task.completed).length)} из ${escapeHtml(tasks.length)} заданий закрыто${activeEndsAt ? ` · до ${escapeHtml(formatDate(activeEndsAt))}` : ""}</span>
-      <small>Автоматика работает только с вашими заданиями и не зависит от состава участников.</small>
-    `
-    : `<strong>Активной зарубы нет</strong><span>Можно выбрать доступный режим и запустить вручную.</span>`;
-  $("#zaruba-task").innerHTML = tasks.length > 0
-    ? `${bossQueueToolbar}${tasks.map((task) => {
-      const knowledge = resolveZarubaTaskUiKnowledge(task);
-      const displayKind = knowledge.kind || task.kind || "unknown";
-      const required = Number(task.requiredAmount || 0);
-      const current = Number(task.currentAmount || 0);
-      const percent = required > 0 ? Math.max(0, Math.min(100, current / required * 100)) : 0;
-      const progress = required > 0
-        ? `<div class="zaruba-task-progress">
-            <div><span>${escapeHtml(formatNumber(current))} / ${escapeHtml(formatNumber(required))}</span><strong>${escapeHtml(Math.round(percent))}%</strong></div>
-            <div class="loot-progress-track"><span style="width:${percent}%"></span></div>
-          </div>`
-        : "";
-      const execution = task.execution || {};
-      const taskImage = knowledge.imageUrl
-        ? knowledge.imageUrl
-        : displayKind === "boss" && Number(task.targetId) > 0
-          ? `/assets/bosses/${Number(task.targetId)}.webp`
-          : "";
-      const planParts = [];
-      if (Number(execution.steps) > 0) planParts.push(`${formatNumber(execution.steps)} шаг.`);
-      if (Number(execution.energy) > 0) planParts.push(`${formatNumber(execution.energy)} энергии`);
-      if (Number(execution.points) > 0) planParts.push(`+${formatNumber(execution.points)} к цели`);
-      if (Number(execution.profitRespect) > 0) planParts.push(`прибыль +${formatNumber(execution.profitRespect)}`);
-      const planTone = execution.status === "blocked"
-        ? "danger"
-        : execution.status === "waiting"
-          ? "neutral"
-          : "success";
-      const taskNote = task.automationPolicy?.allowed === false
-        ? task.automationPolicy.reason
-        : displayKind === "boss" && automation.queueBosses
-          ? "Босс будет добавлен по подходящему правилу; существующие бои сохраняют настройки."
-        : displayKind === "boss"
-        ? execution.status === "blocked"
-          ? execution.label || "Для этого удара нет подходящего оружия."
-          : "Ваша очередь первая; цель и цепочка ключей добавятся только по кнопке."
-        : execution.status === "blocked"
-          ? execution.label || "Это действие пока недоступно на текущем аккаунте."
-        : execution.strategy === "wait_profit"
-          ? "Ждём бесплатную прибыль — ходка не ставится."
-          : task.queueable && execution.queueable !== false
-            ? "После каждого шага цель сверяется с игрой."
-            : "Прогресс отслеживается по ответу игры.";
-      return `
-        <article class="zaruba-task-row ${task.completed ? "is-completed" : ""}" title="${escapeHtml(task.label)}">
-          <div class="zaruba-task-main">
-            <div class="zaruba-task-icon ${taskImage ? "has-image" : ""}">
-              ${taskImage
-                ? `<img src="${escapeHtml(taskImage)}" alt="" loading="lazy" onerror="this.hidden=true">`
-                : `<span aria-hidden="true">${displayKind === "prison" ? "⛓" : displayKind === "master" ? "🛠" : displayKind === "boss" ? "⚔" : displayKind === "podogrev" ? "⚡" : displayKind === "katala" ? "♠" : displayKind === "friend" ? "👥" : displayKind === "wheel" ? "◉" : "◆"}</span>`}
-            </div>
-            <div class="zaruba-task-copy">
-              <div class="zaruba-task-row-head">
-                <strong>${escapeHtml(task.label)}</strong>
-                ${buildBadge(task.completed ? "готово" : zarubaTaskKindLabel(displayKind), task.completed ? "success" : "neutral")}
-                ${task.completed ? "" : buildBadge(knowledge.known ? "распознано" : "неизвестно", knowledge.known ? "success" : "danger")}
-              </div>
-              ${task.subtitle ? `<small>${escapeHtml(task.subtitle)}</small>` : ""}
-            </div>
-          </div>
-          ${progress}
-          ${!task.completed ? `<div class="zaruba-task-actions"><button class="text-button" type="button" data-zaruba-skip="${escapeHtml(task.taskId)}" ${payload.active?.finishedSuccess || payload.active?.finishedFail ? "disabled" : ""}>Пропустить · ${formatNumber(task.skipCostSoap)} мыла</button></div>` : ""}
-          ${task.completed ? "" : `<div class="zaruba-task-plan">
-            ${buildBadge(
-              knowledge.known && (!task.knowledge || execution.strategy === "observe") && knowledge.actionLabel
-                  ? knowledge.actionLabel
-                  : execution.label || "наблюдение",
-              planTone,
-            )}
-            ${planParts.length ? `<span>${escapeHtml(planParts.join(" · "))}</span>` : ""}
-          </div>`}
-          ${!task.completed && displayKind === "boss" ? `
-            <div class="zaruba-task-actions">
-              <button
-                class="action-button action-button-mini"
-                type="button"
-                data-zaruba-boss-queue-task="${escapeHtml(String(task.taskId || ""))}"
-                title="Добавить босса и недостающую цепочку ключей после вашей очереди"
-                ${task.taskId && Number(task.targetId) > 0 && execution.queueable !== false ? "" : "disabled"}
-              >В очередь с ключами</button>
-            </div>
-          ` : ""}
-          ${task.completed ? "" : `<small class="zaruba-task-note">${escapeHtml(taskNote)}</small>`}
-        </article>
-      `;
-    }).join("")}`
-    : `<span>Текущих заданий нет.</span>`;
-  const selectedModeEntry = modes.find((mode) => String(mode.id) === String(select.value));
-  const startButton = document.querySelector('[data-zaruba-action="start"]');
-  const claimButton = document.querySelector('[data-zaruba-action="claim"]');
-  if (startButton) {
-    startButton.disabled = Boolean(payload.active) || !selectedModeEntry?.unlocked;
-    startButton.title = payload.active ? "Сначала завершите текущую Зарубу." : "";
-  }
-  if (claimButton) {
-    claimButton.disabled = !payload.pendingReward
-      && !payload.active?.finishedSuccess
-      && !payload.active?.finishedFail
-      && !payload.active?.allClosed;
-  }
-  const badge = $("#zaruba-automation-badge");
-  badge.className = automation.enabled ? "badge" : "badge badge-neutral";
-  badge.textContent = automation.enabled ? "автоматика включена" : "автоматика выключена";
-  populateZarubaMasterSelect(options.syncControls === false ? null : automation.intellectMasterId || null);
-  if (options.syncControls !== false) {
-    const controls = $("#zaruba-policy-controls");
-    if (controls.dataset.dirty !== "true") {
-      syncQuestPolicyControls(controls, automation);
-      renderZarubaBossRules(automation.bossRules || []);
-    }
+  $("#zaruba-mode-hint").textContent = ZarubaView.modeHint(selected, automation.selectedMode, automation.enabled && automation.autoStart);
+  const start = $('[data-zaruba-action="start"]');
+  start.hidden = !round.canStart;
+  start.closest(".zaruba-primary-actions").hidden = start.hidden;
+  start.disabled = busy || start.hidden || !selected?.unlocked || selected.exhausted;
+  start.textContent = selected ? `Начать · ${selected.name}` : "Начать Зарубу";
+  const claim = $('[data-zaruba-action="claim"]');
+  claim.hidden = !round.canClaim;
+  claim.disabled = busy || claim.hidden;
+  if (round.active && !busy) applyZarubaBossTasksToExistingQueue();
+  ZarubaView.renderTasks(payload, round, tasks, state.bossRunQueue || [], busy, previewZarubaQueue);
+
+  $("#zaruba-policy-summary").textContent = ZarubaView.automationSummary(automation);
+  $("#zaruba-auto-hint").textContent = ZarubaView.startHint(automation, selected, payload.progress);
+  $("#zaruba-automation-label").textContent = automation.enabled ? "Автоматика включена"
+    : controls.dataset.dirty === "true" ? "Сохранить и включить" : "Включить автоматику";
+  for (const id of ["#zaruba-auto-enabled", "#zaruba-auto-start"]) $(id).disabled = busy;
+  if (!state.zarubaAutomationSaveOperation) {
     $("#zaruba-auto-enabled").checked = Boolean(automation.enabled);
     $("#zaruba-auto-start").checked = Boolean(automation.autoStart);
-    if ($("#zaruba-only-without-profit")) {
-      $("#zaruba-only-without-profit").checked = Boolean(automation.onlyWithoutProfit);
-    }
+    $("#zaruba-save-btn").disabled = busy;
+  }
+  if (!preserveControls && !hasFocusedSelect(controls)) {
+    syncQuestPolicyControls(controls, automation);
+    renderZarubaBossRules(automation.bossRules || []);
+    populateZarubaMasterSelect(automation.intellectMasterId || null);
     $("#zaruba-intellect-master").value = automation.intellectMasterId || "";
     $("#zaruba-chefir-reserve").value = automation.chefirReserve || 0;
   }
@@ -20552,11 +22020,13 @@ function renderZarubaDashboard(payload, options = {}) {
   const lastReason = String(last?.reason || last?.details?.reason || "").toLowerCase();
   $("#zaruba-last-action").textContent = automation.lastError
     ? `Остановлено: ${automation.lastError}`
+    : controls.dataset.dirty === "true"
+      ? "Есть несохранённые изменения"
     : lastReason === "manual_tasks_only"
       ? "Задания отслеживаются. Действия, требующие вашего решения, оставлены вам."
       : last
         ? `${zarubaActivityLabel(last)}${zarubaActivityDetails(last) ? ` · ${zarubaActivityDetails(last)}` : ""}`
-        : "Задания отслеживаются автоматически; выполненных действий пока нет.";
+        : automation.enabled ? "Ждём первую проверку заданий." : "";
   const history = (Array.isArray(automation.history) ? automation.history : [])
     .filter((entry) => entry && typeof entry === "object" && !Array.isArray(entry));
   const activity = meaningfulZarubaHistory(history);
@@ -20569,70 +22039,141 @@ function renderZarubaDashboard(payload, options = {}) {
       </div>
     `).join("")}`
     : `<div class="zaruba-activity-empty">Значимых событий пока нет. Технические проверки сюда не попадают.</div>`;
-  applyZarubaBossTasksToExistingQueue();
+}
+
+function setZarubaStatus(message = "", failed = false) {
+  const node = $("#zaruba-action-message");
+  node.hidden = !message;
+  node.classList.toggle("is-error", failed);
+  node.textContent = message;
+  if (message && node.getBoundingClientRect().bottom < 60) node.scrollIntoView({ block: "center" });
+}
+
+function resetZarubaDashboard() {
+  state.zarubaRequest++;
+  state.zarubaRefreshRunning = false;
+  state.zarubaDashboard = null;
+  state.zarubaMutation = null;
+  state.zarubaStale = false;
+  state.zarubaAutomationSaveSequence++;
+  state.zarubaAutomationSaveOperation = null;
+  $("#zaruba-policy-controls").dataset.dirty = "false";
+  for (const id of ["#zaruba-task", "#zaruba-modes", "#zaruba-summary", "#zaruba-active", "#zaruba-history", "#zaruba-boss-rules",
+    "#zaruba-last-action", "#zaruba-boss-queue-status", "#zaruba-updated", "#zaruba-policy-summary", "#zaruba-auto-hint"]) {
+    const node = $(id);
+    node.replaceChildren();
+    node._lastHtml = null;
+  }
+  $("#zaruba-filter").hidden = true;
+  $("#zaruba-connection").hidden = true;
+  $("#zaruba-heading").textContent = "Загружаю задания…";
+  for (const button of document.querySelectorAll("[data-zaruba-action]")) button.hidden = true;
+  setZarubaStatus();
+  setZarubaSaveButtonState("idle");
+  for (const id of ["#zaruba-auto-enabled", "#zaruba-auto-start", "#zaruba-save-btn"]) $(id).disabled = true;
 }
 
 async function handleZarubaDashboard(options = {}) {
-  if (state.zarubaRefreshRunning) return state.zarubaDashboard;
+  if (state.zarubaRefreshRunning || state.zarubaMutation || state.zarubaAutomationSaveOperation) return state.zarubaDashboard;
   state.zarubaRefreshRunning = true;
-  if (!options.silent) setServerStatus("loading zaruba", "busy");
+  const request = ++state.zarubaRequest;
+  const account = state.activeStorageAccountId;
+  const current = () => request === state.zarubaRequest && account === state.activeStorageAccountId;
+  const errorNode = $("#zaruba-connection");
+  if (!options.silent) {
+    setZarubaStatus();
+    setServerStatus("loading zaruba", "busy");
+  }
   try {
     const payload = await apiRequest("GET", "/api/zaruba/dashboard");
+    if (!current()) return null;
+    if (account && payload.selfUserId && String(account) !== String(payload.selfUserId)) throw new Error("Сменился аккаунт. Обновите страницу.");
     if (!state.bossDashboard && options.syncControls !== false) {
       await handleBossDashboard({ silent: true, showStatus: false, fast: true });
     }
+    if (!current()) return null;
+    state.zarubaStale = false;
+    errorNode.hidden = true;
     renderZarubaDashboard(payload, options);
-    if (!options.silent) {
-      setServerStatus("ready", "ok");
-    }
+    if (!options.silent) setServerStatus("ready", "ok");
     return payload;
   } catch (error) {
+    if (!current()) return null;
+    state.zarubaStale = true;
+    errorNode.textContent = `${error.message || "Не удалось обновить Зарубу."} ${state.zarubaDashboard ? "Показаны данные последней проверки. " : ""}Повторим через 15 секунд.`;
+    errorNode.hidden = false;
+    if (state.zarubaDashboard) renderZarubaDashboard(state.zarubaDashboard, { syncControls: false });
+    else $("#zaruba-heading").textContent = "Задания недоступны";
     if (!options.silent) {
       setServerStatus("zaruba error", "error");
       appendDiagnosticError("zaruba", error);
     }
     return null;
   } finally {
-    state.zarubaRefreshRunning = false;
+    if (request === state.zarubaRequest) state.zarubaRefreshRunning = false;
   }
 }
 
 function startZarubaSync(intervalMs = ZARUBA_REFRESH_INTERVAL_MS) {
   if (state.zarubaPollTimerId) clearInterval(state.zarubaPollTimerId);
+  let nextRefresh = Date.now() + intervalMs;
   state.zarubaPollTimerId = setInterval(() => {
-    const panelActive = document.querySelector('[data-panel="zaruba"]')?.classList.contains("is-active");
-    if (document.visibilityState === "visible" && panelActive) {
+    if (document.visibilityState !== "visible" || !document.querySelector('[data-panel="zaruba"]')?.classList.contains("is-active")) return;
+    const countdown = $("#zaruba-countdown");
+    const now = Date.now();
+    if (countdown && state.zarubaDashboard?.round?.endTime) {
+      const remaining = state.zarubaDashboard.round.endTime - now;
+      countdown.textContent = ZarubaView.clockLabel(remaining);
+      if (remaining <= 0) {
+        renderZarubaDashboard(state.zarubaDashboard, { syncControls: false });
+        nextRefresh = now;
+      }
+    }
+    if (now >= nextRefresh) {
+      nextRefresh = now + Math.max(5_000, Number(intervalMs) || ZARUBA_REFRESH_INTERVAL_MS);
       void handleZarubaDashboard({ silent: true, syncControls: false });
     }
-  }, Math.max(5_000, Number(intervalMs) || ZARUBA_REFRESH_INTERVAL_MS));
+  }, 1_000);
 }
 
 async function handleZarubaBossQueueBuild(taskId = null) {
+  const original = state.zarubaDashboard;
+  const offered = (original?.tasks || []).filter(task => (!taskId || String(task.taskId) === String(taskId))
+    && ZarubaView.taskView(task, resolveZarubaTaskUiKnowledge(task), state.bossRunQueue || [], previewZarubaQueue).queueAllowed);
+  if (!offered.length || !ZarubaView.roundAt(original).active) return;
+  const current = beginZarubaMutation();
+  if (!current) return;
   const status = $("#zaruba-boss-queue-status");
   setServerStatus("building Zaruba boss queue", "busy");
   if (status) status.textContent = "Сверяю ключи и существующую очередь…";
   try {
-    await handleBossDashboard({
+    const snapshot = await handleBossDashboard({
       fast: true,
       silent: true,
       showStatus: false,
       syncQueue: true,
     });
-    const allTasks = getActiveZarubaBossTasks();
-    const tasks = taskId
-      ? allTasks.filter((task) => String(task.taskId || "") === String(taskId))
-      : allTasks;
-    if (tasks.length === 0) {
-      if (status) status.textContent = "Активных заданий Зарубы на боссов уже нет.";
-      setServerStatus("ready", "ok");
-      return;
-    }
-
-    const initialPlan = buildZarubaBossQueuePlan({ tasks });
+    if (!current()) return;
+    if (!snapshot) throw new Error("Не удалось сверить босса и ключи.");
+    const initialPlan = buildZarubaBossQueuePlan({ tasks: offered });
     await offerBossComboSetupForQueue([
       ...initialPlan.entries,
       ...initialPlan.replacements.map((item) => item.item),
     ]);
+    if (!current()) return;
+    // The combo editor may have stayed open until another round started.
+    const fresh = await apiRequest("GET", "/api/zaruba/dashboard");
+    if (!current()) return;
+    if (String(original.selfUserId) !== String(fresh.selfUserId)) throw new Error("Сменился аккаунт.");
+    state.zarubaDashboard = fresh;
+    const tasks = getActiveZarubaBossTasks().filter(task => offered.some(item =>
+      item.taskId === task.taskId && item.targetId === task.targetId && item.objective === task.objective)
+      && ZarubaView.taskView(task, resolveZarubaTaskUiKnowledge(task), state.bossRunQueue || [], previewZarubaQueue).queueAllowed);
+    if (original.runKey !== fresh.runKey || !tasks.length) {
+      setZarubaStatus("Задания изменились. В очередь ничего не добавлено.");
+      setServerStatus("ready", "ok");
+      return;
+    }
     const plan = buildZarubaBossQueuePlan({ tasks });
     const operations = [
       ...plan.replacements.map((item) => ({ type: "replace", from: item.from, item: item.item })),
@@ -20640,9 +22181,9 @@ async function handleZarubaBossQueueBuild(taskId = null) {
     ];
     if (operations.length === 0) {
       const message = plan.blocked.length > 0
-        ? "Не удалось построить доступную цепочку ключей в пределах сегодняшних попыток."
-        : "Эти боссы уже отмечены в вашей очереди; порядок не менялся.";
-      if (status) status.textContent = message;
+        ? plan.blocked[0].hint || "Не удалось построить доступную цепочку ключей в пределах сегодняшних попыток."
+        : "Эти боссы уже отмечены в вашей очереди. Порядок сохранён.";
+      if (status) status.textContent = plan.blocked.length ? "Проверено. Очередь осталась без изменений." : message;
       appendLog("Заруба · очередь боссов", message, { source: "zaruba" });
       setServerStatus(plan.blocked.length > 0 ? "Zaruba boss queue blocked" : "ready", plan.blocked.length > 0 ? "error" : "ok");
       return;
@@ -20659,33 +22200,45 @@ async function handleZarubaBossQueueBuild(taskId = null) {
     markBossRunQueueEdited();
     persistBossRunQueue();
     renderBossRunQueue();
-    await syncBossAutomationAfterQueueEdit(
+    const synced = await syncBossAutomationAfterQueueEdit(
       "Заруба · очередь боссов",
       { queueOperations: operations },
       { includeQueue: false },
     );
+    if (!current()) return;
+    if (!synced) throw new Error("Очередь изменена локально. Сервер не подтвердил сохранение, проверьте список боссов.");
     if (state.bossAuto.autoStartNext) scheduleBossStartUiSync();
-    const targetCount = plan.entries.filter((entry) => entry.serverTaskId).length + plan.replacements.length;
-    const keyBossCount = plan.entries.length - plan.entries.filter((entry) => entry.serverTaskId).length;
-    const message = `Ваша очередь сохранена первой. Добавлено для Зарубы: целей ${formatNumber(targetCount)}, боссов для ключей ${formatNumber(keyBossCount)}.${plan.blocked.length > 0 ? ` Не удалось построить: ${formatNumber(plan.blocked.length)}.` : ""}`;
+    const targetCount = plan.entries.filter((entry) => entry.serverTaskId).length;
+    const keyBossCount = plan.entries.length - targetCount;
+    const message = [
+      targetCount && "Новых целей в очереди · " + formatNumber(targetCount),
+      plan.replacements.length && "Отмечено в вашей очереди · " + formatNumber(plan.replacements.length),
+      keyBossCount && "Добавлено боёв за ключи · " + formatNumber(keyBossCount),
+      plan.blocked.length && "Недоступных целей · " + formatNumber(plan.blocked.length),
+    ].filter(Boolean).join(". ") + ". Порядок ваших целей сохранён.";
     if (status) status.textContent = message;
     appendLog("Заруба · очередь боссов", message, { source: "zaruba" });
     setServerStatus("ready", "ok");
   } catch (error) {
+    if (!current()) return;
     const message = error.message || String(error);
     if (status) status.textContent = `Не удалось сформировать очередь: ${message}`;
     appendLog("Заруба · очередь боссов", message, { source: "zaruba", kind: "error" });
     setServerStatus("Zaruba boss queue error", "error");
+  } finally {
+    endZarubaMutation(current);
   }
 }
 
 function collectZarubaAutomationOptions() {
+  if (!$("#zaruba-chefir-reserve").reportValidity()) throw new Error("Проверьте резерв чифира.");
+
   const current = state.zarubaDashboard?.automation || {};
   const enabled = $("#zaruba-auto-enabled").checked;
   return {
     expectedVersion: current.version,
     enabled,
-    selectedMode: $("#zaruba-mode-select").value || null,
+    selectedMode: $("#zaruba-mode-select").value || current.selectedMode || null,
     autoStart: $("#zaruba-auto-start").checked,
     autoClaimFree: enabled,
     enqueueTasks: enabled,
@@ -20852,40 +22405,54 @@ function handleBossRunPresetDelete() {
   appendLog("Boss queue preset deleted", preset.name);
 }
 
-async function handleZarubaAutomationSave() {
-  // Checkbox changes can be made back-to-back.  Serialize saves and collect
-  // the form values when each request starts, so an older response cannot
-  // overwrite newer toggle choices before the next application restart.
+async function handleZarubaAutomationSave(event) {
+  if (!state.zarubaDashboard || state.zarubaMutation || state.zarubaStale) return;
+  const account = state.activeStorageAccountId;
+  const quick = event?.type === "change";
+  // Enabling with a draft must honour its limits. Turning automation off is
+  // always possible, even when a numeric input is temporarily invalid.
   const previousSave = state.zarubaAutomationSaveOperation || Promise.resolve();
-  const saveSequence = state.zarubaAutomationSaveSequence + 1;
-  state.zarubaAutomationSaveSequence = saveSequence;
+  const sequence = ++state.zarubaAutomationSaveSequence;
+  const controls = $("#zaruba-policy-controls");
+  const isLatest = () => sequence === state.zarubaAutomationSaveSequence && account === state.activeStorageAccountId;
+  state.zarubaRequest++;
+  state.zarubaRefreshRunning = false;
   setZarubaSaveButtonState("saving");
-  const save = previousSave
-    .catch(() => undefined)
-    .then(async () => {
-      const options = collectZarubaAutomationOptions();
-      const controls = $("#zaruba-policy-controls");
-      const revision = controls.dataset.revision || "0";
-      const automation = await apiRequest("POST", "/api/zaruba/automation", options);
-      if ((controls.dataset.revision || "0") === revision) controls.dataset.dirty = "false";
-      if (state.zarubaDashboard) {
-        state.zarubaDashboard.automation = automation;
-        renderZarubaDashboard(state.zarubaDashboard, { syncControls: false });
-      }
-      appendLog("Зарубы", options.enabled ? "автоматика включена" : "автоматика выключена", { source: "zaruba" });
-      if (saveSequence === state.zarubaAutomationSaveSequence) {
-        setZarubaSaveButtonState("saved");
-      }
-      return automation;
-    })
-    .catch(async (error) => {
-      appendLog("Зарубы", error.message || String(error), { source: "zaruba", kind: "error" });
-      if (saveSequence === state.zarubaAutomationSaveSequence) {
-        setZarubaSaveButtonState("error");
-      }
+  let failed = false;
+  const save = previousSave.catch(() => undefined).then(async () => {
+    if (account !== state.activeStorageAccountId || !state.zarubaDashboard) return null;
+    const revision = controls.dataset.revision;
+    const saveDraft = !quick || (controls.dataset.dirty === "true" && $("#zaruba-auto-enabled").checked
+      && !state.zarubaDashboard.automation.enabled);
+    const options = !saveDraft ? {
+      enabled: $("#zaruba-auto-enabled").checked,
+      autoStart: $("#zaruba-auto-start").checked,
+      selectedMode: $("#zaruba-mode-select").value || state.zarubaDashboard.automation?.selectedMode || null,
+    } : collectZarubaAutomationOptions();
+    const automation = await apiRequest("POST", "/api/zaruba/automation", options);
+    if (account !== state.activeStorageAccountId || !state.zarubaDashboard) return null;
+    if (saveDraft && controls.dataset.revision === revision) controls.dataset.dirty = "false";
+    state.zarubaDashboard.automation = automation;
+    appendLog("Зарубы", options.enabled ? "автоматика включена" : "автоматика выключена", { source: "zaruba" });
+    return automation;
+  }).catch(error => {
+    if (!isLatest()) return null;
+    failed = true;
+    $("#zaruba-last-action").textContent = error.message || String(error);
+    appendLog("Зарубы", error.message || String(error), { source: "zaruba", kind: "error" });
+    return null;
+  }).finally(async () => {
+    if (!isLatest()) return;
+    state.zarubaAutomationSaveOperation = null;
+    setZarubaSaveButtonState(failed ? "error" : quick || controls.dataset.dirty === "true" ? "idle" : "saved");
+    if (failed) {
+      const problem = $("#zaruba-last-action").textContent;
       await handleZarubaDashboard({ silent: true });
-      return null;
-    });
+      if (isLatest()) $("#zaruba-last-action").textContent = problem;
+    } else if (state.zarubaDashboard) {
+      renderZarubaDashboard(state.zarubaDashboard, { syncControls: false });
+    }
+  });
   state.zarubaAutomationSaveOperation = save;
   return save;
 }
@@ -20917,62 +22484,56 @@ function setZarubaSaveButtonState(status) {
   }
 }
 
+function beginZarubaMutation() {
+  if (!state.zarubaDashboard || state.zarubaStale || state.zarubaMutation || state.zarubaAutomationSaveOperation) return null;
+  const operation = { account: state.activeStorageAccountId };
+  state.zarubaMutation = operation;
+  state.zarubaRequest++;
+  state.zarubaRefreshRunning = false;
+  setZarubaStatus();
+  renderZarubaDashboard(state.zarubaDashboard, { syncControls: false });
+  return () => state.zarubaMutation === operation && operation.account === state.activeStorageAccountId;
+}
+
+function endZarubaMutation(current) {
+  if (!current()) return;
+  state.zarubaMutation = null;
+  renderZarubaDashboard(state.zarubaDashboard, { syncControls: false });
+}
+
 async function handleZarubaModeSelect(mode) {
   const selectedMode = String(mode || "").trim();
   const dashboard = state.zarubaDashboard;
-  const modes = Array.isArray(dashboard && dashboard.modes) ? dashboard.modes : [];
-  const entry = modes.find((candidate) => String(candidate.id) === selectedMode);
-  if (!dashboard || !entry || !entry.unlocked) return;
-
-  const previousMode = dashboard.automation && dashboard.automation.selectedMode || null;
-  dashboard.automation = {
-    ...(dashboard.automation || {}),
-    selectedMode,
-  };
-  const select = $("#zaruba-mode-select");
-  if (select) select.value = selectedMode;
-  renderZarubaDashboard(dashboard, { syncControls: false });
-
+  const entry = dashboard?.modes?.find(candidate => String(candidate.id) === selectedMode);
+  if (!entry?.unlocked || entry.exhausted || selectedMode === String(dashboard.automation?.selectedMode)) return;
+  const current = beginZarubaMutation();
+  if (!current) return;
+  const hint = $("#zaruba-mode-hint");
+  hint.textContent = "Сохраняю выбранный режим…";
+  let errorMessage = "";
   try {
     const automation = await apiRequest("POST", "/api/zaruba/automation", { selectedMode });
+    if (!current()) return;
     dashboard.automation = automation;
-    renderZarubaDashboard(dashboard, { syncControls: false });
-    appendLog("Зарубы", `Выбран режим: ${zarubaModeLabel(entry)}`, { source: "zaruba" });
+    appendLog("Зарубы", `Выбран режим «${entry.name}»`, { source: "zaruba" });
   } catch (error) {
-    dashboard.automation = {
-      ...(dashboard.automation || {}),
-      selectedMode: previousMode,
-    };
-    renderZarubaDashboard(dashboard);
-    appendLog("Зарубы", error.message || String(error), { source: "zaruba", kind: "error" });
+    if (!current()) return;
+    errorMessage = error.message || String(error);
+    appendLog("Зарубы", errorMessage, { source: "zaruba", kind: "error" });
+  } finally {
+    if (current()) {
+      endZarubaMutation(current);
+      if (errorMessage) hint.textContent = errorMessage;
+      $(`[data-zaruba-mode="${CSS.escape(selectedMode)}"]`)?.focus({ preventScroll: true });
+    }
   }
 }
 
-let zarubaSkipPending = false;
-
 async function handleZarubaSkip(button) {
-  if (zarubaSkipPending || !state.zarubaDashboard) return;
-  zarubaSkipPending = true;
-  button.disabled = true;
-  try {
-    const request = { action: "skip", taskId: button.dataset.zarubaSkip,
-      dryRun: true, expectedStateVersion: state.zarubaDashboard.stateVersion };
-    const preview = await apiRequest("POST", "/api/zaruba/action", request);
-    const soap = preview.plan?.expectedCost?.soap;
-    if (!Number.isSafeInteger(soap) || soap <= 0) throw new Error("Цена пропуска неизвестна.");
-    if (!window.confirm(`Пропустить это задание за ${formatNumber(soap)} мыла?`)) return;
-    const result = await apiRequest("POST", "/api/zaruba/action", {
-      ...request, dryRun: false, confirmed: true, maxSoap: soap,
-      expectedStateVersion: preview.plan.stateVersion,
-    });
-    renderZarubaDashboard(result.dashboard);
-    await handleEconomyRefresh();
-  } catch (error) {
-    appendLog("Зарубы", error.message || String(error), { source: "zaruba", kind: "error" });
-  } finally {
-    zarubaSkipPending = false;
-    button.disabled = false;
-  }
+  const dashboard = state.zarubaDashboard;
+  const task = dashboard?.tasks?.find(item => String(item.taskId) === button.dataset.zarubaSkip);
+  if (!task || !ZarubaView.roundAt(dashboard).active || !ObjectiveTools.canSkip(task, dashboard.active)) return;
+  await handleZarubaAction("skip", task);
 }
 
 async function handleBossQueueComboSettingChange(event) {
@@ -20992,38 +22553,52 @@ async function handleBossQueueComboSettingChange(event) {
   }
 }
 
-async function handleZarubaAction(action) {
-  const button = document.querySelector(`[data-zaruba-action="${action}"]`);
-  if (!state.zarubaDashboard || !button) return;
-  button.disabled = true;
-  const request = {
-    action,
-    mode: $("#zaruba-mode-select").value || undefined,
-    dryRun: true,
-    expectedStateVersion: state.zarubaDashboard.stateVersion,
-  };
+async function handleZarubaAction(action, task = null) {
+  const dashboard = state.zarubaDashboard;
+  const round = ZarubaView.roundAt(dashboard);
+  const mode = $("#zaruba-mode-select").value;
+  const selected = dashboard?.modes?.find(item => String(item.id) === mode);
+  if (action === "start" && (!round.canStart || !selected?.unlocked || selected.exhausted)) return;
+  if (action === "claim" && !round.canClaim) return;
+  if (action === "skip" && (!task || !round.active)) return;
+  const current = beginZarubaMutation();
+  if (!current) return;
+  const request = { action, dryRun: true, expectedStateVersion: dashboard.stateVersion,
+    ...(action === "start" ? { mode } : {}), ...(task ? { taskId: task.taskId } : {}) };
+  let refresh = false;
   try {
     const preview = await apiRequest("POST", "/api/zaruba/action", request);
-    state.zarubaActionPreview = preview;
-    const costSummary = Object.entries(preview.plan?.expectedCost || {})
-      .filter(([, amount]) => Number(amount) > 0)
-      .map(([currency, amount]) => `${formatNumber(amount)} ${currency}`)
-      .join(", ");
-    if (!window.confirm(`Выполнить реальное действие Зарубы «${button.textContent.trim()}»?${costSummary ? ` Подтверждённый расход: ${costSummary}.` : ""} Состояние будет повторно сверено.`)) {
-      return;
+    if (!current()) return;
+    const soap = preview.plan?.expectedCost?.soap;
+    if (task && (!Number.isSafeInteger(soap) || soap <= 0 || soap !== task.skipCostSoap)) {
+      throw new Error("Игра изменила цену пропуска. Проверьте стоимость на карточке.");
     }
+    const prompt = task ? `Пропустить задание «${task.label}» за ${formatNumber(soap)} мыла?`
+      : action === "start" ? `Начать Зарубу в режиме «${selected.name}»?`
+      : "Забрать бесплатную награду за Зарубу?";
+    if (!window.confirm(prompt) || !current()) return;
     const result = await apiRequest("POST", "/api/zaruba/action", {
-      ...request,
-      dryRun: false,
-      confirmed: true,
+      ...request, dryRun: false, confirmed: true, expectedStateVersion: preview.plan.stateVersion,
+      ...(task ? { maxSoap: soap } : {}),
     });
-    appendLog("Зарубы", `${action}: выполнено`, { source: "zaruba" });
-    renderZarubaDashboard(result.dashboard);
-    await handleEconomyRefresh();
+    if (!current()) return;
+    const success = task ? `Задание пропущено · ${formatNumber(soap)} мыла`
+      : action === "start" ? `Заруба начата · ${selected.name}` : "Награда получена";
+    appendLog("Зарубы", success, { source: "zaruba" });
+    if (result.dashboard) state.zarubaDashboard = result.dashboard;
+    else refresh = true;
+    setZarubaStatus(success);
+    void handleEconomyRefresh();
   } catch (error) {
+    if (!current()) return;
+    refresh = true;
+    setZarubaStatus(error.message || String(error), true);
     appendLog("Зарубы", error.message || String(error), { source: "zaruba", kind: "error" });
   } finally {
-    button.disabled = false;
+    if (current()) {
+      endZarubaMutation(current);
+      if (refresh) await handleZarubaDashboard({ silent: true, syncControls: false });
+    }
   }
 }
 
@@ -21065,7 +22640,7 @@ function renderPrisonQueueEditor(automation = state.prisonAutomation || {}) {
           <div class="prison-queue-item-copy">
             <div class="prison-queue-item-title">
               <strong>${index + 1}. ${escapeHtml(targetName)}</strong>
-              ${index === 0 ? buildBadge("сейчас", "success") : buildBadge("ожидает", "neutral")}
+              ${index === 0 && automation.enabled ? buildBadge("сейчас", "success") : buildBadge("ожидает", "neutral")}
               ${isZaruba ? buildBadge("заруба", "warning") : ""}
             </div>
             ${item.taskLabel ? `<span>${escapeHtml(item.taskLabel)}</span>` : ""}
@@ -21085,47 +22660,66 @@ function renderPrisonQueueEditor(automation = state.prisonAutomation || {}) {
   }).join("") || `<p class="inline-note">Очередь пуста. Добавьте обычную цель или включите автоматику Заруб — нужные пункты появятся здесь сами.</p>`;
 }
 
-async function savePrisonQueue(queue) {
-  const automation = await apiRequest("POST", "/api/prison/automation", { queue });
-  if (state.prisonDashboard) state.prisonDashboard.automation = automation;
-  renderPrisonAutomation(automation);
-  renderPrisonQueueEditor(automation);
-  return automation;
+function syncPrisonPlanHint() {
+  const hasQueue = Boolean(state.prisonAutomation?.queue?.length);
+  const start = !hasQueue && !state.prisonAutomation?.enabled && $("#prison-auto").checked;
+  const title = $("#prison-plan-hint");
+  if (title) title.textContent = start ? "При запуске в план добавится выбранная цель с указанным условием."
+    : hasQueue ? "Чтобы пройти ещё одну цель, добавьте её в конец плана." : "Выберите цель и добавьте её в план.";
+  $("#prison-save-btn").textContent = start ? "Запустить выбранную цель" : "Сохранить настройки";
+  $("#prison-tick-btn").textContent = state.prisonAutomation?.enabled ? "Шаг автоматики" : "Проверить сбор";
+}
+
+async function savePrisonQueue(queueEdit) {
+  if (state.prisonQueueSaving || state.prisonActionPending) return;
+  const account = state.activeStorageAccountId;
+  state.prisonQueueSaving = true;
+  syncPrisonActionButtons();
+  try {
+    const automation = await apiRequest("POST", "/api/prison/automation", { queueEdit });
+    if (account !== state.activeStorageAccountId) return;
+    if (state.prisonDashboard) state.prisonDashboard.automation = automation;
+    renderPrisonAutomation(automation);
+    setPrisonActionResult(`План сохранён · целей ${formatNumber(automation.queue?.length || 0)}`);
+    return automation;
+  } catch (error) {
+    if (account !== state.activeStorageAccountId) return;
+    setPrisonActionResult(`Не удалось изменить план. ${error.message}`, true);
+    appendDiagnosticError("prison", error);
+    await refreshPrisonQueue(true);
+  } finally {
+    state.prisonQueueSaving = false;
+    syncPrisonActionButtons();
+  }
 }
 
 async function handlePrisonQueueClick(event) {
   const button = event.target.closest("[data-prison-queue-action]");
-  if (!button) return;
-  const queue = [...(state.prisonAutomation?.queue || [])];
+  if (!button || button.disabled) return;
+  const queue = state.prisonAutomation?.queue || [];
   const index = Number(button.dataset.index);
-  const action = button.dataset.prisonQueueAction;
-  if (action === "remove") queue.splice(index, 1);
-  if (action === "up" && index > 0) [queue[index - 1], queue[index]] = [queue[index], queue[index - 1]];
-  if (action === "down" && index < queue.length - 1) [queue[index], queue[index + 1]] = [queue[index + 1], queue[index]];
-  await savePrisonQueue(queue);
+  const type = button.dataset.prisonQueueAction;
+  const queueItemId = button.closest("[data-queue-item-id]")?.dataset.queueItemId;
+  if (!queue[index] || queueItemId !== String(queue[index].queueItemId)) return;
+  const adjacentId = type === "remove" ? undefined : queue[index + (type === "up" ? -1 : 1)]?.queueItemId;
+  await savePrisonQueue({ type, queueItemId, adjacentId });
+}
+
+function selectedPrisonQueueItem() {
+  const { targetType, targetId, unlocked, isDay } = getPrisonFormTarget();
+  if (!unlocked) return null;
+  const goalType = $("#prison-queue-goal")?.value === "collection" ? "collection" : "runs";
+  if (goalType === "runs" && !$("#prison-queue-runs").reportValidity()) return null;
+  return {
+    queueItemId: `manual-${targetType}-${targetId}-${crypto.randomUUID()}`,
+    targetType, targetId, isDay, goalType,
+    runTarget: goalType === "runs" ? Number($("#prison-queue-runs").value) : null,
+  };
 }
 
 async function handlePrisonQueueAdd() {
-  const targetType = $("#prison-target-type").value === "master" ? "master" : "prison";
-  const targetId = Number($("#prison-select").value || 0);
-  if (!targetId) return;
-  const goalType = $("#prison-queue-goal")?.value === "collection" ? "collection" : "runs";
-  const runTarget = goalType === "runs"
-    ? Math.max(1, Math.min(10_000, Number($("#prison-queue-runs")?.value || 1)))
-    : null;
-  const queue = [...(state.prisonAutomation?.queue || []), {
-    queueItemId: `manual-${targetType}-${targetId}-${Date.now().toString(36)}`,
-    targetType,
-    targetId,
-    isDay: $("#prison-mode").value === "day",
-    goalType,
-    runTarget,
-    completedRuns: 0,
-    repeatCount: runTarget || 1,
-    origin: "manual",
-    priority: 0,
-  }];
-  await savePrisonQueue(queue);
+  const item = selectedPrisonQueueItem();
+  if (item) await savePrisonQueue({ type: "append", item });
 }
 
 function syncPrisonQueueGoalControls() {
@@ -21135,61 +22729,87 @@ function syncPrisonQueueGoalControls() {
 }
 
 async function handleTalentCalculator() {
+  const button = $("#talent-calculator-refresh");
+  const input = $("#talent-calculator-target-points");
+  const damage = $("#talent-calculator-damage");
+  const result = $("#talent-calculator-result");
+  if (button.disabled || !input.reportValidity() || !damage.reportValidity()) return;
+  const account = state.auth?.auth?.selfUserId;
+  const params = new URLSearchParams({ targetPoints: input.value, damage: damage.value || "0" });
+  button.disabled = true;
   try {
-    const targetPoints = Number($("#talent-calculator-target-points").value || 0);
-    const damage = Number($("#talent-calculator-damage").value || 0);
-    const payload = await apiRequest("GET", `/api/talents/calculator?targetPoints=${encodeURIComponent(targetPoints)}&damage=${encodeURIComponent(damage)}`);
-    if (targetPoints < payload.projection.currentPoints) {
-      $("#talent-calculator-target-points").value = payload.projection.currentPoints;
-    }
-    renderStatGrid($("#talent-calculator-result"), [
-      { label: "Сейчас талантов", value: formatNumber(payload.projection.currentPoints) },
-      { label: "Урон до цели", value: formatNumber(payload.projection.damageToTarget) },
-      { label: "Даст талантов", value: `+${formatNumber(payload.projection.gainedPoints)}` },
-      { label: "Итог", value: formatNumber(payload.projection.projectedPoints) },
+    const { status, projection } = await apiRequest("GET", `/api/talents/calculator?${params}`);
+    if (account !== state.auth?.auth?.selfUserId || params.get("targetPoints") !== input.value
+      || params.get("damage") !== (damage.value || "0")) return;
+    input.max = status.maxPoints || 1485;
+    const gain = projection.estimatedGain ? "≈ " : "";
+    const target = projection.estimatedTarget ? "≈ " : "";
+    const reached = projection.currentPoints >= projection.targetPoints;
+    renderStatGrid(result, [
+      { label: "Сейчас талантов", value: formatNumber(projection.currentPoints) },
+      { label: `Урон до цели · ${formatNumber(reached && input.value ? input.value : projection.targetPoints)}`,
+        value: status.isMax ? "Максимум" : reached ? "Уже набрано" : target + formatNumber(projection.damageToTarget) },
+      { label: "Даст талантов", value: `${gain}+${formatNumber(projection.gainedPoints)}` },
+      { label: "Итог", value: gain + formatNumber(projection.projectedPoints) },
     ]);
   } catch (error) {
-    $("#talent-calculator-result").innerHTML = `<p class="inline-note">${escapeHtml(error.message || String(error))}</p>`;
+    if (account === state.auth?.auth?.selfUserId) result.innerHTML = `<p class="inline-note">${escapeHtml(error.message || String(error))}</p>`;
+  } finally {
+    button.disabled = false;
   }
 }
 
 async function handlePrisonStatus(options = {}) {
+  const account = state.activeStorageAccountId;
+  const request = ++state.prisonRefreshRequest;
+  const current = () => request === state.prisonRefreshRequest && account === state.activeStorageAccountId;
   setServerStatus("loading prison", "busy");
   try {
-    const [payload, costs] = await Promise.all([
-      apiRequest("GET", "/api/prison/dashboard"),
-      apiRequest("GET", "/api/prison/costs").catch((error) => {
-        console.warn("Unable to load full prison-run energy costs", error);
-        return null;
-      }),
-    ]);
-    if (costs) {
-      renderPrisonCosts(costs);
-    }
-    renderPrisonDashboard(payload, { syncControls: options.syncControls !== false });
-    if ($("#prison-target-type").value === "prison") {
-      await handlePrisonDetail({ silent: true });
-    }
+    const payload = await apiRequest("GET", "/api/prison/dashboard");
+    if (!current()) return state.prisonDashboard;
+    if (account && payload.selfUserId && String(payload.selfUserId) !== String(account)) throw new Error("Сменился аккаунт. Обновите страницу.");
+    const initial = !state.prisonDashboard;
+    const latest = state.prisonAutomation;
+    if (latest && Number(latest.version) > Number(payload.automation?.version)) payload.automation = latest;
+    renderPrisonDashboard(payload, { syncControls: initial || (options.syncControls !== false && !state.prisonFormDirty) });
+    const detail = $("#prison-target-type").value === "prison" ? handlePrisonDetail({ silent: true }) : null;
+    // Show the selected goal first. Other zones can take several seconds to
+    // arrive on a fresh install; the daily cache is not needed to use the UI.
+    const costs = apiRequest("GET", "/api/prison/costs").then(data => {
+      if (!current() || !data?.prisons || (account && data.selfUserId && String(data.selfUserId) !== String(account))) return;
+      if (state.prisonCosts?.generatedAt === data.generatedAt) return;
+      renderPrisonCosts(data);
+      renderPrisonAutomationProgress();
+    }).catch(error => {
+      if (current()) appendDiagnosticError("prison", error);
+    });
+    if (detail) await detail;
+    if (options.waitCosts) await costs;
+    if (!current()) return state.prisonDashboard;
+    void PrisonParts.refresh();
     appendLog("Тюрьма обновлена", `${payload.prisons.length} тюрем · ${payload.masters.length} мастеров`);
     setServerStatus("ready", "ok");
     return payload;
   } catch (error) {
+    if (!current()) return state.prisonDashboard;
     setServerStatus("prison error", "error");
     appendDiagnosticError("prison", error);
+    setPrisonActionResult(error.message, true);
     throw error;
   }
 }
 
 async function handlePrisonDetail(options = {}) {
-  if ($("#prison-target-type") && $("#prison-target-type").value === "master") {
-    return null;
-  }
-  if (!options.silent) {
-    setServerStatus("loading detail", "busy");
-  }
+  const request = ++state.prisonDetailRequest;
+  const { targetType, targetId: prisonId, unlocked } = getPrisonFormTarget();
+  if (targetType !== "prison" || !unlocked) return null;
+  const account = state.activeStorageAccountId;
+  if (!options.silent) setServerStatus("loading detail", "busy");
   try {
-    const prisonId = Number($("#prison-select").value || 1);
     const payload = await apiRequest("GET", `/api/prison/detail?prisonId=${prisonId}`);
+    if (request !== state.prisonDetailRequest || account !== state.activeStorageAccountId
+      || $("#prison-target-type").value !== "prison" || Number($("#prison-select").value) !== prisonId
+      || Number(payload.prisonId) !== prisonId) return null;
     state.prisonDetail = payload;
     renderPrisonAutomationProgress();
     renderPrisonCollectionSummary();
@@ -21216,8 +22836,9 @@ function collectPrisonAutomationOptions() {
   const chefirDailyLimit = Number($("#prison-chefir-daily-limit").value || 0);
   return {
     enabled: $("#prison-auto").checked,
+    keepQueue: true,
     targetType,
-    targetId: Number($("#prison-select").value || 1),
+    targetId: Number($("#prison-select").value),
     isDay: $("#prison-mode").value === "day",
     stepsPerTick: 1,
     delayMs: 250,
@@ -21227,8 +22848,9 @@ function collectPrisonAutomationOptions() {
     autoCollectProfit: $("#prison-auto-profit").checked,
     autoBuyMasterItems: $("#prison-auto-buy-items").checked,
     energyPolicy: {
-      ...(state.prisonAutomation?.energyPolicy || {}),
       order: $("#prison-energy-order").value || "chefir_soap",
+      soapCostConfirmed: PrisonView.price(state.economy, "soap"),
+      chefirCostConfirmed: PrisonView.price(state.economy, "chefir"),
       allowSoap: allowSoap && soapDailyLimit > 0,
       allowChefir: allowChefir && chefirDailyLimit > 0,
       chefirReserve: Number($("#prison-chefir-reserve").value || 0),
@@ -21239,111 +22861,208 @@ function collectPrisonAutomationOptions() {
 }
 
 async function handlePrisonAutomationSave() {
-  setServerStatus("saving prison", "busy");
-  try {
-    const options = collectPrisonAutomationOptions();
-    const previousPolicy = state.prisonAutomation?.energyPolicy || {};
-    const enablesPaid = (
-      options.energyPolicy.allowSoap && !previousPolicy.allowSoap
-      || options.energyPolicy.allowChefir && !previousPolicy.allowChefir
-    );
-    if (enablesPaid && !window.confirm(
-      `Разрешить платное восстановление энергии? Лимиты: ${formatNumber(options.energyPolicy.soapDailyLimit)} мыла и ${formatNumber(options.energyPolicy.chefirDailyLimit)} чифира за московские сутки.`,
-    )) {
-      $("#prison-allow-soap").checked = Boolean(previousPolicy.allowSoap);
-      $("#prison-allow-chefir").checked = Boolean(previousPolicy.allowChefir);
+  if (state.prisonActionPending || state.prisonQueueSaving) return;
+  const account = state.activeStorageAccountId;
+  const previous = state.prisonAutomation || {};
+  const stopping = previous.enabled && !$("#prison-auto").checked;
+  if (!stopping) {
+    for (const input of document.querySelectorAll('.prison-advanced-settings input[type="number"]')) {
+      if (!input.checkValidity()) {
+        $(".prison-advanced-settings").open = true;
+        input.reportValidity();
+        return;
+      }
+    }
+  }
+  const options = collectPrisonAutomationOptions();
+  if (!previous.enabled && options.enabled && !previous.queue?.length) {
+    const item = selectedPrisonQueueItem();
+    if (!item) return;
+    options.queueEdit = { type: "start", item };
+  }
+  if (!getPrisonFormTarget().unlocked) {
+    if (options.enabled || !state.prisonAutomation?.targetId) {
+      setPrisonActionResult("Для сохранения выберите доступную цель.", true);
       return;
     }
+    // Disabling a running queue must remain possible if its saved zone is unavailable.
+    options.targetId = state.prisonAutomation.targetId;
+    options.targetType = state.prisonAutomation.targetType;
+    options.isDay = state.prisonAutomation.isDay;
+  }
+  try {
+    const previousPolicy = previous.energyPolicy || {};
+    const policy = options.energyPolicy;
+    const changes = [];
+    for (const source of ["soap", "chefir"]) {
+      const key = source === "soap" ? "allowSoap" : "allowChefir";
+      if (!$("#prison-allow-" + source).checked) continue;
+      const cost = policy[source + "CostConfirmed"];
+      const limit = policy[source + "DailyLimit"];
+      if (!cost || limit < cost) {
+        if (stopping) {
+          policy[key] = false;
+          continue;
+        }
+        $(".prison-advanced-settings").open = true;
+        setPrisonActionResult(cost ? `Для восстановления нужен лимит не меньше цены · ${PrisonView.refillLabel(source, cost)}.`
+          : "Обновите баланс и цену восстановления или отключите расход.", true);
+        return;
+      }
+      if (!previousPolicy[key] || cost !== previousPolicy[source + "CostConfirmed"] || limit > previousPolicy[source + "DailyLimit"]) {
+        changes.push(`${PrisonView.refillLabel(source, cost)} за восстановление, лимит ${formatNumber(limit)} в сутки`);
+      }
+    }
+    if (changes.length && !stopping && !window.confirm(`Разрешить восстановление энергии?\n${changes.join("\n")}\nСутки считаются по Москве.`)) return;
+    if (changes.length && stopping) options.energyPolicy = previousPolicy;
+    state.prisonActionPending = true;
+    syncPrisonActionButtons();
+    setServerStatus("saving prison", "busy");
     const automation = await apiRequest("POST", "/api/prison/automation", options);
+    if (account !== state.activeStorageAccountId) return;
+    state.prisonFormDirty = false;
+    $("#prison-allow-soap").checked = Boolean(automation.energyPolicy?.allowSoap);
+    $("#prison-allow-chefir").checked = Boolean(automation.energyPolicy?.allowChefir);
     if (state.prisonDashboard) {
       state.prisonDashboard.automation = automation;
     }
     renderPrisonAutomation(automation);
-    appendLog("Дефолтная цель сохранена", `${automation.targetType} #${automation.targetId}`);
+    setPrisonActionResult(options.queueEdit ? "Цель добавлена. Автопроход включён." : "Настройки сохранены");
+    appendLog("План ходок", PrisonView.queueStatus(automation));
     await handlePrisonStatus({ syncControls: false });
     setServerStatus("ready", "ok");
   } catch (error) {
     setServerStatus("prison save error", "error");
+    setPrisonActionResult(error.message, true);
     appendDiagnosticError("prison", error);
+  } finally {
+    state.prisonActionPending = false;
+    syncPrisonActionButtons();
   }
 }
 
 async function handlePrisonAutomationTick() {
+  if (state.prisonActionPending || state.prisonQueueSaving) return;
+  state.prisonActionPending = true;
+  syncPrisonActionButtons();
   setServerStatus("checking prison", "busy");
   try {
     const result = await apiRequest("POST", "/api/prison/automation/tick", {});
+    if (!result.ok) throw new Error(result.error?.message || "Не удалось выполнить шаг.");
     renderPrisonAutomation(result.automation);
-    appendLog("Проверка PRISON", result.action ? result.action.reason || result.action.type : "готово");
+    const message = [PrisonView.actionMessage(result.action), PrisonView.summarizeMaintenance(result)]
+      .filter(Boolean).join(" · ") || "Шаг автоматики завершён";
+    appendLog("Шаг автоматики", message);
+    setPrisonActionResult(message);
     await handleEconomyRefresh();
     await handlePrisonStatus({ syncControls: false });
     setServerStatus("ready", "ok");
   } catch (error) {
     setServerStatus("prison tick error", "error");
+    setPrisonActionResult(error.message, true);
     appendDiagnosticError("prison", error);
+  } finally {
+    state.prisonActionPending = false;
+    syncPrisonActionButtons();
   }
 }
 
 async function handlePrisonMaintenanceAction(kind) {
-  const isProfit = kind === "profit";
-  setServerStatus(isProfit ? "collecting profit" : "collecting heat", "busy");
+  if (kind !== "profit" || state.prisonProfitBusy || $("#prison-profit-collect-btn").disabled) return;
+  const account = state.activeStorageAccountId;
+  state.prisonProfitBusy = true;
+  const status = $("#prison-profit-feedback");
+  status.hidden = false;
+  status.textContent = "Проверяю состояние Зарубы…";
+  updatePrisonBusinessCountdown();
+  setServerStatus("collecting profit", "busy");
   try {
-    await apiRequest("POST", isProfit ? "/api/player/business/collect" : "/api/podogrev/collect", {});
-    appendLog(isProfit ? "Общак собран" : "Подогрев собран");
-    await handleEconomyRefresh();
-    await handlePrisonStatus({ syncControls: false });
+    await apiRequest("POST", "/api/player/business/collect", {});
+    if (account !== state.activeStorageAccountId) return;
+    status.textContent = "Общак собран.";
+    appendLog("Общак собран");
+    const result = await Promise.allSettled([handleEconomyRefresh(), handlePrisonStatus({ syncControls: false })]);
+    if (account !== state.activeStorageAccountId) return;
+    if (result.some(entry => entry.status === "rejected")) status.textContent += " Обновите вкладку для проверки баланса.";
     setServerStatus("ready", "ok");
   } catch (error) {
-    setServerStatus(isProfit ? "profit error" : "heat error", "error");
+    if (account !== state.activeStorageAccountId) return;
+    status.textContent = error.message || "Не удалось подтвердить сбор общака.";
+    setServerStatus("profit error", "error");
     appendDiagnosticError("prison", error);
+  } finally {
+    state.prisonProfitBusy = false;
+    updatePrisonBusinessCountdown();
   }
 }
 
+function confirmMasterItems(master) {
+  const training = master?.training;
+  if (!training?.available || !Array.isArray(training.missingItems)) return null;
+  if (training.missingItems.length && !window.confirm(
+    `Купить ${training.missingItems.length} вещей у «${master.name}» за ${formatCurrencyAmounts(training.missingCost)}?`,
+  )) return null;
+  return training.missingItems.map(({ itemIndex, currency, price }) => ({ itemIndex, currency, price }));
+}
+
 async function handleMasterBuyMissing(masterId = null) {
-  const selectedMasterId = Number(masterId || $("#prison-select").value || 1);
-  const master = state.prisonDashboard && Array.isArray(state.prisonDashboard.masters)
-    ? state.prisonDashboard.masters.find((item) => Number(item.id) === selectedMasterId)
-    : null;
-  const training = master ? master.training : null;
-  if (training && training.missingItems.length > 0) {
-    const confirmed = window.confirm(
-      `Купить ${training.missingItems.length} вещей у «${master.name}» за ${formatCurrencyAmounts(training.missingCost)}?`,
-    );
-    if (!confirmed) {
-      return;
-    }
-  }
+  if (state.prisonMasterBusy || state.prisonActionPending) return;
+  const selectedMasterId = Number(masterId || $("#prison-select").value);
+  const master = state.prisonDashboard?.masters?.find(item => Number(item.id) === selectedMasterId);
+  if (!master?.isUnlocked) return;
+  const account = state.activeStorageAccountId;
+  const expectedItems = confirmMasterItems(master);
+  if (!expectedItems?.length) return;
+  state.prisonMasterBusy = true;
+  const show = message => {
+    const note = $("#prison-master-feedback");
+    note.hidden = false;
+    note.textContent = message;
+  };
+  show(`Проверяю список вещей · ${master.name}`);
   setServerStatus("buying master items", "busy");
   try {
     const result = await apiRequest("POST", "/api/prison/master/buy-missing", {
-      masterId: selectedMasterId,
-      dryRun: false,
+      masterId: selectedMasterId, dryRun: false, expectedItems,
     });
-    appendLog("Вещи мастера", `${result.purchased.length} куплено · ${result.reason}`);
-    await handleEconomyRefresh();
-    await handlePrisonStatus({ syncControls: false });
-    setServerStatus(result.ok ? "ready" : "purchase blocked", result.ok ? "ok" : "error");
+    if (account !== state.activeStorageAccountId) return;
+    const count = result.purchased?.filter(item => item.ok).length || 0;
+    const reason = { all_purchased: "Всё выкуплено", already_owned: "Все вещи уже куплены",
+      master_locked: "Мастерская закрыта", insufficient_currency: "Не хватает ресурсов",
+      master_unavailable: "Не удалось загрузить вещи" }[result.reason] || "Обновите список вещей";
+    const message = `${master.name} · ${reason}${count ? " · куплено " + count : ""}`;
+    show(message);
+    appendLog("Вещи мастера", message);
+    await Promise.allSettled([handleEconomyRefresh(), handlePrisonStatus({ syncControls: false })]);
+    if (account === state.activeStorageAccountId) setServerStatus(result.ok ? "ready" : "purchase blocked", result.ok ? "ok" : "error");
   } catch (error) {
+    if (account !== state.activeStorageAccountId) return;
+    show(error.message || "Не удалось подтвердить покупку.");
     setServerStatus("master purchase error", "error");
     appendDiagnosticError("prison", error);
+  } finally {
+    state.prisonMasterBusy = false;
   }
 }
 
 async function handlePrisonTargetChange() {
   populatePrisonTargetSelect();
   renderPrisonBusinesses();
+  setPrisonActionResult();
+  state.prisonDetailRequest++;
   state.prisonDetail = null;
+  renderPrisonAutomationProgress();
   if ($("#prison-target-type").value === "prison") {
-    await handlePrisonDetail({ silent: true });
+    return handlePrisonDetail({ silent: true });
   }
 }
 
 async function handlePrisonZoneGridClick(event) {
   const button = event.target.closest("[data-prison-action]");
-  if (!button) {
-    return;
-  }
+  if (!button || button.disabled) return;
   const action = button.dataset.prisonAction;
-  const targetId = Number(button.dataset.targetId || 1);
+  const targetId = Number(button.dataset.targetId);
+  if (!Number.isSafeInteger(targetId) || targetId <= 0) return;
   if (action === "buy") {
     await handleMasterBuyMissing(targetId);
     return;
@@ -21351,17 +23070,37 @@ async function handlePrisonZoneGridClick(event) {
   if (action === "select") {
     $("#prison-target-type").value = button.dataset.targetType === "master" ? "master" : "prison";
     populatePrisonTargetSelect(targetId);
-    await handlePrisonTargetChange();
-    $("#prison-save-btn").focus();
-    appendLog("Цель выбрана", `${button.dataset.targetType} #${targetId}; нажми «Сохранить как дефолт»`);
+    const loading = handlePrisonTargetChange();
+    $(".prison-control-card").scrollIntoView({ block: "start" });
+    $("#prison-select").focus({ preventScroll: true });
+    const target = getPrisonFormTarget();
+    if (target.unlocked && target.targetId === targetId) {
+      setPrisonActionResult(`${target.label}. Добавьте в очередь или сохраните настройки.`);
+    }
+    await loading;
   }
 }
 
 async function handlePrisonRun(dryRun) {
+  const target = getPrisonFormTarget();
+  if (!target.unlocked || state.prisonActionPending || state.prisonQueueSaving) return;
+  const { targetType, targetId } = target;
+  const account = state.activeStorageAccountId;
+  let expectedItems;
+  if (!dryRun && targetType === "master" && $("#prison-auto-buy-items").checked) {
+    const master = state.prisonDashboard?.masters?.find(item => Number(item.id) === targetId);
+    if (!master?.training?.available) {
+      setPrisonActionResult("Не удалось проверить вещи мастера. Обновите тюрьмы.", true);
+      return;
+    }
+    expectedItems = confirmMasterItems(master);
+    if (!expectedItems) return;
+  }
+  state.prisonActionPending = true;
+  syncPrisonActionButtons();
+  setPrisonActionResult(dryRun ? "Получаем условия шага…" : "Выполняем шаг…");
   setServerStatus(dryRun ? "prison preview" : "running prison", "busy");
   try {
-    const targetType = $("#prison-target-type").value === "master" ? "master" : "prison";
-    const targetId = Number($("#prison-select").value || 1);
     const payload = await apiRequest("POST", "/api/prison/run", {
       targetType,
       targetId,
@@ -21371,69 +23110,23 @@ async function handlePrisonRun(dryRun) {
       steps: 1,
       delayMs: 250,
       autoBuyMasterItems: $("#prison-auto-buy-items").checked,
-      dryRun,
+      expectedItems, dryRun,
     });
-    renderPrisonResult(payload);
+    if (account !== state.activeStorageAccountId) return;
+    if (!dryRun || getPrisonFormTarget().label === target.label) renderPrisonResult(payload, target);
     if (!dryRun) {
       await handleEconomyRefresh();
       await handlePrisonStatus({ syncControls: false });
     }
-    appendLog(dryRun ? "Проверка PRISON" : "Ручной проход", `${targetType} #${targetId}`);
+    appendLog(dryRun ? "Предпросмотр шага" : "Ручной шаг", target.label);
     setServerStatus("ready", "ok");
   } catch (error) {
     setServerStatus("prison run error", "error");
+    setPrisonActionResult(error.message, true);
     appendDiagnosticError("prison", error);
-  }
-}
-
-async function autoRunTick() {
-  if (state.autoRun.running) {
-    return;
-  }
-  state.autoRun.running = true;
-  try {
-    if ($("#prison-auto-refresh").checked) {
-      await handleEconomyRefresh();
-    }
-    await handlePrisonDetail();
-    const selected = computeSelectedPrisonCost();
-    const energyNow = state.economy ? state.economy.energy : null;
-    const minEnergy = Number($("#prison-auto-min-energy").value || 0);
-    const requiredEnergy = selected && selected.totalCost !== null ? selected.totalCost : null;
-    if (energyNow !== null && requiredEnergy !== null && energyNow >= Math.max(minEnergy, requiredEnergy)) {
-      appendLog("Auto-run", `energy ${energyNow} >= ${requiredEnergy}`);
-      await handlePrisonRun(false);
-    }
   } finally {
-    state.autoRun.running = false;
-  }
-}
-
-function startAutoRun() {
-  const intervalSec = 10;
-  if (state.autoRun.timerId) {
-    clearInterval(state.autoRun.timerId);
-  }
-  state.autoRun.enabled = true;
-  state.autoRun.timerId = setInterval(autoRunTick, intervalSec * 1000);
-  appendLog("Auto-run enabled", `${intervalSec}s`);
-}
-
-function stopAutoRun() {
-  if (state.autoRun.timerId) {
-    clearInterval(state.autoRun.timerId);
-  }
-  state.autoRun.timerId = null;
-  state.autoRun.enabled = false;
-  appendLog("Auto-run disabled");
-}
-
-function handleAutoRunToggle() {
-  if ($("#prison-auto").checked) {
-    startAutoRun();
-    autoRunTick();
-  } else {
-    stopAutoRun();
+    state.prisonActionPending = false;
+    syncPrisonActionButtons();
   }
 }
 
@@ -21468,56 +23161,6 @@ function collectBossOptions() {
   };
 }
 
-function formatVorkutaBoxOpenResult(result) {
-  const rewards = result && result.rewards && typeof result.rewards === "object"
-    ? Object.entries(result.rewards)
-      .filter(([, amount]) => Number(amount) > 0)
-      .map(([key, amount]) => `${formatNumber(amount)} ${CURRENCY_LABELS[key] || key}`)
-    : [];
-  const gear = Array.isArray(result && result.stashGearReward)
-    ? result.stashGearReward.map((item) => item && (item.name || item.title)).filter(Boolean)
-    : [];
-  const parts = [];
-  if (rewards.length > 0) parts.push(rewards.join(", "));
-  if (gear.length > 0) parts.push(`вещи: ${gear.join(", ")}`);
-  if (Number(result && result.hidesTotal) > 0) parts.push(`шкурки: ${formatNumber(result.hidesTotal)}`);
-  parts.push(`ящиков осталось: ${formatNumber(result && result.vboxLeft || 0)}`);
-  return parts.join(" · ");
-}
-
-async function handleVorkutaBoxOpen() {
-  const button = $("#boss-vorkuta-box-btn");
-  if (!button || button.disabled) return;
-  const previousText = button.textContent;
-  button.disabled = true;
-  button.textContent = "Открываю…";
-  let keepDisabled = false;
-  setServerStatus("opening Vorkuta box", "busy");
-  try {
-    const result = await apiRequest("POST", "/api/bosses/vorkuta-box/open", {});
-    if (result.opened === false && result.reason === "no_vbox") {
-      keepDisabled = true;
-      button.textContent = "Ящик Воркуты · 0";
-      button.title = "Ящики Воркуты закончились";
-      appendLog("Ящик Воркуты", "Ящиков для открытия нет.", { source: "bosses" });
-      setServerStatus("ready", "ok");
-      return;
-    }
-    const summary = formatVorkutaBoxOpenResult(result);
-    appendLog("Ящик Воркуты", summary, { source: "bosses" });
-    button.textContent = `Ящик Воркуты · ${formatNumber(result.vboxLeft || 0)}`;
-    await handleEconomyRefresh().catch(() => null);
-    setServerStatus("ready", "ok");
-  } catch (error) {
-    button.textContent = previousText;
-    appendLog("Ящик Воркуты", error.message || String(error), { source: "bosses", kind: "error" });
-    appendDiagnosticError("bosses", error);
-    setServerStatus("Vorkuta box error", "error");
-  } finally {
-    button.disabled = keepDisabled;
-  }
-}
-
 async function handleBossDashboard(options = {}) {
   const silent = Boolean(options.silent);
   const showStatus = options.showStatus !== false;
@@ -21538,6 +23181,8 @@ async function handleBossDashboard(options = {}) {
     if (options.fast === true) {
       params.set("fast", "1");
     }
+    if (options.refreshCombos) params.set("refreshCombos", "1");
+    if (!fast) state.bossCatalogRefreshAt = Date.now() + 60_000;
     const query = params.toString();
     dashboardRequest = apiRequest(
       "GET",
@@ -21547,11 +23192,15 @@ async function handleBossDashboard(options = {}) {
       state.bossDashboardFullRequestPromise = dashboardRequest;
     }
     let payload = await dashboardRequest;
-    if (payload.fast && state.bossDashboard && state.bossDashboard.rewards) {
-      payload = {
-        ...payload,
-        rewards: state.bossDashboard.rewards,
-      };
+    if (!fast) state.bossCatalogRefreshAt = Date.now() + 5 * 60_000;
+    if (payload.fast && state.bossDashboard?.rewards && payload.selfUserId === state.bossDashboard.selfUserId) {
+      if (bossComboRulesKey(payload) === bossComboRulesKey(state.bossDashboard)) {
+        payload = { ...payload, rewards: state.bossDashboard.rewards };
+      } else {
+        // The runner or another local window just discovered different modes.
+        // Pull ownership for their rewards without showing the old modes again.
+        state.bossCatalogRefreshAt = 0;
+      }
     }
     if (requestVersion < Number(state.bossDashboardAppliedRequestVersion || 0)) {
       return payload;
@@ -22078,13 +23727,21 @@ async function bootstrap() {
   bindTabs();
   initializeBossVisibilitySync();
   initializeMiscSectionDropdown();
-  initializeFriendsSectionDropdown();
+  state.historyView = PbotBossHistory.createView({
+    document, refresh: handleFriendsDamageRefresh,
+    onFinishPreference(enabled) {
+      renderDashboardResources();
+      if (!friendAccountId()) return;
+      try { localStorage.setItem(buildAccountStorageKey("pbot.history.finishes", friendAccountId()), String(enabled)); }
+      catch { /* Retain the selection in this tab. */ }
+    },
+    metricTitles: { damage: "Личный урон за период", bossDamage: "Урон всех участников по снижению HP" },
+  });
   initializePageLoading();
-  populateSourcePicks();
   updateFriendsActionNote();
   renderFriendsActionSummary();
   renderFriendsBatchProgress();
-  renderFriendsDamage();
+  state.historyView.reset();
   startBossCountdownTicker();
   renderBossFightBars();
   renderBossLiveSummary();
@@ -22116,41 +23773,60 @@ async function bootstrap() {
 
   bindAuthMethodTabs();
 
+  $("#wallet-retry").addEventListener("click", async event => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    try { await handleEconomyRefresh(); } catch { /* Cached balances remain visible. */ }
+    finally { button.disabled = false; }
+  });
   $("#auth-status-btn").addEventListener("click", () => handleAuthPanelRefresh());
   $("#auth-account-select")?.addEventListener("change", updateSavedAuthAccountSwitchButtons);
-  $("#auth-switch-saved-btn")?.addEventListener("click", () => handleSavedAuthAccountSwitch());
-  $("#auth-login-btn").addEventListener("click", () => handleAuthLogin());
-  $("#auth-token-login-btn")?.addEventListener("click", () => handleTokenAuthLogin());
-  $("#auth-gate-status-btn")?.addEventListener("click", () => handleAuthStatusRefresh());
+  $("#auth-switch-saved-btn")?.addEventListener("click", () => submitAccountChange(handleSavedAuthAccountSwitch));
+  $("#auth-login-btn").addEventListener("click", () => submitAccountChange(handleAuthLogin));
+  $("#auth-token-login-btn")?.addEventListener("click", () => submitAccountChange(handleTokenAuthLogin));
+  $("#auth-gate-status-btn")?.addEventListener("click", () => handleAuthPanelRefresh());
   $("#auth-gate-account-select")?.addEventListener("change", updateSavedAuthAccountSwitchButtons);
-  $("#auth-gate-switch-saved-btn")?.addEventListener("click", () => handleSavedAuthAccountSwitch({ gate: true }));
-  $("#auth-gate-login-btn")?.addEventListener("click", () => handleAuthLogin());
-  $("#auth-gate-token-login-btn")?.addEventListener("click", () => handleTokenAuthLogin());
+  $("#auth-gate-switch-saved-btn")?.addEventListener("click", () => submitAccountChange(() => handleSavedAuthAccountSwitch({ gate: true })));
+  $("#auth-gate-login-btn")?.addEventListener("click", () => submitAccountChange(handleAuthLogin));
+  $("#auth-gate-token-login-btn")?.addEventListener("click", () => submitAccountChange(handleTokenAuthLogin));
   $("#server-shutdown-btn")?.addEventListener("click", handleServerShutdown);
+  $("#auth-gate-shutdown")?.addEventListener("click", handleServerShutdown);
+  $("#pbot-reconnect")?.addEventListener("click", reconnectStoppedPanel);
+  document.querySelectorAll("[data-instance-select]").forEach(select => select.addEventListener("change", () => {
+    const box = select.closest("[data-instance-controls]");
+    box.querySelector("[data-instance-link]").hidden = true;
+    box.querySelector("[data-instance-note]").hidden = true;
+  }));
   document.querySelectorAll("[data-open-instance]").forEach((button) => button.addEventListener("click", handleOpenInstance));
   document.querySelectorAll("[data-refresh-instances]").forEach((button) => button.addEventListener("click", () => {
-    void refreshInstanceList().catch((error) => appendLog("Список экземпляров недоступен", error.message));
+    const note = button.closest("[data-instance-controls]").querySelector("[data-instance-note]");
+    button.disabled = true;
+    void refreshInstanceList().then(() => {
+      note.hidden = false;
+      note.textContent = "Список обновлён.";
+    }).catch(error => {
+      note.hidden = false;
+      note.textContent = "Не удалось обновить список экземпляров.";
+      appendLog("Список экземпляров недоступен", error.message);
+    }).finally(() => { button.disabled = false; });
   }));
 
-  $("#friends-collect-btn").addEventListener("click", handleFriendsCollect);
-  $("#friends-invite-btn").addEventListener("click", handleFriendsInvites);
-  $("#friends-accept-btn").addEventListener("click", handleFriendsAccept);
-  $("#friends-cleanup-btn").addEventListener("click", handleFriendsCleanup);
-  $("#friends-cleanup-preview-btn").addEventListener("click", () => handleFriendsCleanup({ dryRun: true }));
-  $("#friends-accept-preview-btn").addEventListener("click", () => handleFriendsAccept({ dryRun: true }));
-  $("#friends-summary-refresh-btn").addEventListener("click", () => refreshFriendsSummary());
-  $("#friends-action-btn").addEventListener("click", handleFriendsAction);
-  document.querySelectorAll("[data-friends-batch-progress]").forEach((target) => {
-    target.addEventListener("click", handleFriendsBatchProgressClick);
-  });
-  $("#friends-action-type").addEventListener("change", updateFriendsActionNote);
-  $("#friends-damage-refresh-btn").addEventListener("click", () => handleFriendsDamageRefresh());
-  $("#friends-damage-scope").addEventListener("click", handleFriendsDamageScopeClick);
-  $("#friends-damage-panels").addEventListener("click", handleFriendsDamagePanelClick);
-  $("#friends-auto-accept").addEventListener("change", handleFriendsAutoAcceptToggle);
+  bindFriendWorkspace();
+  bindTalentTree();
+  bindProfileActions();
+  bindShodnyak();
+  Season.bind();
+  Pobeg.bind();
+  $("#pobeg-body").addEventListener("click", openObjective);
+  $("#shodnyak-content").addEventListener("click", openObjective);
+  PrisonParts.bind();
 
-  $("#prison-status-btn").addEventListener("click", async () => {
-    await handlePrisonStatus({ syncControls: false });
+  $("#prison-status-btn").addEventListener("click", () => {
+    void handlePrisonStatus({ syncControls: false }).catch(() => undefined);
+  });
+  $(".prison-setup").addEventListener("input", () => {
+    state.prisonFormDirty = true;
+    syncPrisonPlanHint();
   });
   $("#prison-save-btn").addEventListener("click", handlePrisonAutomationSave);
   $("#prison-tick-btn").addEventListener("click", handlePrisonAutomationTick);
@@ -22160,20 +23836,64 @@ async function bootstrap() {
   $("#prison-business-list")?.addEventListener("click", handlePrisonBusinessUpgrade);
   $("#prison-target-type").addEventListener("change", handlePrisonTargetChange);
   $("#prison-select").addEventListener("change", handlePrisonTargetChange);
-  $("#prison-mode").addEventListener("change", () => renderPrisonAutomationProgress());
+  $("#prison-mode").addEventListener("change", () => {
+    setPrisonActionResult();
+    renderPrisonAutomationProgress();
+  });
+  $("#prison-use-podogrev").addEventListener("change", () => renderPrisonAutomationProgress());
+  $("#prison-auto-buy-items").addEventListener("change", () => setPrisonActionResult());
+  $("#prison-browse-btn").addEventListener("click", () => {
+    $("#prison-browser").scrollIntoView({ block: "start" });
+    $("#prison-zone-search").focus({ preventScroll: true });
+  });
+  $("#prison-zone-search").addEventListener("input", filterPrisonZones);
+  $("#prison-zone-type").addEventListener("change", filterPrisonZones);
+  $("#prison-zone-status").addEventListener("change", filterPrisonZones);
+  $("#prison-zone-reset").addEventListener("click", () => {
+    $("#prison-zone-search").value = "";
+    $("#prison-zone-type").value = "all";
+    $("#prison-zone-status").value = "all";
+    filterPrisonZones();
+    $("#prison-zone-search").focus({ preventScroll: true });
+  });
   $("#prison-queue-goal")?.addEventListener("change", syncPrisonQueueGoalControls);
   $("#prison-zone-grid").addEventListener("click", handlePrisonZoneGridClick);
   $("#prison-master-grid").addEventListener("click", handlePrisonZoneGridClick);
   $("#prison-queue-add")?.addEventListener("click", handlePrisonQueueAdd);
   $("#prison-queue-list")?.addEventListener("click", handlePrisonQueueClick);
 
+  bindObjectiveFilter("#monthly-filter", "#misc-monthly-calendar");
+  bindObjectiveFilter("#zaruba-filter", "#zaruba-task");
+  $("#misc-monthly-today").addEventListener("click", openObjective);
+  $("#zaruba-task").addEventListener("click", openObjective);
   $("#zaruba-refresh-btn")?.addEventListener("click", () => handleZarubaDashboard());
   $("#zaruba-save-btn")?.addEventListener("click", handleZarubaAutomationSave);
+  $(".zaruba-advanced-rules")?.addEventListener("toggle", async event => {
+    if (!event.target.open || state.prisonDashboard?.masters?.length) return;
+    const account = state.activeStorageAccountId;
+    try {
+      const dashboard = await apiRequest("GET", "/api/prison/dashboard?mastersOnly=1");
+      if (account === state.activeStorageAccountId && dashboard.masters?.length) {
+        populateZarubaMasterSelect(null, dashboard.masters);
+      }
+    } catch (error) {
+      if (account === state.activeStorageAccountId) $("#zaruba-last-action").textContent = "Список мастеров недоступен. Сохранённый выбор оставлен.";
+    }
+  });
   $("#zaruba-auto-enabled")?.addEventListener("change", handleZarubaAutomationSave);
   $("#zaruba-auto-start")?.addEventListener("change", handleZarubaAutomationSave);
   for (const id of ["#zaruba-policy-controls", "#monthly-policy-controls"]) {
     $(id)?.addEventListener("input", () => {
       $(id).dataset.dirty = "true";
+      if (id === "#zaruba-policy-controls") {
+        $("#zaruba-last-action").textContent = "Есть несохранённые изменения";
+        if (!$("#zaruba-auto-enabled").checked) $("#zaruba-automation-label").textContent = "Сохранить и включить";
+        if (!state.zarubaAutomationSaveOperation) setZarubaSaveButtonState("idle");
+      } else {
+        $("#monthly-policy-status").textContent = "Сохраните изменения перед выполнением шага";
+        $("#misc-monthly-run-btn").disabled = true;
+        if (!$("#misc-monthly-auto").checked) $("#monthly-auto-label").textContent = "Сохранить и включить";
+      }
       $(id).dataset.revision = String(Number($(id).dataset.revision || 0) + 1);
     });
   }
@@ -22196,7 +23916,7 @@ async function bootstrap() {
   $("#zaruba-mode-select")?.addEventListener("change", (event) => {
     void handleZarubaModeSelect(event.target.value);
   });
-  $("#zaruba-bags-link")?.addEventListener("click", openBagsTab);
+  $("#zaruba-bags-link")?.addEventListener("click", () => openBagsTab());
   $("#zaruba-modes")?.addEventListener("click", (event) => {
     const button = event.target.closest("[data-zaruba-mode]");
     if (!button) return;
@@ -22213,29 +23933,51 @@ async function bootstrap() {
       void handleZarubaBossQueueBuild(null);
     }
   });
-  $(".zaruba-action-buttons")?.addEventListener("click", (event) => {
+  $(".zaruba-dashboard-layout")?.addEventListener("click", (event) => {
     const button = event.target.closest("[data-zaruba-action]");
     if (button) void handleZarubaAction(button.dataset.zarubaAction);
   });
 
   $("#misc-monthly-auto").addEventListener("change", handleMiscAutomationToggle);
-  $("#misc-monthly-calendar").addEventListener("click", handleMonthlyDayPurchase);
+  $("#misc-monthly-calendar").addEventListener("click", handleMonthlyReward);
+  $("#monthly-rewards").addEventListener("click", handleMonthlyReward);
+  $("#misc-monthly-refresh").addEventListener("click", async event => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    monthlyFeedback("Обновляю…");
+    const account = friendAccountId();
+    const updated = await refreshMonthly();
+    if (account === friendAccountId()) {
+      monthlyFeedback(updated ? "" : "Не удалось обновить Делюги.", !updated);
+      button.disabled = false;
+      showCurrentMonthly();
+    }
+  });
   $("#misc-monthly-run-btn").addEventListener("click", handleMiscAutomationTick);
   $("#misc-vparit-all-btn").addEventListener("click", handleVparitAll);
+  StashPanel.bind();
   $("#bags-refresh")?.addEventListener("click", () => handleBagsDashboard());
   $("#bags-family-switch")?.addEventListener("click", (event) => {
     const button = event.target.closest("[data-bags-family]");
-    if (!button || button.disabled || !state.bagsDashboard) return;
-    state.bagsFamily = button.dataset.bagsFamily;
-    renderBagsDashboard(state.bagsDashboard);
+    if (!button || button.disabled) return;
+    selectBagsFamily(button.dataset.bagsFamily);
   });
-  $("#bags-zaruba-mode-switch")?.addEventListener("click", (event) => {
+  $("#bags-mode-switch")?.addEventListener("click", (event) => {
     const button = event.target.closest("[data-bags-mode]");
     if (!button || !state.bagsDashboard) return;
-    state.bagsZarubaMode = button.dataset.bagsMode;
+    if (state.bagsFamily === "games") state.bagsGameMode = button.dataset.bagsMode;
+    else state.bagsZarubaMode = button.dataset.bagsMode;
     renderBagsDashboard(state.bagsDashboard);
   });
+  $("#bags-ready-only").addEventListener("change", () => {
+    if (state.bagsDashboard) renderBagsDashboard(state.bagsDashboard);
+  });
   $("#bags-list")?.addEventListener("click", (event) => {
+    if (event.target.closest("[data-bags-show-all]")) {
+      $("#bags-ready-only").checked = false;
+      if (state.bagsDashboard) renderBagsDashboard(state.bagsDashboard);
+      return;
+    }
     const button = event.target.closest("[data-bag-open]");
     if (button) void handleBagOpen(button);
   });
@@ -22250,16 +23992,38 @@ async function bootstrap() {
   $("#loot-containers-refresh")?.addEventListener("click", () => handleLootContainersDashboard({ rebuild: true }));
   $("#loot-parcel-open")?.addEventListener("click", () => handleLootContainerOpen("parcel"));
   $("#loot-baul-open")?.addEventListener("click", () => handleLootContainerOpen("baul"));
-  $("#baul-auto-save")?.addEventListener("click", handleBaulAutomationSave);
+  bindBaulControls();
   $("#loot-baul-allow-early")?.addEventListener("change", () => {
     if (state.lootContainersDashboard) {
       renderLootContainersDashboard(state.lootContainersDashboard);
     }
   });
+  $("#mini-games-refresh").addEventListener("click", async event => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    const account = friendAccountId();
+    try {
+      const result = await handleMiscDashboard({ section: "games", forceRefresh: true, silent: true });
+      if (account === friendAccountId()) gameFeedback(state.miscSelectedGame, result ? "" : "Не удалось обновить игры.", !result);
+    }
+    catch (error) { gameFeedback(state.miscSelectedGame, error.message, true); }
+    finally { button.disabled = false; }
+  });
   $("#misc-games-grid").addEventListener("click", handleMiscGameClick);
+  $("#misc-games-grid").addEventListener("input", saveMiniGamePreferences);
   $("#misc-games-grid").addEventListener("change", handleFartovyAutoSpinChange);
+  document.addEventListener("error", handleCollectionImageError, true);
+  CollectionView.bind();
   $("#wearable-collection-refresh")?.addEventListener("click", () => handleWearableCollectionDashboard({ forceRefresh: true }));
   $("#wearable-collection-search")?.addEventListener("input", scheduleWearableCollectionRender);
+  $("#wearable-collection-reset").addEventListener("click", () => {
+    $("#wearable-collection-search").value = "";
+    $("#wearable-collection-bonus-filter").value = "all";
+    $("#wearable-collection-status-filter").value = "all";
+    state.wearableCollectionCategoryFilter = "all";
+    $('[data-collection-kind="all"]').click();
+    $("#wearable-collection-search").focus({ preventScroll: true });
+  });
   $("#wearable-collection-bonus-filter")?.addEventListener("change", scheduleWearableCollectionRender);
   $("#wearable-collection-status-filter")?.addEventListener("change", scheduleWearableCollectionRender);
   $("#wearable-collection-category-nav")?.addEventListener("click", handleWearableCollectionCategoryNavClick);
@@ -22280,6 +24044,12 @@ async function bootstrap() {
     }
   }, true);
 
+  $("#lets-cook-details .event-control-card").addEventListener("input", (event) => {
+    if (event.target.id === "lets-cook-auto" || state.letsCookBusy) return;
+    state.letsCookDirty = true;
+    setCookingNote("Настройки изменены. Нажмите «Применить» перед запуском.");
+    syncCookingActions();
+  });
   $("#lets-cook-refresh-btn").addEventListener("click", () => handleLetsCookDashboard());
   $("#lets-cook-save-btn").addEventListener("click", handleLetsCookSave);
   $("#lets-cook-tick-btn").addEventListener("click", handleLetsCookTick);
@@ -22289,8 +24059,16 @@ async function bootstrap() {
     updateLetsCookRoleControls(payload.automation?.settings || {}, payload.state || {}, payload.strategy || {});
   });
 
-  $("#boss-refresh-btn").addEventListener("click", handleBossDashboard);
-  $("#boss-vorkuta-box-btn")?.addEventListener("click", handleVorkutaBoxOpen);
+  $("#boss-refresh-btn").addEventListener("click", () => handleBossDashboard({ refreshCombos: true, syncQueue: true }));
+  $("#boss-fight-bars").addEventListener("click", (event) => {
+    if (!event.target.closest("[data-boss-history]")) return;
+    const pending = state.historyLoading;
+    state.historyView.selectDay();
+    $("#history-tab-trigger").click();
+    if (pending === state.historyLoading) void handleFriendsDamageRefresh();
+  });
+  bindVorkutaBoxes();
+  $("#boss-claim-btn").addEventListener("click", handleBossClaim);
   $("#boss-reward-select")?.addEventListener("change", () => {
     state.bossRewardBossId = Number($("#boss-reward-select").value || 0);
     if (state.bossDashboard) {
@@ -22306,6 +24084,31 @@ async function bootstrap() {
     persistBossQueueSettings();
   });
   $("#boss-catalog-category-nav")?.addEventListener("click", handleBossCatalogCategoryNavClick);
+  $("#boss-catalog-query")?.addEventListener("input", () => renderBossCatalog());
+  $("#boss-queue-body").addEventListener("click", (event) => {
+    const combo = event.target.closest("[data-combo-boss]");
+    if (combo) {
+      openBossComboDialog({
+        preferredBossId: combo.dataset.comboBoss,
+        preferredMode: combo.dataset.comboMode,
+        forcePreferred: true, applyToMainSelection: false,
+      });
+      return;
+    }
+    const loot = event.target.closest("[data-loot-id], .boss-catalog-reward-details");
+    if (loot) {
+      const row = document.getElementById(loot.getAttribute("aria-controls"));
+      if (row) {
+        row.hidden = !row.hidden;
+        loot.setAttribute("aria-expanded", String(!row.hidden));
+        if (loot.dataset.bossId) expandBossRewardItems(loot, row);
+      }
+      return;
+    }
+    const choice = event.target.closest("[data-choose-boss]");
+    if (!choice) return;
+    chooseBossInComposer(choice.dataset.chooseBoss);
+  });
   $("#boss-catalog-status-filter")?.addEventListener("change", () => {
     if (state.bossDashboard) {
       renderBossCatalog(state.bossDashboard);
@@ -22345,6 +24148,8 @@ async function bootstrap() {
   $("#boss-combo-open-btn").addEventListener("click", openBossComboDialogForCurrentSelection);
   $("#boss-combo-inline-btn")?.addEventListener("click", openBossComboDialogForCurrentSelection);
   $("#boss-combo-template-close").addEventListener("click", closeBossComboDialog);
+  $("#boss-combo-template-text").addEventListener("input", updateBossComboEditorButtons);
+  $("#boss-combo-template-finish-with-needle").addEventListener("change", updateBossComboEditorButtons);
   $("#boss-combo-template-save").addEventListener("click", handleBossComboDialogSave);
   $("#boss-combo-template-load").addEventListener("click", handleBossComboDialogLoad);
   $("#boss-combo-template-delete").addEventListener("click", handleBossComboDialogDelete);
@@ -22362,6 +24167,7 @@ async function bootstrap() {
   $("#boss-run-queue-add").addEventListener("click", handleBossRunQueueAdd);
   document.addEventListener("click", handleBossQueuePanelClick);
   $("#boss-run-auto-build")?.addEventListener("click", handleBossRunQueueBuild);
+  BossDamageQueue.bind();
   $("#boss-run-source-apply")?.addEventListener("click", handleBossQueueSourceApply);
   $("#boss-run-queue-clear").addEventListener("click", handleBossRunQueueClear);
   $("#boss-run-preset-save")?.addEventListener("click", handleBossRunPresetSave);
@@ -22398,11 +24204,11 @@ async function bootstrap() {
       handleBossExcludeTemplateSave();
     }
   });
-  $("#boss-run-next-btn").addEventListener("click", () => startNextBossFromQueue());
+  $("#boss-run-next-btn").addEventListener("click", () => runManualBossStart("queue"));
   $("#boss-auto-refresh").addEventListener("change", handleBossAutoRefreshToggle);
   $("#boss-auto-interval").addEventListener("change", handleBossAutoIntervalChange);
   $("#boss-auto-start-next").addEventListener("change", handleBossAutoStartNextChange);
-  $("#boss-start-btn").addEventListener("click", () => handleBossAction("/api/bosses/start"));
+  $("#boss-start-btn").addEventListener("click", () => runManualBossStart("selected"));
   $("#boss-surrender-btn")?.addEventListener("click", handleBossSurrender);
   $("#boss-needle-btn")?.addEventListener("click", handleBossNeedleHit);
   $("#boss-buy-selected-key-btn").addEventListener("click", handleSelectedBossKeyBuyClick);
@@ -22448,6 +24254,9 @@ async function bootstrap() {
   });
   $("#damage-calculator-dialog")?.addEventListener("change", handleDamageCalculatorChange);
   $("#talent-calculator-refresh")?.addEventListener("click", handleTalentCalculator);
+  for (const id of ["#talent-calculator-target-points", "#talent-calculator-damage"]) {
+    $(id)?.addEventListener("input", () => $("#talent-calculator-result")?.replaceChildren());
+  }
   $("#boss-queue-body")?.addEventListener("click", handleBossQueueBuyKeyClick);
   $("#boss-attack-count")?.addEventListener("input", renderBossAttackQueue);
   renderBossRunQueueExcludeList();
@@ -22457,6 +24266,8 @@ async function bootstrap() {
     const meta = await apiRequest("GET", "/api/meta");
     state.interactionTypes = meta.interactionTypes || [];
     if (meta.instance) {
+      state.instanceId = meta.instance.instanceId;
+      $("[data-current-instance]").textContent = `Pbot ${meta.appVersion || ""} · порт ${meta.instance.port}`;
       $("#instance-label").textContent = meta.instance.label;
       document.title = `Pbot · ${meta.instance.label}`;
     }

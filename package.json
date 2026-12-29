@@ -1,13 +1,13 @@
 {
   "name": "pbot",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "description": "Local InitData-based tooling for the Tyuryaga mini app",
   "private": true,
   "main": "index.js",
   "scripts": {
     "setup": "npm ci && npm run check",
-    "check": "node --check scripts/lib/ui-instance.js && node --check scripts/lib/pbot.js && node --check scripts/lib/bundle-intel.js && node --check scripts/lib/logger.js && node --check scripts/lib/api-client.js && node --check scripts/lib/automation-state.js && node --check scripts/lib/pro-prison-features.js && node --check scripts/lib/zaruba-planner.js && node --check scripts/lib/boss-keys.js && node --check scripts/lib/boss-catalog.js && node --check scripts/lib/boss-runner.js && node --check scripts/lib/boss-actions.js && node --check scripts/lib/prison-runner.js && node --check scripts/lib/prison-dashboard.js && node --check scripts/lib/loot-containers.js && node --check scripts/lib/lets-cook.js && node --check scripts/lib/id-collector.js && node --check scripts/lib/friends-maintenance.js && node --check scripts/lib/damage-history.js && node --check scripts/lib/supporters-directory.js && node --check scripts/lib/ui-service.js && node --check scripts/api-cli.js && node --check scripts/ui-server.js && node --check ui/damage-calculator.js && node --check ui/app.js && node --check scripts/lib/daily-toilet-paper.js && node --check scripts/lib/monthly-purchase.js && node --check scripts/lib/quest-policy.js",
-    "test": "node --test scripts/tests/*.test.js",
+    "check": "node --check scripts/lib/ui-instance.js && node --check scripts/lib/pbot.js && node --check scripts/lib/bundle-intel.js && node --check scripts/lib/logger.js && node --check scripts/lib/api-client.js && node --check scripts/lib/automation-state.js && node --check scripts/lib/pro-prison-features.js && node --check scripts/lib/zaruba-planner.js && node --check scripts/lib/boss-keys.js && node --check scripts/lib/boss-avatars.js && node --check scripts/lib/combo-directory.js && node --check scripts/lib/boss-combo-value.js && node --check scripts/lib/misc-dashboard.js && node --check scripts/lib/wearable-catalog.js && node --check scripts/lib/boss-catalog.js && node --check scripts/lib/boss-runner.js && node --check scripts/lib/boss-actions.js && node --check scripts/lib/prison-runner.js && node --check scripts/lib/prison-dashboard.js && node --check scripts/lib/prison-controls.js && node --check scripts/lib/loot-containers.js && node --check scripts/lib/lets-cook.js && node --check scripts/lib/id-collector.js && node --check scripts/lib/friends-maintenance.js && node --check scripts/lib/friend-roster.js && node --check scripts/lib/friend-heat.js && node --check scripts/lib/shodnyak.js && node --check scripts/lib/damage-history.js && node --check scripts/lib/supporters-directory.js && node --check scripts/lib/ui-service.js && node --check scripts/api-cli.js && node --check scripts/ui-server.js && node --check ui/damage-calculator.js && node --check ui/boss-damage-plan.js && node --check ui/boss-damage-queue.js && node --check ui/app.js && node --check ui/friends.js && node --check ui/shodnyak.js && node --check scripts/lib/daily-toilet-paper.js && node --check scripts/lib/monthly-purchase.js && node --check scripts/lib/quest-policy.js && node --check scripts/lib/local-store.js && node --check scripts/lib/player-directory.js && node --check scripts/lib/friend-discovery.js && node --check scripts/lib/boss-history.js && node --check scripts/import-player-directory.js && node --check scripts/lib/player-pack.js && node --check ui/personal-history.js && node --check ui/mini-games.js && node --check ui/objectives.js && node --check scripts/lib/friend-invites.js && node --check scripts/lib/game-assets.js && node --check scripts/lib/game-bags.js && node --check scripts/lib/battle-participants.js && node --check scripts/lib/talent-tree.js && node --check ui/mini-game-panels.js && node --check ui/talents.js && node --check scripts/lib/beard.js && node --check scripts/lib/vorkuta-box.js && node --check ui/profile.js && node --check ui/vorkuta.js && node --check ui/zaruba.js && node --check ui/prison.js && node --check scripts/lib/collection-sources.js && node --check scripts/lib/loot-history.js && node --check scripts/lib/prison-parts.js && node --check scripts/lib/season.js && node --check scripts/lib/event-offers.js && node --check scripts/lib/friday-merchant.js && node --check scripts/lib/stash-tools.js && node --check ui/containers.js && node --check ui/season.js && node --check ui/event-offers.js && node --check ui/friday-merchant.js && node --check scripts/lib/pobeg.js && node --check scripts/lib/pobeg-view.js && node --check ui/pobeg.js && node --check ui/stashes.js && node --check ui/collection.js && node --check scripts/lib/boss-rewards.js && node --check scripts/lib/boss-claim.js",
+    "test": "node --test scripts/tests/*.test.js test/*.test.js",
     "ui": "node scripts/ui-server.js",
     "ui:no-open": "node scripts/ui-server.js --no-open",
     "ui:auto": "node scripts/ui-server.js",
@@ -19,6 +19,8 @@
     "friends:remove": "node scripts/api-cli.js friends:remove",
     "friends:accept-requests": "node scripts/api-cli.js friends:accept-requests",
     "friends:clean": "node scripts/api-cli.js friends:clean",
+    "friends:talents": "node scripts/api-cli.js friends:talents",
+    "friends:beard": "node scripts/api-cli.js friends:beard",
     "player:view": "node scripts/api-cli.js player:view",
     "interaction:perform": "node scripts/api-cli.js interaction:perform",
     "bosses:list": "node scripts/api-cli.js bosses:list",
@@ -50,7 +52,8 @@
     "mobile:collect": "node scripts/api-cli.js mobile:collect",
     "mobile:escape-collect": "node scripts/api-cli.js mobile:escape-collect",
     "damage:snapshot": "node scripts/api-cli.js damage:snapshot",
-    "damage:report": "node scripts/api-cli.js damage:report"
+    "damage:report": "node scripts/api-cli.js damage:report",
+    "players:import": "node scripts/import-player-directory.js"
   },
   "keywords": [],
   "author": "",

@@ -2,6 +2,8 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 
 const { ARTIFACTS_DIR } = require("./pbot");
+const { locked, writeJson } = require("./local-store");
+const { displayBossReward } = require("./boss-claim");
 const {
   getBossDamageBonusKeyCount,
   getBossDamageBonusKeyTiers,
@@ -15,6 +17,7 @@ const CATEGORY_BY_ID = {
   1: "bers",
   2: "guards",
   3: "recid",
+  4: "secret",
 };
 const CATEGORY_IDS = Object.keys(CATEGORY_BY_ID).map((value) => Number(value));
 
@@ -29,6 +32,7 @@ function normalizeDamageScaling(scaling) {
   return {
     enabled: Boolean(scaling.enabled),
     thresholds: thresholds(scaling.thresholds),
+    ...(scaling.allStepsGuaranteeDrop === true ? { allStepsGuaranteeDrop: true } : {}),
     keyBonusEnabled: Boolean(scaling.keyBonusEnabled),
     keyBonusSteps: Math.floor(positive(scaling.keyBonusSteps)),
     keyBonusThresholds: thresholds(scaling.keyBonusThresholds),
@@ -191,6 +195,15 @@ function normalizeRewardItem(item, fallbackType = null) {
   };
 }
 
+function normalizeKeyOffer(item) {
+  if (!Object.hasOwn(item, "keyPrice")) return {};
+  const { currency, amount, campName } = item.keyPrice || {};
+  return {
+    keyPrice: currency && Number(amount) > 0 && Number.isFinite(Number(amount))
+      ? { currency: String(currency), amount: Number(amount), campName: campName || null } : null,
+  };
+}
+
 function normalizeRewards(items) {
   const rewards = Array.isArray(items) ? items : [];
   const normalizedItems = rewards.map((item) => normalizeRewardItem(item));
@@ -200,6 +213,40 @@ function normalizeRewards(items) {
     byType: countByType(rewards),
     preview: normalizedItems.slice(0, 5),
     items: normalizedItems,
+  };
+}
+
+// Rewards in the boss list have three independent scopes. A global drop is
+// rolled on victory, while the solo tattoo is tied to a personal damage share.
+// Never persist the account's ownership flags or set progress in a drop rule.
+function normalizeGlobalDrop(drop) {
+  const rewards = Array.isArray(drop?.rewards) ? drop.rewards : drop?.items;
+  if (!Array.isArray(rewards)) return {};
+  const items = rewards.map(item => normalizeRewardItem(item))
+    .filter(({ type, id }) => ["clothing", "tattoo", "camera"].includes(type) && Number.isSafeInteger(id) && id > 0)
+    .map(({ type, id, previewUrl }) => ({ type, id, ...(previewUrl ? { previewUrl } : {}) }));
+  return items.length ? { itemDrop: { byChance: drop.byChance === true, items } } : {};
+}
+
+function normalizeSoloDrop(reward) {
+  const tattooId = Number(reward?.tattooId);
+  if (!Number.isSafeInteger(tattooId) || tattooId < 1) return {};
+  const share = Number(reward.requiredDamageSharePercent);
+  return { soloSetReward: {
+    tattooId,
+    ...(share > 0 && share <= 100 ? { requiredDamageSharePercent: share } : {}),
+    ...(typeof reward.setName === "string" && reward.setName ? { setName: reward.setName } : {}),
+    ...(typeof reward.previewUrl === "string" && reward.previewUrl ? { previewUrl: reward.previewUrl } : {}),
+  } };
+}
+
+function normalizeModeRewards(mode) {
+  const scaling = normalizeDamageScaling(mode?.damageScaling);
+  const showDamage = (scaling?.enabled && scaling.thresholds.length) || scaling?.rublesByDamage
+    || (scaling?.keyBonusEnabled && scaling.keyBonusThresholds.length);
+  return {
+    ...(mode?.rewardByChance === true ? { rewardByChance: true } : {}),
+    ...(showDamage ? { damageScaling: scaling } : {}),
   };
 }
 
@@ -270,80 +317,8 @@ function normalizeModeKey(modeKey) {
   return text || null;
 }
 
-const COMBO_MODE_KEYS = ["pacansky", "blotnoy", "avtoritetny"];
-
-function cloneCombo(combo) {
-  if (!combo || typeof combo !== "object") {
-    return null;
-  }
-
-  return {
-    ...combo,
-    stash: combo.stash ? { ...combo.stash } : null,
-    currencyChoice: Array.isArray(combo.currencyChoice)
-      ? combo.currencyChoice.map((item) => ({
-          type: item && item.type ? item.type : null,
-          amount: item && item.amount !== undefined ? Number(item.amount) || 0 : 0,
-        }))
-      : [],
-    items: combo.items
-      ? {
-          tattoos: Number(combo.items.tattoos) || 0,
-          clothing: Number(combo.items.clothing) || 0,
-          cameras: Number(combo.items.cameras) || 0,
-        }
-      : {
-          tattoos: 0,
-          clothing: 0,
-          cameras: 0,
-        },
-    itemCatalog: combo.itemCatalog
-      ? {
-          tattoos: Array.isArray(combo.itemCatalog.tattoos)
-            ? combo.itemCatalog.tattoos.map((item) => ({ ...item }))
-            : [],
-          clothing: Array.isArray(combo.itemCatalog.clothing)
-            ? combo.itemCatalog.clothing.map((item) => ({ ...item }))
-            : [],
-          cameras: Array.isArray(combo.itemCatalog.cameras)
-            ? combo.itemCatalog.cameras.map((item) => ({ ...item }))
-            : [],
-        }
-      : {
-          tattoos: [],
-          clothing: [],
-          cameras: [],
-        },
-  };
-}
-
-function expandComboLookupByAllowedSet(inputLookup) {
-  if (!inputLookup || typeof inputLookup !== "object") {
-    return {};
-  }
-
-  const lookup = { ...inputLookup };
-  const knownEntries = Object.entries(lookup).filter(([modeKey]) => COMBO_MODE_KEYS.includes(modeKey));
-  if (knownEntries.length === 0) {
-    return lookup;
-  }
-
-  for (const [, combo] of knownEntries) {
-    const allowedSet = normalizeModeKey(combo && combo.allowedSet);
-    if (allowedSet !== "all") {
-      continue;
-    }
-
-    for (const comboModeKey of COMBO_MODE_KEYS) {
-      if (!lookup[comboModeKey]) {
-        lookup[comboModeKey] = cloneCombo(combo);
-      }
-    }
-  }
-
-  return lookup;
-}
-
+// allowedSet describes permitted attacks, not the set of available modes.
+// A single "all" rule is still just one mode.
 function buildComboLookupFromMap(combos) {
   if (!combos || typeof combos !== "object") {
     return {};
@@ -362,7 +337,7 @@ function buildComboLookupFromMap(combos) {
     lookup[modeKey] = combo;
   }
 
-  return expandComboLookupByAllowedSet(lookup);
+  return lookup;
 }
 
 function buildComboLookupFromModes(modes) {
@@ -385,20 +360,17 @@ function buildComboLookupFromModes(modes) {
     }
   }
 
-  return expandComboLookupByAllowedSet(lookup);
+  return lookup;
 }
 
 function resolveFallbackComboLookup(boss, fallbackModes = []) {
-  // An explicitly saved empty list records that the game removed all combos.
-  // Do not reconstruct them from legacy reward metadata during fast refreshes.
-  if (boss && Array.isArray(boss.comboModeKeys) && boss.comboModeKeys.length === 0) {
-    return {};
-  }
-
-  const comboLookupFromMap = buildComboLookupFromMap(boss && boss.combos);
-  return Object.keys(comboLookupFromMap).length > 0
-    ? comboLookupFromMap
+  // Only legacy snapshots with no explicit map carry rules in battle modes.
+  const lookup = boss?.combos && typeof boss.combos === "object"
+    ? buildComboLookupFromMap(boss.combos)
     : buildComboLookupFromModes(fallbackModes);
+  if (!Array.isArray(boss?.comboModeKeys)) return lookup;
+  const active = new Set(boss.comboModeKeys.map(normalizeModeKey));
+  return Object.fromEntries(Object.entries(lookup).filter(([mode]) => active.has(mode)));
 }
 
 function resolveBossBattleModes(boss, fallbackBoss, comboLookup = {}) {
@@ -435,14 +407,18 @@ function resolveBossBattleModes(boss, fallbackBoss, comboLookup = {}) {
       const normalizedModeKey = normalizeModeKey(modeKey);
       const liveMode = liveBattleModes[modeKey];
       const fallbackMode = fallbackModeByKey.get(normalizedModeKey) || null;
+      const cut = (liveMode || fallbackMode)?.friendDamageCut;
       return {
         key: modeKey,
+        ...normalizeModeRewards(liveMode || fallbackMode),
+        ...(Number(cut?.threshold) > 0 && Number(cut?.percent) > 0 && Number(cut.percent) <= 100
+          ? { friendDamageCut: { threshold: Number(cut.threshold), percent: Number(cut.percent) } } : {}),
         rewards: liveMode
           ? normalizeRewards(liveMode.rewards)
           : fallbackMode && fallbackMode.rewards && typeof fallbackMode.rewards === "object"
             ? fallbackMode.rewards
             : normalizeRewards([]),
-        combo: comboLookup[normalizedModeKey] || normalizeCombo(fallbackMode && fallbackMode.combo),
+        combo: comboLookup[normalizedModeKey] || null,
       };
     }),
   };
@@ -548,7 +524,10 @@ function buildKeySourceCatalog(rawBossItems, fallbackBosses) {
       id: Number(boss.id),
       categoryId: row.categoryId,
       sortIndex: row.sortIndex,
-      keyRequirement: row.item && row.item.keyRequirement ? row.item.keyRequirement : boss.keyRequirement || null,
+      // An explicit null in the live list means free entry. A missing
+      // property in an old snapshot does not establish that.
+      keyRequirement: row.item.keyRequirement === null
+        ? { requiredKeyCount: 0 } : row.item.keyRequirement || boss.keyRequirement || null,
       persistedKeyRequirement: null,
       globalReward: {
         keys: getBossKeyRewardCount(boss),
@@ -751,41 +730,105 @@ function compareCatalogBosses(left, right) {
   return (left.id || 0) - (right.id || 0);
 }
 
-async function loadFallbackCatalog() {
-  const fallbackPaths = [
-    BOSS_CATALOG_LATEST_PATH,
-    BOSS_CATALOG_SEED_PATH,
-  ];
-
-  for (const fallbackPath of fallbackPaths) {
-    try {
-      const body = await fs.readFile(fallbackPath, "utf8");
-      const payload = JSON.parse(body);
-      if (Array.isArray(payload && payload.bosses)) {
-        return payload;
-      }
-    } catch (error) {
-      void error;
-    }
+async function readCatalogFile(filePath) {
+  try {
+    const data = JSON.parse(await fs.readFile(filePath, "utf8"));
+    return Array.isArray(data?.bosses) && data.bosses.length ? data : null;
+  } catch {
+    return null;
   }
-
-  return null;
 }
 
-async function saveLatestCatalogSnapshot(catalog) {
-  if (!catalog || !Array.isArray(catalog.bosses) || catalog.bosses.length === 0) {
-    return;
-  }
+function upgradeOldBossCatalog(latest, seed) {
+  if (!latest || !seed) return latest || seed;
+  // A partial refresh dates only the categories that the game actually sent.
+  // Never bring retired bosses or combos back into a newer live category.
+  const snapshotAt = Date.parse(latest.categoryCheckedAt ? latest.seedGeneratedAt : latest.generatedAt) || 0;
+  const seedAt = Date.parse(seed.generatedAt);
+  const present = new Set(latest.bosses.map(boss => Number(boss.categoryId)));
+  const replace = new Set(seed.categories.map(row => Number(row.id)).filter(id =>
+    !present.has(id) || (Number(latest.categoryCheckedAt?.[id]) || snapshotAt) < seedAt));
+  if (!replace.size) return latest;
 
-  try {
-    await fs.mkdir(path.dirname(BOSS_CATALOG_LATEST_PATH), { recursive: true });
-    await fs.writeFile(BOSS_CATALOG_LATEST_PATH, `${JSON.stringify(catalog, null, 2)}\n`, "utf8");
-  } catch (error) {
-    void error;
+  const previous = new Map(latest.bosses.map(boss => [Number(boss.id), boss]));
+  const bosses = latest.bosses.filter(boss => Number(boss.categoryId) > 0 && !replace.has(Number(boss.categoryId)));
+  const keptIds = new Set(bosses.map(boss => Number(boss.id)));
+  for (const boss of seed.bosses) {
+    if (!replace.has(Number(boss.categoryId)) || keptIds.has(Number(boss.id))) continue;
+    const saved = previous.get(Number(boss.id));
+    if (!saved) {
+      bosses.push(boss);
+      continue;
+    }
+    // Preserve the account's counters and drops. Rebuild key rules and rewards
+    // from the new list, including any boss that now grants a different key.
+    const { attacks, keys, arrival, stashDrops, lastKiller, lastComboSolver } = saved;
+    bosses.push({ ...boss, attacks, keys, arrival, stashDrops: stashDrops || boss.stashDrops, lastKiller, lastComboSolver });
   }
+  const categories = new Map((latest.categories || []).map(row => [Number(row.id), row]));
+  for (const row of seed.categories) {
+    if (replace.has(Number(row.id)) || !categories.has(Number(row.id))) categories.set(Number(row.id), row);
+  }
+  const categoryCheckedAt = { ...latest.categoryCheckedAt };
+  for (const id of replace) delete categoryCheckedAt[id];
+  return {
+    ...latest,
+    seedGeneratedAt: seed.generatedAt,
+    categoryCheckedAt,
+    categories: [...categories.values()].sort((a, b) => a.id - b.id).map(row => ({
+      ...row, count: bosses.filter(boss => Number(boss.categoryId) === Number(row.id)).length,
+    })),
+    bosses: bosses.sort(compareCatalogBosses),
+  };
+}
+
+let seedCatalog;
+async function loadFallbackCatalog() {
+  const latest = await readCatalogFile(BOSS_CATALOG_LATEST_PATH);
+  seedCatalog ??= await readCatalogFile(BOSS_CATALOG_SEED_PATH);
+  return upgradeOldBossCatalog(latest, seedCatalog);
+}
+
+// A failed arrivals call or one unavailable category cannot undo changes in
+// the others. Also handle concurrent snapshots from different UI instances.
+function mergeCatalogSnapshots(previous, catalog, liveCategoryIds, requestedAt) {
+  const categoryCheckedAt = { ...previous?.categoryCheckedAt };
+  const accepted = new Set();
+  for (const id of liveCategoryIds) {
+    if (Number(categoryCheckedAt[id]) > requestedAt) continue;
+    categoryCheckedAt[id] = requestedAt;
+    accepted.add(id);
+  }
+  if (!accepted.size) return null;
+  const fresh = catalog.bosses.filter((boss) => accepted.has(Number(boss.categoryId)));
+  const ids = new Set(fresh.map((boss) => Number(boss.id)));
+  const saved = (previous?.bosses || []).filter((boss) =>
+    !accepted.has(Number(boss.categoryId)) && !ids.has(Number(boss.id)));
+  const bosses = [...fresh, ...saved].sort(compareCatalogBosses);
+  return {
+    ...catalog,
+    seedGeneratedAt: previous?.seedGeneratedAt || (previous?.source === "sanitized-boss-catalog" ? previous.generatedAt : undefined),
+    categoryCheckedAt,
+    categories: catalog.categories.map((row) => ({
+      ...row, count: bosses.filter((boss) => Number(boss.categoryId) === Number(row.id)).length,
+    })),
+    bosses,
+  };
+}
+
+async function saveLatestCatalogSnapshot(catalog, liveCategoryIds, requestedAt) {
+  if (!liveCategoryIds.size) return;
+  try {
+    await locked(BOSS_CATALOG_LATEST_PATH, async () => {
+      const previous = await loadFallbackCatalog();
+      const next = mergeCatalogSnapshots(previous, catalog, liveCategoryIds, requestedAt);
+      if (next) await writeJson(BOSS_CATALOG_LATEST_PATH, next);
+    });
+  } catch { /* The live view is still usable if local storage is unavailable. */ }
 }
 
 async function buildBossCatalog(client, options = {}) {
+  const requestedAt = Date.now();
   const fast = Boolean(options.fast);
   const fallbackCatalog = await loadFallbackCatalog();
   const fallbackBosses = fallbackCatalog && Array.isArray(fallbackCatalog.bosses) ? fallbackCatalog.bosses : [];
@@ -827,7 +870,8 @@ async function buildBossCatalog(client, options = {}) {
     categoryResponses
       .filter(({ response }) => {
         const data = response && response.data ? response.data : {};
-        return isSuccessfulGameResponse(response) && Array.isArray(data.bosses) && data.bosses.length > 0;
+        return isSuccessfulGameResponse(response) && Array.isArray(data.bosses)
+          && data.bosses.length > 0 && data.bosses.every((item) => Number(item?.boss?.id) > 0);
       })
       .map(({ categoryId }) => categoryId),
   );
@@ -836,7 +880,7 @@ async function buildBossCatalog(client, options = {}) {
 
   const rawBossItems = categoryResponses.flatMap(({ categoryId, response }) => {
     const data = response && response.data ? response.data : {};
-    const bosses = Array.isArray(data && data.bosses) ? data.bosses : [];
+    const bosses = liveCategoryIds.has(categoryId) ? data.bosses : [];
 
     return bosses.map((item, index) => ({
       categoryId,
@@ -916,7 +960,10 @@ async function buildBossCatalog(client, options = {}) {
       comboModeKeys,
       combos: comboLookup,
       modes: battleModeView.modes,
+      ...normalizeKeyOffer(item),
+      ...normalizeSoloDrop(item?.soloSetReward),
       globalReward: {
+        ...normalizeGlobalDrop(boss.globalReward?.itemDrop),
         authority: boss.globalReward && boss.globalReward.authority !== undefined ? boss.globalReward.authority : null,
         keys: boss.globalReward && boss.globalReward.keys !== undefined ? boss.globalReward.keys : null,
         currencies: normalizeCurrencies(boss.globalReward && boss.globalReward.currencies),
@@ -965,12 +1012,7 @@ async function buildBossCatalog(client, options = {}) {
     const rewardPerWin = getQualifiedBossKeyRewardCount(boss.id, baseRewardPerWin);
     const bonusKeysByDamage = getBossDamageBonusKeyCount(boss.id, baseRewardPerWin);
     const bonusKeyDamageTiers = getBossDamageBonusKeyTiers(boss.id, baseRewardPerWin);
-    const fallbackModes = Array.isArray(boss.modes)
-      ? boss.modes.map((mode) => ({
-          ...mode,
-          combo: normalizeCombo(mode && mode.combo),
-        }))
-      : [];
+    const fallbackModes = Array.isArray(boss.modes) ? boss.modes : [];
     const comboLookup = resolveFallbackComboLookup(boss, fallbackModes);
     const comboModeKeys = Object.keys(comboLookup);
 
@@ -987,7 +1029,9 @@ async function buildBossCatalog(client, options = {}) {
       battleModeKeys: Array.isArray(boss.battleModeKeys) ? boss.battleModeKeys : [],
       comboModeKeys,
       combos: comboLookup,
-      modes: fallbackModes,
+      modes: fallbackModes.map((mode) => ({ ...mode, combo: comboLookup[normalizeModeKey(mode?.key)] || null })),
+      ...normalizeKeyOffer(boss),
+      ...normalizeSoloDrop(boss.soloSetReward),
       globalReward: boss.globalReward || {
         authority: null,
         keys: null,
@@ -1014,7 +1058,9 @@ async function buildBossCatalog(client, options = {}) {
         label: keyLabelByBoss[boss.id] || (boss.keys ? boss.keys.label : null) || null,
       },
       arrival: arrivalMap[Number(boss.id)] || null,
-      stashDrops: stashDrops.filter((drop) => Number(drop && drop.bossId) === Number(boss.id)).map(normalizeDrop),
+      stashDrops: stashDrops.length
+        ? stashDrops.filter((drop) => Number(drop && drop.bossId) === Number(boss.id)).map(normalizeDrop)
+        : (boss.stashDrops || []).map(normalizeDrop),
       lastKiller: lastKillers[boss.id] || boss.lastKiller || null,
       lastComboSolver: boss.lastComboSolver || null,
     };
@@ -1022,7 +1068,8 @@ async function buildBossCatalog(client, options = {}) {
   const fallbackCategoryIdSet = new Set(missingCategoryIds);
   const mixedBosses = [
     ...bossesFromLive,
-    ...bossesFromFallback.filter((boss) => fallbackCategoryIdSet.has(Number(boss.categoryId))),
+    ...bossesFromFallback.filter((boss) => fallbackCategoryIdSet.has(Number(boss.categoryId))
+      && !bossesFromLive.some((live) => Number(live.id) === Number(boss.id))),
   ].sort(compareCatalogBosses);
   const bosses = rawBossItems.length > 0 ? mixedBosses : bossesFromFallback.sort(compareCatalogBosses);
   const arrivalsSuccess = isSuccessfulGameResponse(arrivalsResponse);
@@ -1059,14 +1106,20 @@ async function buildBossCatalog(client, options = {}) {
       ? fallbackAccount.weaponStatsEffective
       : null;
 
+  const pendingReward = bootstrapSuccess ? displayBossReward(bootstrap) : null;
   const catalog = {
     generatedAt: new Date().toISOString(),
+    categoryCheckedAt: {
+      ...fallbackCatalog?.categoryCheckedAt,
+      ...Object.fromEntries([...liveCategoryIds].map((id) => [id, requestedAt])),
+    },
     account: {
       catalogSource,
       catalogFallbackReason,
       state: bootstrapSuccess ? bootstrap.state ?? null : fallbackAccount && fallbackAccount.state ? fallbackAccount.state : null,
-      hasReward: bootstrapSuccess ? Boolean(bootstrap && bootstrap.hasReward) : Boolean(fallbackAccount && fallbackAccount.hasReward),
-      claimReady: bootstrapSuccess ? Boolean(bootstrap && bootstrap.hasReward) : Boolean(fallbackAccount && fallbackAccount.claimReady),
+      hasReward: Boolean(pendingReward?.ready),
+      claimReady: Boolean(pendingReward?.ready),
+      pendingReward,
       sessionActive: Boolean(activeSession),
       activeSession,
       friendDamage,
@@ -1090,9 +1143,7 @@ async function buildBossCatalog(client, options = {}) {
     bosses,
   };
 
-  if (!fast && bootstrapSuccess && allCategoriesLive && arrivalsSuccess) {
-    await saveLatestCatalogSnapshot(catalog);
-  }
+  await saveLatestCatalogSnapshot(catalog, liveCategoryIds, requestedAt);
 
   return catalog;
 }
@@ -1132,13 +1183,22 @@ module.exports = {
   CATEGORY_BY_ID,
   buildBossCatalog,
   buildBossLimitsView,
+  loadFallbackCatalog,
+  normalizeDamageScaling,
   __test: {
     normalizeDamageScaling,
+    normalizeModeRewards,
+    normalizeSoloDrop,
+    normalizeGlobalDrop,
     normalizeSession,
     buildKeySourceCatalog,
     getPersistedKeyRequirement,
     loadFallbackCatalog,
+    upgradeOldBossCatalog,
     normalizeCombo,
+    normalizeKeyOffer,
+    mergeCatalogSnapshots,
+    buildComboLookupFromMap,
     resolveFallbackComboLookup,
     resolveBossBattleModes,
     resolveBossUsedToday,

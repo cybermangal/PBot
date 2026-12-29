@@ -1046,6 +1046,9 @@ function buildDailyDeltaRows(startSnapshot, endSnapshot) {
 
   for (const row of endRows) {
     const currentDamage = Number(row.damage || 0);
+    // A player entering a truncated leaderboard already had weekly damage.
+    // Only the weekly reset gives us an implicit zero baseline.
+    if (startSnapshot && !startDamageByUserId.has(String(row.userId))) continue;
     const previousDamage = startSnapshot ? (startDamageByUserId.get(String(row.userId)) || 0) : 0;
     const deltaDamage = currentDamage - previousDamage;
     if (!(deltaDamage > 0)) {
@@ -1349,6 +1352,7 @@ module.exports = {
   __test: {
     areSnapshotsInSameWeek,
     buildAggregate,
+    buildDailyDeltaRows,
     buildUnavailableReport,
     buildWindow,
     getSnapshotWeekStartDayKey,

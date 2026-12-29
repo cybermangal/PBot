@@ -2,6 +2,7 @@
 const path = require("node:path");
 
 const { createApiClient, loadSessionSnapshot } = require("./lib/api-client");
+const { bossClaimSucceeded } = require("./lib/boss-claim");
 const { buildBossCatalog, buildBossLimitsView } = require("./lib/boss-catalog");
 const {
   DEFAULT_BOSS_HIT_SEQUENCE,
@@ -33,7 +34,11 @@ const {
 const {
   acceptFriendRequests,
   cleanupFriends,
+  refreshDirectoryPlayers,
+  runFriendsAction,
 } = require("./lib/ui-service");
+const { inviteFromList } = require("./lib/friend-invites");
+const { loadFriendIds } = require("./lib/friend-roster");
 const { writeVersionedJson } = require("./lib/pbot");
 const { flushLogs, logEvent } = require("./lib/logger");
 
@@ -187,70 +192,12 @@ async function resolveBossIds(args) {
   return resolveIds(aliasArgs);
 }
 
-function isNumericId(value) {
-  if (typeof value === "number") {
-    return Number.isFinite(value);
-  }
-  if (typeof value === "string") {
-    return /^\d+$/.test(value.trim());
-  }
-  return false;
-}
-
-function collectFriendIdsFromPayload(payload) {
-  const ids = [];
-  const seen = new Set();
-
-  const pushId = (value) => {
-    const id = String(value).trim();
-    if (!id || seen.has(id)) {
-      return;
-    }
-    seen.add(id);
-    ids.push(id);
-  };
-
-  const visit = (value, depth = 0) => {
-    if (value === null || value === undefined || depth > 6) {
-      return;
-    }
-
-    if (isNumericId(value)) {
-      pushId(value);
-      return;
-    }
-
-    if (Array.isArray(value)) {
-      for (const item of value) {
-        visit(item, depth + 1);
-      }
-      return;
-    }
-
-    if (typeof value !== "object") {
-      return;
-    }
-
-    for (const [key, nested] of Object.entries(value)) {
-      if ((key === "userId" || key === "friendUserId" || key === "fromUserId" || key === "toUserId")
-        && isNumericId(nested)) {
-        pushId(nested);
-      } else {
-        visit(nested, depth + 1);
-      }
-    }
-  };
-
-  visit(payload, 0);
-  return ids;
-}
-
-async function loadExistingFriendIds(client) {
-  const response = await client.friends.list();
-  if (!response || !response.ok) {
-    return new Set();
-  }
-  return new Set(collectFriendIdsFromPayload(response.data));
+function friendDryRun(args) {
+  const value = args["dry-run"] ?? args.dryRun;
+  if (value === undefined) return false;
+  const dryRun = toBool(value, null);
+  if (dryRun === null) throw new Error("Use --dry-run or --dry-run=false.");
+  return dryRun;
 }
 
 function requireValue(args, key) {
@@ -522,7 +469,7 @@ function isSuccessfulGameResponse(response) {
   }
 
   const data = response.data;
-  if (data && typeof data === "object" && data.success === false) {
+  if (data && typeof data === "object" && (data.success === false || data.data?.success === false)) {
     return false;
   }
 
@@ -808,7 +755,7 @@ async function executeBossRunnerLoop(client, plan, options = {}) {
     const response = await client.bosses.claim();
     const afterClaimSnapshot = await loadBossRuntimeSnapshot(client, selectedBossId);
     result.claim = {
-      ok: isSuccessfulGameResponse(response),
+      ok: bossClaimSucceeded(response),
       response,
       snapshot: afterClaimSnapshot.summary,
     };
@@ -865,15 +812,21 @@ function usage() {
   return [
     "Usage:",
     "  node scripts/api-cli.js ids:collect --save",
-    "  node scripts/api-cli.js friends:add --ids 123,456",
-    "  node scripts/api-cli.js friends:add-collected --sources authority-top,weekly-damage --max 25",
-    "  node scripts/api-cli.js friends:remove --file ids.txt",
+    "  node scripts/api-cli.js friends:add --ids 123,456 --dry-run",
+    "  node scripts/api-cli.js friends:add-collected --sources authority-top,weekly-damage --max 25 --dry-run",
+    "  node scripts/api-cli.js friends:remove --file ids.txt --dry-run",
     "  node scripts/api-cli.js friends:accept-requests --min-talents 50 --min-weekly-damage 1000000 --dry-run",
+    "  node scripts/api-cli.js friends:talents --scope friends --dry-run",
+    "  node scripts/api-cli.js friends:talents --scope catalog --achievements --limit 50 --interval-ms 1000 --dry-run",
+    "  node scripts/api-cli.js friends:talents --ids 123,456 --force",
+    "  node scripts/api-cli.js friends:beard --scope catalog --limit 50 --interval-ms 1000 --dry-run",
+    "  node scripts/api-cli.js friends:beard --scope friends --refresh-stale --limit 50",
+    "  node scripts/api-cli.js friends:clean --min-authority 10000 --max 25 --dry-run",
     "  node scripts/api-cli.js friends:clean --min-talents 50 --min-weekly-damage 1000000 --max 25 --dry-run",
     "  node scripts/api-cli.js player:view --id 123456",
-    "  node scripts/api-cli.js interaction:perform --to 123456 --type UpgradeBiceps",
-    "  node scripts/api-cli.js interaction:batch --type Harknut --file ids.txt",
-    "  node scripts/api-cli.js interaction:batch-collected --type UpgradeBiceps --max 50",
+    "  node scripts/api-cli.js interaction:perform --to 123456 --type UpgradeBiceps --dry-run",
+    "  node scripts/api-cli.js interaction:batch --type Harknut --file ids.txt --dry-run",
+    "  node scripts/api-cli.js interaction:batch-collected --type UpgradeBiceps --max 50 --dry-run",
     "  node scripts/api-cli.js interaction:notifications --id 123456",
     "  node scripts/api-cli.js bosses:list --category 1",
     "  node scripts/api-cli.js bosses:arrivals --ids 13,14",
@@ -915,6 +868,8 @@ function usage() {
     "  friends:add-collected",
     "  friends:remove",
     "  friends:accept-requests",
+    "  friends:talents",
+    "  friends:beard",
     "  friends:clean",
     "  friends:list",
     "  friends:requests",
@@ -965,42 +920,61 @@ function usage() {
   ].join("\n");
 }
 
-async function handleBulk(command, args, client) {
+async function handleFriendProfileRead(args, selfUserId, { beardOnly = false } = {}) {
   const ids = await resolveIds(args);
-  if (ids.length === 0) {
-    throw new Error("Provide at least one ID via --id, --ids or --file.");
+  const scope = args.scope;
+  const force = toBool(args.force, false);
+  if (scope != null && (!["friends", "incoming", "sent", "catalog"].includes(scope) || ids.length || force)) {
+    throw new Error("Выберите один список (--scope friends, incoming, sent или catalog). Для --force укажите ID вместо списка.");
+  }
+  if (!scope && !ids.length) throw new Error("Укажите --ids, --file или --scope friends.");
+  const achievements = toBool(args.achievements, args.achievements === undefined ? false : null);
+  if (achievements === null) throw new Error("Используйте --achievements или --achievements=false.");
+  if (beardOnly && achievements) throw new Error("Для достижений используйте friends:talents --achievements.");
+  const refreshStale = toBool(args["refresh-stale"], args["refresh-stale"] === undefined ? false : null);
+  if (refreshStale === null || (refreshStale && !beardOnly)) {
+    throw new Error("Используйте --refresh-stale только с friends:beard.");
+  }
+  for (const key of ["limit", "interval-ms"]) {
+    if (args[key] !== undefined && !/^\d+$/.test(args[key])) throw new Error("Укажите целое число для --" + key + ".");
+  }
+  return refreshDirectoryPlayers({
+    talentsOnly: !beardOnly, beardOnly, refreshStale, expectedAccountId: selfUserId, dryRun: friendDryRun(args),
+    achievements, limit: args.limit === undefined ? null : Number(args.limit),
+    intervalMs: args["interval-ms"] === undefined ? (scope === "catalog" ? 1000 : null) : Number(args["interval-ms"]),
+    ...(scope ? { filters: { scope } } : { ids, force }),
+  }, args.session);
+}
+
+async function handleBulk(command, args, client, selfUserId) {
+  const ids = await resolveIds(args);
+  if (!ids.length) throw new Error("Provide at least one ID via --id, --ids or --file.");
+  const dryRun = friendDryRun(args);
+  const delayMs = args["delay-ms"] === undefined ? 300 : asNonNegativeInt(args["delay-ms"], "delay-ms");
+  if (command === "friends:add") {
+    const plan = await inviteFromList(client, ids.map((userId) => ({ userId })), { accountId: selfUserId, delayMs, dryRun });
+    return { command, total: ids.length, ...plan, results: plan.results.map((row) => ({ ...row, id: row.userId })) };
   }
 
-  const delayMs = args["delay-ms"] === undefined ? 250 : asPositiveInt(args["delay-ms"], "delay-ms");
+  const friends = await loadFriendIds(client);
+  const targets = ids.filter((id) => id !== selfUserId && friends.has(id));
   const results = [];
-
-  for (const id of ids) {
-    let response;
-
-    if (command === "friends:add") {
-      response = await client.friends.sendRequest(id);
-    } else {
-      response = await client.friends.remove(id);
+  for (const id of targets) {
+    if (dryRun) {
+      results.push({ id, dryRun: true });
+      continue;
     }
-
-    results.push({
-      id,
-      ok: response.ok,
-      status: response.status,
-      data: response.data,
-    });
-
-    if (delayMs > 0 && id !== ids[ids.length - 1]) {
-      await new Promise((resolve) => setTimeout(resolve, delayMs));
-    }
+    const response = await client.friends.remove(id);
+    const ok = isSuccessfulGameResponse(response);
+    results.push({ id, ok, status: response.status, data: response.data });
+    if (!ok) break;
+    if (id !== targets.at(-1)) await sleep(Math.max(600, delayMs));
   }
-
   return {
-    command,
-    total: ids.length,
-    okCount: results.filter((item) => item.ok).length,
-    failCount: results.filter((item) => !item.ok).length,
-    results,
+    command, dryRun, total: ids.length, selectedTotal: targets.length, skippedUnknown: ids.length - targets.length,
+    notAttemptedTotal: targets.length - results.length,
+    okCount: dryRun ? results.length : results.filter((item) => item.ok).length,
+    failCount: results.filter((item) => item.ok === false).length, results,
   };
 }
 
@@ -1051,208 +1025,77 @@ async function handleDamageReport(args, client, selfUserId) {
 
 async function handleCollectedInviteBatch(args, client, selfUserId) {
   const collected = await collectIdsView(args, client);
-  const excludeSelf = toBool(args["exclude-self"], true);
-  const delayMs = args["delay-ms"] === undefined ? 300 : asPositiveInt(args["delay-ms"], "delay-ms");
-  const max = args.max === undefined ? null : asPositiveInt(args.max, "max");
-  const dryRun = toBool(args["dry-run"], false);
-  const targets = [];
-
-  for (const item of collected.uniqueIds.values) {
-    if (excludeSelf && selfUserId && String(item.userId) === String(selfUserId)) {
-      continue;
-    }
-
-    targets.push(item);
-
-    if (max !== null && targets.length >= max) {
-      break;
-    }
-  }
-
-  const existingFriendIds = await loadExistingFriendIds(client);
-  const filteredTargets = targets.filter((item) => !existingFriendIds.has(String(item.userId)));
-
-  const results = [];
-
-  for (const target of filteredTargets) {
-    if (dryRun) {
-      results.push({
-        userId: target.userId,
-        dryRun: true,
-        sources: target.sources,
-        bestRank: target.bestRank,
-      });
-    } else {
-      const response = await client.friends.sendRequest(target.userId);
-      results.push({
-        userId: target.userId,
-        nickname: target.nickname,
-        sources: target.sources,
-        bestRank: target.bestRank,
-        ok: response.ok,
-        status: response.status,
-        data: response.data,
-      });
-    }
-
-    if (delayMs > 0 && target !== filteredTargets[filteredTargets.length - 1]) {
-      await new Promise((resolve) => setTimeout(resolve, delayMs));
-    }
-  }
-
+  const max = args.max === undefined ? collected.uniqueIds.total : asPositiveInt(args.max, "max");
+  const targets = collected.uniqueIds.values.map(({ userId, nickname, sources, bestRank }) =>
+    ({ userId: String(userId), nickname, sources, bestRank }));
+  const plan = await inviteFromList(client, targets, {
+    accountId: selfUserId, max, dryRun: friendDryRun(args),
+    delayMs: args["delay-ms"] === undefined ? 300 : asNonNegativeInt(args["delay-ms"], "delay-ms"),
+  });
   return {
-    command: "friends:add-collected",
-    requestedSources: collected.requestedSources,
-    collectedUniqueTotal: collected.uniqueIds.total,
-    requestedTotal: targets.length,
-    selectedTotal: filteredTargets.length,
-    skippedExisting: targets.length - filteredTargets.length,
-    existingFriendsTotal: existingFriendIds.size,
-    delayMs,
-    dryRun,
-    targets: filteredTargets,
-    okCount: dryRun ? filteredTargets.length : results.filter((item) => item.ok).length,
-    failCount: dryRun ? 0 : results.filter((item) => !item.ok).length,
-    results,
-    collected,
+    command: "friends:add-collected", requestedSources: collected.requestedSources,
+    collectedUniqueTotal: collected.uniqueIds.total, ...plan, collected,
   };
+}
+
+function interactionOptions(args, selfUserId) {
+  const type = requireValue(args, "type");
+  if (!INTERACTION_TYPES.has(type)) throw new Error(`Unsupported interaction type: ${type}`);
+  const fromUserId = args.from ? String(args.from) : selfUserId;
+  if (!fromUserId || (selfUserId && fromUserId !== selfUserId)) {
+    throw new Error("Friend actions must use the active account.");
+  }
+  return { type, fromUserId, dryRun: friendDryRun(args) };
+}
+
+async function handleInteraction(args, client, selfUserId) {
+  const { type, fromUserId, dryRun } = interactionOptions(args, selfUserId);
+  const toUserId = String(requireValue(args, "to"));
+  const request = { fromUserId, toUserId, type };
+  if (dryRun) return { ...request, dryRun };
+  return client.interactions.perform(request);
 }
 
 async function handleInteractionBatch(args, client, selfUserId) {
   const toUserIds = await resolveIds(args);
-  if (toUserIds.length === 0) {
-    throw new Error("Provide at least one target ID via --id, --ids or --file.");
-  }
-
-  const type = requireValue(args, "type");
-  if (!INTERACTION_TYPES.has(type)) {
-    throw new Error(`Unsupported interaction type: ${type}`);
-  }
-
-  const fromUserId = args.from ? String(args.from) : selfUserId;
-  if (!fromUserId) {
-    throw new Error("Could not determine self user ID from session. Pass --from explicitly.");
-  }
-
-  const delayMs = args["delay-ms"] === undefined ? 350 : asPositiveInt(args["delay-ms"], "delay-ms");
+  if (!toUserIds.length) throw new Error("Provide at least one target ID via --id, --ids or --file.");
+  const { type, fromUserId, dryRun } = interactionOptions(args, selfUserId);
+  const delayMs = args["delay-ms"] === undefined ? 350 : asNonNegativeInt(args["delay-ms"], "delay-ms");
   const results = [];
-
   for (const toUserId of toUserIds) {
-    const response = await client.interactions.perform({
-      fromUserId,
-      toUserId,
-      type,
-    });
-
-    results.push({
-      toUserId,
-      ok: response.ok,
-      status: response.status,
-      data: response.data,
-    });
-
-    if (delayMs > 0 && toUserId !== toUserIds[toUserIds.length - 1]) {
-      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    if (dryRun) {
+      results.push({ toUserId, dryRun });
+      continue;
     }
+    const response = await client.interactions.perform({ fromUserId, toUserId, type });
+    const ok = isSuccessfulGameResponse(response);
+    results.push({ toUserId, ok, status: response.status, data: response.data });
+    if (!ok && ([401, 403, 429].includes(response.status) || response.status >= 500
+      || !toBool(args["continue-on-error"], true))) break;
+    if (delayMs > 0 && toUserId !== toUserIds.at(-1)) await sleep(delayMs);
   }
-
   return {
-    command: "interaction:batch",
-    fromUserId,
-    type,
-    total: toUserIds.length,
-    okCount: results.filter((item) => item.ok).length,
-    failCount: results.filter((item) => !item.ok).length,
-    results,
+    command: "interaction:batch", fromUserId, type, dryRun, total: toUserIds.length,
+    okCount: dryRun ? results.length : results.filter((item) => item.ok).length,
+    failCount: results.filter((item) => item.ok === false).length, results,
+    notAttemptedTotal: toUserIds.length - results.length,
   };
 }
 
 async function handleCollectedInteractionBatch(args, client, selfUserId) {
-  const type = requireValue(args, "type");
-  if (!INTERACTION_TYPES.has(type)) {
-    throw new Error(`Unsupported interaction type: ${type}`);
-  }
-
-  const fromUserId = args.from ? String(args.from) : selfUserId;
-  if (!fromUserId) {
-    throw new Error("Could not determine self user ID from session. Pass --from explicitly.");
-  }
-
+  const options = interactionOptions(args, selfUserId);
   const collected = await collectIdsView(args, client);
-  const excludeSelf = toBool(args["exclude-self"], true);
-  const delayMs = args["delay-ms"] === undefined ? 350 : asPositiveInt(args["delay-ms"], "delay-ms");
-  const max = args.max === undefined ? null : asPositiveInt(args.max, "max");
-  const dryRun = toBool(args["dry-run"], false);
-  const continueOnError = toBool(args["continue-on-error"], true);
-  const targets = [];
-
-  for (const item of collected.uniqueIds.values) {
-    if (excludeSelf && selfUserId && String(item.userId) === String(selfUserId)) {
-      continue;
-    }
-
-    targets.push(item);
-
-    if (max !== null && targets.length >= max) {
-      break;
-    }
-  }
-
-  const results = [];
-
-  for (const target of targets) {
-    if (dryRun) {
-      results.push({
-        toUserId: target.userId,
-        dryRun: true,
-        nickname: target.nickname,
-        sources: target.sources,
-        bestRank: target.bestRank,
-      });
-    } else {
-      const response = await client.interactions.perform({
-        fromUserId,
-        toUserId: target.userId,
-        type,
-      });
-
-      const row = {
-        toUserId: target.userId,
-        nickname: target.nickname,
-        sources: target.sources,
-        bestRank: target.bestRank,
-        ok: response.ok,
-        status: response.status,
-        data: response.data,
-      };
-
-      results.push(row);
-
-      if (!row.ok && !continueOnError) {
-        break;
-      }
-    }
-
-    if (delayMs > 0 && target !== targets[targets.length - 1]) {
-      await new Promise((resolve) => setTimeout(resolve, delayMs));
-    }
-  }
-
+  // Leaderboards only narrow the pool. Actual friends, daily limits and
+  // authority order are resolved by the same runner as the UI.
+  const result = await runFriendsAction({
+    ...options, expectedAccountId: selfUserId, candidateIds: collected.uniqueIds.values.map((row) => row.userId),
+    max: args.max === undefined ? undefined : asPositiveInt(args.max, "max"),
+    delayMs: args["delay-ms"] === undefined ? 350 : asNonNegativeInt(args["delay-ms"], "delay-ms"),
+    continueOnError: toBool(args["continue-on-error"], true),
+  }, args.session);
   return {
-    command: "interaction:batch-collected",
-    fromUserId,
-    type,
-    requestedSources: collected.requestedSources,
-    collectedUniqueTotal: collected.uniqueIds.total,
-    selectedTotal: targets.length,
-    delayMs,
-    dryRun,
-    continueOnError,
-    targets,
-    okCount: dryRun ? targets.length : results.filter((item) => item.ok).length,
-    failCount: dryRun ? 0 : results.filter((item) => !item.ok).length,
-    results,
-    collected,
+    command: "interaction:batch-collected", requestedSources: collected.requestedSources,
+    collectedUniqueTotal: collected.uniqueIds.total, ...result, collected,
   };
 }
 
@@ -1275,7 +1118,7 @@ async function main() {
   });
 
   const session = await loadSessionSnapshot(args.session);
-  const client = await createApiClient({ sessionPath: args.session, session });
+  const client = await createApiClient({ sessionPath: args.session, session, trackBossHistory: true });
   const selfUserId = String(session.telegram && session.telegram.initDataUnsafe && session.telegram.initDataUnsafe.user
     ? session.telegram.initDataUnsafe.user.id
     : "");
@@ -1300,7 +1143,7 @@ async function main() {
 
     case "friends:add":
     case "friends:remove":
-      output = await handleBulk(command, args, client);
+      output = await handleBulk(command, args, client, selfUserId);
       break;
 
     case "friends:add-collected": {
@@ -1316,6 +1159,11 @@ async function main() {
       output = artifact ? { ...batch, artifact } : batch;
       break;
     }
+
+    case "friends:talents":
+    case "friends:beard":
+      output = await handleFriendProfileRead(args, selfUserId, { beardOnly: command === "friends:beard" });
+      break;
 
     case "friends:clean": {
       const batch = await cleanupFriends(args, args.session);
@@ -1347,26 +1195,9 @@ async function main() {
       break;
     }
 
-    case "interaction:perform": {
-      const toUserId = requireValue(args, "to");
-      const type = requireValue(args, "type");
-
-      if (!INTERACTION_TYPES.has(type)) {
-        throw new Error(`Unsupported interaction type: ${type}`);
-      }
-
-      const fromUserId = args.from ? String(args.from) : selfUserId;
-      if (!fromUserId) {
-        throw new Error("Could not determine self user ID from session. Pass --from explicitly.");
-      }
-
-      output = await client.interactions.perform({
-        fromUserId,
-        toUserId: String(toUserId),
-        type,
-      });
+    case "interaction:perform":
+      output = await handleInteraction(args, client, selfUserId);
       break;
-    }
 
     case "interaction:batch":
       output = await handleInteractionBatch(args, client, selfUserId);
@@ -2023,6 +1854,7 @@ async function main() {
           1: await client.bosses.list(1),
           2: await client.bosses.list(2),
           3: await client.bosses.list(3),
+          4: await client.bosses.list(4),
         },
       };
       break;
@@ -2046,7 +1878,12 @@ async function main() {
   printJson(result);
 }
 
-main().catch(async (error) => {
+module.exports = { __test: {
+  parseArgs, handleBulk, handleFriendTalents: handleFriendProfileRead, handleFriendProfileRead,
+  handleInteraction, handleInteractionBatch, handleCollectedInviteBatch, handleCollectedInteractionBatch,
+} };
+
+if (require.main === module) main().catch(async (error) => {
   logEvent("cli.command.error", {
     command: activeCliCommand,
     elapsedMs: activeCliStartedAt ? Date.now() - activeCliStartedAt : null,
