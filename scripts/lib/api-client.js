@@ -1,5 +1,7 @@
 const fs = require("node:fs/promises");
 const path = require("node:path");
+const { randomUUID } = require("node:crypto");
+const { createBossClaimApi } = require("./boss-claim");
 
 const { ARTIFACTS_DIR } = require("./pbot");
 const { VERBOSE_LOGGING, logEvent } = require("./logger");
@@ -7,6 +9,7 @@ const { VERBOSE_LOGGING, logEvent } = require("./logger");
 const DEFAULT_SESSION_PATH = path.join(ARTIFACTS_DIR, "session-latest.json");
 const DEFAULT_BASE_URL = "https://oldprison-prod.luckygem.online";
 const DEFAULT_REQUEST_INTERVAL_MS = 250;
+const DEFAULT_REQUEST_TIMEOUT_MS = 20_000;
 const SLOW_GAME_REQUEST_MS = 1_000;
 const SLOW_GAME_QUEUE_MS = 2_000;
 
@@ -16,6 +19,9 @@ let gameRequestSequence = 0;
 const authRefreshPromises = new Map();
 const authRefreshFailures = new Map();
 const AUTH_FAILURE_RETRY_MS = 60_000;
+const MASTER_PREVIEW_TTL_MS = 60_000;
+const masterPreviews = new Map();
+const profileRetryAt = new Map();
 
 function nextGameRequestId() {
   gameRequestSequence += 1;
@@ -114,14 +120,15 @@ function parseRetryAfterMs(headers) {
     return null;
   }
 
-  const value = headers["retry-after"] ?? headers["Retry-After"];
+  const value = headers["retry-after"] ?? headers["Retry-After"] ?? headers.get?.("retry-after");
   if (!value) {
     return null;
   }
 
   const seconds = Number(value);
-  if (Number.isFinite(seconds) && seconds >= 0) {
-    return Math.ceil(seconds * 1000);
+  if (Number.isFinite(seconds)) {
+    const ms = Math.ceil(seconds * 1000);
+    return seconds >= 0 && Number.isSafeInteger(ms) && ms < 8.64e15 - Date.now() ? ms : null;
   }
 
   const timestamp = Date.parse(value);
@@ -250,6 +257,13 @@ async function createApiClient(options = {}) {
   let accessToken = options.accessToken || (session && session.game && session.game.accessToken);
   let refreshToken = options.refreshToken || (session && session.game && session.game.refreshToken);
   const persistSession = options.persistSession !== false;
+  const defaultRateLimitRetries = options.retryOnRateLimit === false ? 0 : 3;
+  const isCancelled = options.isCancelled;
+  const historyAccountId = session?.telegram?.initDataUnsafe?.user?.id;
+  const historyObserver = options.trackBossHistory && historyAccountId
+    ? require("./boss-history").createBossHistoryObserver({ accountId: String(historyAccountId) })
+    : null;
+  const responseObserver = options.onResponse || historyObserver;
   const minRequestIntervalMs = options.minRequestIntervalMs === undefined
     ? DEFAULT_REQUEST_INTERVAL_MS
     : Math.max(0, Number(options.minRequestIntervalMs) || 0);
@@ -332,6 +346,7 @@ async function createApiClient(options = {}) {
           Accept: "application/json",
         },
         body: JSON.stringify({ refresh: refreshToken }),
+        signal: AbortSignal.timeout(DEFAULT_REQUEST_TIMEOUT_MS),
       });
 
       const text = await response.text();
@@ -387,6 +402,7 @@ async function createApiClient(options = {}) {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ initData }),
+      signal: AbortSignal.timeout(DEFAULT_REQUEST_TIMEOUT_MS),
     });
     const payload = parseMaybeJson(await response.text(), response.headers.get("content-type"));
     const tokens = extractTokens(payload);
@@ -499,6 +515,8 @@ async function createApiClient(options = {}) {
       if (options.throttle !== false) {
         await waitForRequestSlot(minRequestIntervalMs);
       }
+      // Another read may have hit a rate limit while this one was queued.
+      if (isCancelled?.()) throw new DOMException("Запрос отменён.", "AbortError");
 
       const fetchStartedAt = Date.now();
       try {
@@ -506,6 +524,9 @@ async function createApiClient(options = {}) {
           method,
           headers,
           body,
+          signal: options.signal
+            ? AbortSignal.any([options.signal, AbortSignal.timeout(Math.max(1, Number(options.timeoutMs) || DEFAULT_REQUEST_TIMEOUT_MS))])
+            : AbortSignal.timeout(Math.max(1, Number(options.timeoutMs) || DEFAULT_REQUEST_TIMEOUT_MS)),
         });
 
         const text = await response.text();
@@ -562,7 +583,7 @@ async function createApiClient(options = {}) {
     };
 
     const rateLimitRetries = options.rateLimitRetries === undefined
-      ? method === "GET" ? 3 : 0
+      ? method === "GET" ? defaultRateLimitRetries : 0
       : Math.max(0, Number(options.rateLimitRetries) || 0);
     let authRetried = false;
     let rateLimitAttempt = 0;
@@ -606,7 +627,7 @@ async function createApiClient(options = {}) {
       }
 
       if (!result.ok && result.status === 429 && options.retryOnRateLimit !== false && rateLimitAttempt < rateLimitRetries) {
-        const delayMs = getRateLimitDelayMs(result, rateLimitAttempt);
+        const delayMs = Math.max(getRateLimitDelayMs(result, rateLimitAttempt), Number(options.minRetryDelayMs) || 0);
         rateLimitAttempt += 1;
         if (VERBOSE_LOGGING) {
           logEvent("game.retry", {
@@ -629,6 +650,7 @@ async function createApiClient(options = {}) {
     result.requestAttempts = requestAttempt;
     result.rateLimitRetries = rateLimitAttempt;
     result.authRetried = authRetried;
+    if (result.status === 429) result.retryAfterMs = parseRetryAfterMs(result.headers);
 
     if (!result.ok && isAuthenticationFailure(result, url.pathname) && options.retryOnAuth !== false) {
       const error = new Error(`Game authorization failed: HTTP ${result.status}`);
@@ -641,10 +663,81 @@ async function createApiClient(options = {}) {
       throw new Error(`${method} ${url.pathname} failed: HTTP ${result.status}`);
     }
 
+    if (responseObserver && /^(?:\/api\/boss\/(?:start-attack|use-weapon|check-session|friend-damage|bootstrap|claim|rewards|surrender)|\/api\/vpi\/spend-damage)$/.test(url.pathname)) {
+      try {
+        await responseObserver({ method, pathname: url.pathname, json: options.json, result,
+          requestId: `${process.pid}:${Date.now()}:${requestId}` });
+      } catch (error) {
+        logEvent("boss.history_error", { error: error.message });
+      }
+    }
+
     return result;
   }
 
+  // A new button press creates a new client. Honor an explicit server pause
+  // across clients of this account, separately for each profile endpoint.
+  async function readPlayerProfile(endpoint, userId, requestOptions) {
+    const key = JSON.stringify([baseUrl, historyAccountId ?? sessionPath, endpoint]);
+    const remaining = (profileRetryAt.get(key) || 0) - Date.now();
+    if (remaining > 0) {
+      throw Object.assign(new Error("Игра ограничила чтение профилей (HTTP 429)."), { status: 429, retryAfterMs: remaining });
+    }
+    profileRetryAt.delete(key);
+    const response = await request("GET", endpoint + "/" + encodeURIComponent(userId),
+      { ...requestOptions, retryOnRateLimit: false });
+    if (response.status === 429 && response.retryAfterMs > 0) {
+      profileRetryAt.set(key, Math.max(profileRetryAt.get(key) || 0, Date.now() + response.retryAfterMs));
+    }
+    return response;
+  }
+
+  // Only passive previews share reads. Training, purchases and the runner
+  // continue to enter the master directly before choosing an action.
+  const masterKey = (id) => JSON.stringify([baseUrl, sessionPath, String(historyAccountId), String(id)]);
+  async function previewMaster(id) {
+    const read = () => request("GET", `/api/player/masters/${id}/enter`);
+    if (!historyAccountId) return read();
+    const key = masterKey(id);
+    const now = Date.now();
+    for (const [otherKey, item] of masterPreviews) {
+      if (item.expiresAt <= now) masterPreviews.delete(otherKey);
+    }
+    let entry = masterPreviews.get(key);
+    if (!entry) {
+      entry = { expiresAt: Infinity };
+      entry.promise = read().then((result) => {
+        const data = result.data;
+        const masterId = data?.data?.masterId ?? data?.masterId;
+        const valid = result.ok && data?.success !== false && data?.data?.success !== false
+          && (masterId == null || Number(masterId) === Number(id))
+          && !data?.locked && Array.isArray(data?.checkpoints) && data.checkpoints.length > 0;
+        if (valid) entry.expiresAt = Date.now() + MASTER_PREVIEW_TTL_MS;
+        else if (masterPreviews.get(key) === entry) masterPreviews.delete(key);
+        return { ok: result.ok, status: result.status, data };
+      }, (error) => {
+        if (masterPreviews.get(key) === entry) masterPreviews.delete(key);
+        throw error;
+      });
+      masterPreviews.set(key, entry);
+    }
+    return structuredClone(await entry.promise);
+  }
+
+  async function changeMaster(id, endpoint) {
+    const key = masterKey(id);
+    masterPreviews.delete(key);
+    try {
+      return await request("POST", endpoint, { json: {} });
+    } finally {
+      masterPreviews.delete(key);
+    }
+  }
+
   return {
+    get accountId() {
+      return historyAccountId == null ? null : String(historyAccountId);
+    },
     get baseUrl() {
       return baseUrl;
     },
@@ -662,9 +755,122 @@ async function createApiClient(options = {}) {
     post(pathname, options) {
       return request("POST", pathname, options);
     },
+    // The visiting merchant is independent of the permanent /menyala bag shop.
+    smuggling: {
+      state() {
+        return request("GET", "/api/smuggling/state");
+      },
+      exchange({ to, amountFrom }) {
+        if (!["rubles", "paper"].includes(to) || !Number.isSafeInteger(amountFrom) || amountFrom < 1) {
+          throw new Error("Проверьте валюту и сумму обмена.");
+        }
+        return request("POST", "/api/smuggling/exchange", {
+          retryOnRateLimit: false, retryOnAuth: false, json: { to, amountFrom },
+        });
+      },
+      buy({ code }) {
+        if (!["P", "B", "A"].includes(code)) throw new Error("Неизвестный набор Менялы.");
+        return request("POST", "/api/smuggling/buy", {
+          retryOnRateLimit: false, retryOnAuth: false, json: { code },
+        });
+      },
+      claim() {
+        return request("POST", "/api/smuggling/claim", { retryOnRateLimit: false, retryOnAuth: false });
+      },
+    },
+    eventOffers: {
+      read(type) {
+        const paths = {
+          huckster_offer: "/api/events/huckster-offer",
+          global_limited_offer: "/api/events/limited-offer",
+          opt_wholesale: "/api/OptWholesale/stats",
+          opt_wholesale2: "/api/OptWholesale2/stats",
+          raid: "/api/raid/offer",
+        };
+        if (!Object.hasOwn(paths, type)) throw new Error("Неизвестная акция.");
+        return request("GET", paths[type]);
+      },
+      buy(type, { tabId, stepIndex, packageId, weapon }) {
+        const once = { retryOnRateLimit: false, retryOnAuth: false };
+        const paid = { ...once, headers: { "Idempotency-Key": randomUUID() } };
+        switch (type) {
+          case "huckster_offer":
+            return request("POST", "/api/events/huckster-offer/buy", { ...paid, json: { tabId, stepIndex } });
+          case "global_limited_offer":
+            return request("POST", "/api/events/limited-offer/buy", { ...paid, json: { packageId } });
+          case "opt_wholesale":
+            return request("POST", "/api/OptWholesale/buy", { ...once, json: { stepIndex, txId: randomUUID() } });
+          case "opt_wholesale2":
+            return request("POST", "/api/OptWholesale2/buy", { ...once, json: { stepIndex } });
+          case "raid":
+            return request("POST", "/api/raid/choose", { ...once, json: { weapon } });
+          default: throw new Error("Неизвестная акция.");
+        }
+      },
+    },
+    pobeg: {
+      config: () => request("GET", "/api/pobeg/config"),
+      state: () => request("GET", "/api/pobeg/state"),
+      top: () => request("GET", "/api/pobeg/top"),
+      perform(action, json) {
+        const paths = {
+          squad: "squad", recruit: "heroes/buy", train: "heroes/upgrade",
+          specialize: "specs/select", unlock: "specs/tier/unlock", skill: "specs/skill",
+          pack: "shop/buy", chest: "chest/open", start: "run/start", finish: "run/finish",
+          claim: "run/node/claim", hit: "run/battle/hit", mission: "run/mission",
+          search: "run/stash/open", route: "run/cross/select", boss: "run/boss/choice",
+          heal: "run/camp/heal", stamina: "run/camp/stamina", buff: "run/camp/buff", revive: "run/camp/revive",
+        };
+        if (!Object.hasOwn(paths, action)) throw new Error("Неизвестное действие побега.");
+        const paid = ["recruit", "specialize", "pack", "chest", "start", "search"].includes(action);
+        return request("POST", "/api/pobeg/" + paths[action], {
+          json, ...(paid ? { headers: { "Idempotency-Key": randomUUID() } } : {}),
+          retryOnRateLimit: false, retryOnAuth: false,
+        });
+      },
+    },
+    shodnyak: {
+      state() {
+        return request("GET", "/api/shodnyak/state");
+      },
+      board(query) {
+        return request("GET", "/api/shodnyak/board", { query });
+      },
+      top() {
+        return request("GET", "/api/shodnyak/top");
+      },
+      take(runId, taskId) {
+        return request("POST", `/api/shodnyak/tasks/${encodeURIComponent(taskId)}/take`, {
+          json: { runId }, retryOnRateLimit: false, retryOnAuth: false,
+        });
+      },
+      submit(runId, taskId) {
+        return request("POST", `/api/shodnyak/tasks/${encodeURIComponent(taskId)}/submit`, {
+          json: { runId }, retryOnRateLimit: false, retryOnAuth: false,
+        });
+      },
+      refuse(runId, taskId) {
+        return request("POST", `/api/shodnyak/tasks/${encodeURIComponent(taskId)}/refuse`, {
+          json: { runId }, headers: { "Idempotency-Key": randomUUID() }, retryOnRateLimit: false, retryOnAuth: false,
+        });
+      },
+      buyCell(runId) {
+        return request("POST", "/api/shodnyak/cells/buy", {
+          json: { runId }, headers: { "Idempotency-Key": randomUUID() }, retryOnRateLimit: false, retryOnAuth: false,
+        });
+      },
+      buffs() {
+        return request("GET", "/api/shodnyak/buffs");
+      },
+      claim(runId) {
+        return request("POST", "/api/shodnyak/place-reward/claim", {
+          json: { runId }, retryOnRateLimit: false, retryOnAuth: false,
+        });
+      },
+    },
     friends: {
-      achievementSummary(userId) {
-        return request("GET", `/api/summary/${encodeURIComponent(userId)}`);
+      achievementSummary(userId, requestOptions = {}) {
+        return readPlayerProfile("/api/summary", userId, requestOptions);
       },
       list() {
         return request("GET", "/api/friendship/list");
@@ -692,21 +898,25 @@ async function createApiClient(options = {}) {
       },
       sendRequest(toUserId) {
         return request("POST", "/api/friendship/send-request", {
+          retryOnAuth: false, retryOnRateLimit: false,
           query: { toUserId },
         });
       },
       remove(friendUserId) {
         return request("POST", "/api/friendship/remove-friend", {
+          retryOnAuth: false, retryOnRateLimit: false,
           query: { friendUserId },
         });
       },
       acceptRequest(fromUserId) {
         return request("POST", "/api/friendship/accept-request", {
+          retryOnAuth: false, retryOnRateLimit: false,
           query: { fromUserId },
         });
       },
       declineRequest(fromUserId) {
         return request("POST", "/api/friendship/decline-request", {
+          retryOnAuth: false, retryOnRateLimit: false,
           query: { fromUserId },
         });
       },
@@ -748,14 +958,22 @@ async function createApiClient(options = {}) {
       useChefir(requestOptions = {}) {
         return request("POST", "/api/player/energy/use-chefir", {
           ...requestOptions,
+          retryOnAuth: false,
+          rateLimitRetries: 0,
           json: requestOptions.json === undefined ? {} : requestOptions.json,
         });
+      },
+      useSoap(requestOptions = {}) {
+        return request("POST", "/api/player/energy/use-soap", { ...requestOptions, json: {}, retryOnAuth: false, rateLimitRetries: 0 });
       },
       me() {
         return request("GET", "/api/player/me");
       },
-      view(userId) {
-        return request("GET", `/api/player/view/${userId}`);
+      view(userId, requestOptions = {}) {
+        return readPlayerProfile("/api/player/view", userId, requestOptions);
+      },
+      brief(userId, requestOptions = {}) {
+        return request("GET", `/api/player/brief/${encodeURIComponent(userId)}`, requestOptions);
       },
       prisonDetail(prisonId, requestOptions = {}) {
         return request("GET", `/api/player/prison/${prisonId}`, requestOptions);
@@ -773,9 +991,25 @@ async function createApiClient(options = {}) {
         });
       },
     },
+    beard: {
+      update() {
+        return request("POST", "/api/beard/update", { retryOnRateLimit: false, retryOnAuth: false });
+      },
+      start() {
+        return request("POST", "/api/beard/start", { retryOnRateLimit: false, retryOnAuth: false });
+      },
+      shave() {
+        return request("POST", "/api/beard/shave", { json: {}, retryOnRateLimit: false, retryOnAuth: false });
+      },
+    },
     talents: {
       status(options = {}) {
         return request("GET", "/api/talent/status", options);
+      },
+      upgrade(talentId) {
+        return request("POST", "/api/talent/upgrade", {
+          json: { talentId }, retryOnRateLimit: false, retryOnAuth: false, rateLimitRetries: 0,
+        });
       },
     },
     interactions: {
@@ -786,6 +1020,7 @@ async function createApiClient(options = {}) {
       },
       perform(payload) {
         return request("POST", "/api/interaction/perform", {
+          retryOnAuth: false, retryOnRateLimit: false,
           json: payload,
         });
       },
@@ -805,15 +1040,12 @@ async function createApiClient(options = {}) {
       enter(masterId, options = {}) {
         return request("GET", `/api/player/masters/${masterId}/enter`, options);
       },
+      preview: previewMaster,
       work(masterId) {
-        return request("POST", `/api/player/masters/${masterId}/work`, {
-          json: {},
-        });
+        return changeMaster(masterId, `/api/player/masters/${masterId}/work`);
       },
       buyItem(masterId, itemIndex) {
-        return request("POST", `/api/master-items/${masterId}/buy/${itemIndex}`, {
-          json: {},
-        });
+        return changeMaster(masterId, `/api/master-items/${masterId}/buy/${itemIndex}`);
       },
       top(masterId) {
         return request("GET", `/api/masters/${masterId}/top`);
@@ -825,7 +1057,7 @@ async function createApiClient(options = {}) {
       },
       collect(payload) {
         return request("POST", "/api/mobile/collect", {
-          json: payload,
+          json: payload, retryOnRateLimit: false, retryOnAuth: false,
         });
       },
       escapeProgress() {
@@ -833,14 +1065,12 @@ async function createApiClient(options = {}) {
       },
       escapeCollect(payload) {
         return request("POST", "/api/mobile/escape-collect", {
-          json: payload,
+          json: payload, retryOnRateLimit: false, retryOnAuth: false,
         });
       },
     },
     bosses: {
-      bootstrap() {
-        return request("GET", "/api/boss/bootstrap");
-      },
+      ...createBossClaimApi(request, JSON.stringify([baseUrl, historyAccountId || sessionPath])),
       weapons(options = {}) {
         return request("GET", "/api/boss/weapons", options);
       },
@@ -853,9 +1083,6 @@ async function createApiClient(options = {}) {
         return request("GET", "/api/boss/arrivals", {
           query: { ids: Array.isArray(ids) ? ids.join(",") : ids },
         });
-      },
-      rewards() {
-        return request("GET", "/api/boss/rewards");
       },
       checkSession(query, requestOptions = {}) {
         return request("GET", "/api/boss/check-session", {
@@ -882,7 +1109,7 @@ async function createApiClient(options = {}) {
       },
       surrender(payload) {
         return request("POST", "/api/boss/surrender", {
-          json: payload,
+          json: payload, retryOnRateLimit: false, retryOnAuth: false,
         });
       },
       restoreFreeHit(payload, requestOptions = {}) {
@@ -907,11 +1134,6 @@ async function createApiClient(options = {}) {
           ...requestOptions,
         });
       },
-      claim(payload) {
-        return request("POST", "/api/boss/claim", {
-          json: payload,
-        });
-      },
     },
     collection: {
       full(userId, options = {}) {
@@ -922,7 +1144,7 @@ async function createApiClient(options = {}) {
       },
       give(payload) {
         return request("POST", "/api/collection/player/give", {
-          json: payload,
+          json: payload, retryOnAuth: false, retryOnRateLimit: false,
         });
       },
       vparit(payload, options = {}) {
@@ -933,12 +1155,12 @@ async function createApiClient(options = {}) {
       },
       wishlistAdd(payload) {
         return request("POST", "/api/collection/player/wishlist/add", {
-          json: payload,
+          json: payload, retryOnAuth: false, retryOnRateLimit: false,
         });
       },
       wishlistRemove(payload) {
         return request("POST", "/api/collection/player/wishlist/remove", {
-          json: payload,
+          json: payload, retryOnAuth: false, retryOnRateLimit: false,
         });
       },
     },
@@ -978,7 +1200,7 @@ async function createApiClient(options = {}) {
       open(options = {}) {
         return request("POST", "/api/player/vbox/open", {
           ...options,
-          json: options.json === undefined ? {} : options.json,
+          json: {}, retryOnAuth: false, retryOnRateLimit: false,
         });
       },
     },
@@ -1004,8 +1226,18 @@ async function createApiClient(options = {}) {
       status(options = {}) {
         return request("GET", "/api/podogrev/status", options);
       },
+      send({ type, sendToAll = false, recipientIds = [] }) {
+        if (sendToAll !== true && (!Array.isArray(recipientIds) || !recipientIds.length)) {
+          throw new Error("Выберите получателей подогрева.");
+        }
+        return request("POST", "/api/podogrev/send", {
+          retryOnAuth: false, retryOnRateLimit: false,
+          json: sendToAll === true ? { type, sendToAll: true } : { type, sendToAll: false, recipientIds },
+        });
+      },
       collectAll() {
         return request("POST", "/api/podogrev/collect/all", {
+          retryOnAuth: false, retryOnRateLimit: false,
           json: {},
         });
       },
@@ -1017,6 +1249,7 @@ async function createApiClient(options = {}) {
           throw new Error("At least one podogrev token is required.");
         }
         return request("POST", "/api/podogrev/collect/selected", {
+          retryOnAuth: false, retryOnRateLimit: false,
           json: { tokens: selectedTokens },
         });
       },
@@ -1043,7 +1276,7 @@ async function createApiClient(options = {}) {
     },
     zaruba: {
       skip(taskId) {
-        return request("POST", "/api/zaruba/skip", { json: { TaskId: taskId }, rateLimitRetries: 0 });
+        return request("POST", "/api/zaruba/skip", { json: { TaskId: taskId }, retryOnRateLimit: false, retryOnAuth: false });
       },
       state(options = {}) {
         return request("GET", "/api/zaruba/state", options);
@@ -1058,24 +1291,24 @@ async function createApiClient(options = {}) {
       },
       start(payload) {
         return request("POST", "/api/zaruba/start", {
-          json: payload,
+          json: payload, retryOnRateLimit: false, retryOnAuth: false,
         });
       },
       claim() {
         return request("POST", "/api/zaruba/claim", {
-          json: {},
+          json: {}, retryOnRateLimit: false, retryOnAuth: false,
         });
       },
       openBag(payload = {}, options = {}) {
         return request("POST", "/api/zaruba/open-bag", {
           ...options,
-          json: payload,
+          json: payload, retryOnRateLimit: false, retryOnAuth: false,
         });
       },
       exchangeOre(payload = {}, options = {}) {
         return request("POST", "/api/zaruba/exchange-ore", {
           ...options,
-          json: payload,
+          json: payload, retryOnRateLimit: false, retryOnAuth: false,
         });
       },
     },
@@ -1089,7 +1322,7 @@ async function createApiClient(options = {}) {
       openBag(payload, options = {}) {
         return request("POST", "/api/menyala/open-bag", {
           ...options,
-          json: payload,
+          json: payload, retryOnRateLimit: false, retryOnAuth: false,
         });
       },
     },
@@ -1101,5 +1334,6 @@ module.exports = {
   DEFAULT_SESSION_PATH,
   createApiClient,
   loadSessionSnapshot,
+  parseRetryAfterMs,
   resolveSessionPath,
 };

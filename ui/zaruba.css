@@ -1,0 +1,176 @@
+/* The number of visible tasks changes with the filter, not with the run. */
+.zaruba-dashboard-layout :is(.card, .card-head, .zaruba-rules-section, .zaruba-rules-head,
+  .zaruba-advanced-rules, .inline-settings-body, .field-grid, .zaruba-automation-heading, .zaruba-plan) {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+#zaruba-action-message, #zaruba-connection {
+  margin: 8px 0;
+  color: var(--accent);
+  font-size: 13px;
+}
+#zaruba-action-message.is-error, #zaruba-connection,
+.zaruba-task-row[data-task-status="blocked"] .zaruba-plan-label { color: #ffc595; }
+.zaruba-task-card .card-head { flex-wrap: wrap; }
+.zaruba-task-card .card-head-actions { flex-wrap: wrap; }
+.zaruba-active-heading {
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 20px;
+}
+.zaruba-active-heading > strong { margin-right: auto; font-size: 14px; }
+.zaruba-cost, .zaruba-countdown {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  color: var(--text-soft);
+  font-size: 12px;
+}
+.zaruba-countdown b { color: var(--text); font-variant-numeric: tabular-nums; }
+.zaruba-spending { color: var(--text); }
+.zaruba-spending img { width: 18px; height: 18px; }
+.zaruba-progress {
+  display: block;
+  appearance: none;
+  border: 0;
+  border-radius: 6px;
+  height: 6px;
+  width: 100%;
+  overflow: hidden;
+  color: var(--accent);
+  background: var(--line);
+}
+.zaruba-progress::-webkit-progress-bar { background-color: transparent; }
+.zaruba-progress::-webkit-progress-value { background: var(--accent); border-radius: 6px; }
+.zaruba-progress::-moz-progress-bar { background: var(--accent); border-radius: 6px; }
+.zaruba-task-state {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 286px), 1fr));
+  border-top: 0;
+  padding-top: 0;
+  gap: 10px;
+}
+.zaruba-task-row {
+  padding: 12px;
+  gap: 10px;
+  background: var(--panel-strong);
+}
+.zaruba-task-row.is-completed {
+  min-height: 0;
+  opacity: 1;
+  background: transparent;
+  border-color: var(--line);
+  padding-block: 9px;
+}
+.zaruba-task-row.is-completed .zaruba-task-meta { color: var(--accent); }
+.zaruba-task-row.is-completed strong { color: var(--text-soft); }
+.zaruba-task-main { align-items: center; }
+.zaruba-task-icon { width: 40px; height: 40px; flex-basis: 40px; }
+.zaruba-task-copy { gap: 5px; font-size: 14px; line-height: 1.4; overflow-wrap: anywhere; }
+.zaruba-task-meta {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+.zaruba-task-meta b { color: var(--text-soft); }
+.zaruba-task-copy progress { height: 4px; }
+.zaruba-plan { display: grid; gap: 5px; font-size: 13px; line-height: 1.45; color: var(--text-soft); }
+.zaruba-plan small { font-size: 12px; }
+.zaruba-task-actions { margin-top: auto; gap: 6px; }
+.zaruba-task-actions .action-button { width: auto; }
+.zaruba-task-actions .text-button { font-size: 12px; padding: 6px; min-height: 32px; }
+.zaruba-task-actions .zaruba-skip { color: var(--text-soft); }
+.zaruba-task-actions .objective-link { color: var(--accent); }
+#zaruba-boss-queue-status:empty { display: none; }
+.zaruba-battle-reward {
+  display: flex;
+  grid-column: 1 / -1;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  gap: 4px 18px;
+  padding: 4px 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--panel-2);
+  color: var(--text-soft);
+  font-size: 13px;
+}
+.zaruba-battle-reward .text-button { padding-inline: 0; color: var(--accent); }
+.zaruba-task-queue-toolbar .action-button { width: auto; }
+.zaruba-main-toggle:has(input:checked) { color: var(--accent); }
+.zaruba-mode-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.zaruba-mode-card {
+  min-width: 0;
+  align-content: start;
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+  color: var(--text);
+  transition: background-color .15s, border-color .15s;
+}
+.zaruba-mode-card:disabled { cursor: default; }
+.zaruba-mode-card.is-locked { opacity: 1; color: var(--text-muted); }
+.zaruba-mode-card.is-locked img { filter: grayscale(1); opacity: .7; }
+.zaruba-mode-card:is(.is-selected, :hover:not(:disabled)) {
+  background: color-mix(in srgb, var(--accent) 10%, var(--panel));
+  border-color: var(--accent);
+}
+.zaruba-mode-card .zaruba-mode-head { font-size: 14px; color: inherit; gap: 6px; }
+.zaruba-mode-card small, .zaruba-mode-card .zaruba-signet { color: var(--text-soft); font-size: 12px; }
+.zaruba-mode-card .zaruba-mode-check { margin-left: auto; color: var(--accent); }
+.zaruba-mode-card:not(:disabled) .zaruba-signet { color: var(--accent); }
+.zaruba-rules-head, .zaruba-rules-grid {
+  display: flex;
+  align-items: center;
+  gap: 8px 14px;
+  flex-flow: row wrap;
+  margin-top: 0;
+}
+.zaruba-rules-grid .toggle { min-width: 0; }
+.zaruba-automation-heading { flex: 1 1 360px; }
+.zaruba-main-toggle { flex-shrink: 0; }
+#zaruba-auto-hint { font-size: 12px; }
+#zaruba-policy-controls { display: grid; gap: 16px; }
+#zaruba-policy-controls .toggle { min-width: 0; }
+#zaruba-policy-controls .inline-note { margin: 0; }
+#zaruba-boss-rules { display: grid; gap: 12px; }
+#zaruba-boss-rules:empty { display: none; }
+#zaruba-boss-rules .quest-boss-rule { align-items: start; padding-top: 12px; border-top: 1px solid var(--line); }
+#zaruba-boss-rule-add { justify-self: start; }
+@media (min-width: 950px) {
+  .zaruba-task-state:not(:has(.zaruba-task-row:not([hidden]) ~ .zaruba-task-row:not([hidden]))) .zaruba-task-row:not([hidden], .is-completed) {
+    display: grid;
+    grid-column: 1 / -1;
+    grid-template-columns: minmax(245px, 1fr) minmax(190px, 1fr) auto;
+    grid-template-rows: 1fr;
+    align-items: center;
+    gap: 20px;
+    padding: 16px;
+  }
+  .zaruba-task-state:not(:has(.zaruba-task-row:not([hidden]) ~ .zaruba-task-row:not([hidden]))) .zaruba-task-actions {
+    margin: 0;
+    flex-direction: column;
+  }
+}
+@media (max-width: 960px) {
+  .zaruba-mode-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .zaruba-mode-card { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 560px) {
+  .zaruba-mode-card { padding: 9px; gap: 5px; }
+  .zaruba-mode-card .zaruba-mode-head { font-size: 12px; flex-wrap: wrap; }
+  .zaruba-mode-card .zaruba-mode-icon { display: none; }
+  .zaruba-mode-card .zaruba-mode-check { margin-left: 0; }
+  .zaruba-mode-card small, .zaruba-mode-card .zaruba-signet { font-size: 11px; }
+  .zaruba-automation-heading { flex-basis: 100%; }
+  .zaruba-rules-head { justify-content: start; }
+  .zaruba-activity-entry { overflow-wrap: anywhere; }
+  #zaruba-policy-controls .automation-option-grid, #zaruba-policy-controls .field-grid { grid-template-columns: minmax(0, 1fr); }
+  #zaruba-filter { display: flex; flex-wrap: wrap; }
+  #zaruba-filter button { flex: 1 1 auto; }
+}

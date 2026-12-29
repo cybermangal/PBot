@@ -6,6 +6,8 @@ const path = require("node:path");
 const root = path.resolve(__dirname, "../..");
 const html = fs.readFileSync(path.join(root, "ui/index.html"), "utf8");
 const app = fs.readFileSync(path.join(root, "ui/app.js"), "utf8");
+const zaruba = fs.readFileSync(path.join(root, "ui/zaruba.js"), "utf8");
+const zarubaCss = fs.readFileSync(path.join(root, "ui/zaruba.css"), "utf8");
 const server = fs.readFileSync(path.join(root, "scripts/ui-server.js"), "utf8");
 const styles = fs.readFileSync(path.join(root, "ui/styles.css"), "utf8");
 
@@ -29,7 +31,8 @@ test("Zaruba is a first-class responsive tab with automatic refresh and concise 
   assert.match(html, /id="zaruba-modes"/);
   assert.doesNotMatch(html, /id="zaruba-task-catalog"/);
   assert.doesNotMatch(app, /label: "Пул заданий"/);
-  assert.match(html, /id="zaruba-skip-soap"[^>]*disabled/);
+  assert.doesNotMatch(html, /id="zaruba-skip-soap"/);
+  assert.match(zaruba, /ObjectiveTools\.canSkip/);
   assert.doesNotMatch(html, /id="zaruba-(?:boss|podogrev)-skip"/);
   assert.match(app, /data-zaruba-skip/);
   assert.match(app, /\/api\/zaruba\/dashboard/);
@@ -37,10 +40,9 @@ test("Zaruba is a first-class responsive tab with automatic refresh and concise 
   assert.match(app, /Сначала сохранённое комбо; если урона не хватит/);
   assert.match(app, /data-zaruba-boss-queue-task/);
   assert.match(app, /buildZarubaBossQueuePlan/);
-  assert.match(html, /Тюрьмы и мастера/);
   assert.match(html, /card full-span zaruba-task-card/);
-  assert.match(html, /Награды, Тюрьмы и мастера/);
-  assert.match(html, /Забирает награды и добавляет задания в очередь/);
+  assert.match(html, /id="zaruba-policy-summary"/);
+  assert.match(app, /ZarubaView\.automationSummary\(automation\)/);
   assert.doesNotMatch(html, /id="zaruba-auto-(?:claim|enqueue)"/);
   assert.equal((html.match(/<h2>Прогресс и режим<\/h2>/g) || []).length, 1);
   assert.equal((html.match(/<h3>Правила выполнения<\/h3>/g) || []).length, 1);
@@ -49,14 +51,14 @@ test("Zaruba is a first-class responsive tab with automatic refresh and concise 
   assert.ok(html.indexOf('card full-span zaruba-overview-card') < html.indexOf('card full-span zaruba-automation-card'));
   assert.match(app, /expectedStateVersion/);
   assert.match(styles, /\.zaruba-mode-grid/);
-  assert.match(styles, /\.zaruba-task-state\s*\{[^}]*grid-template-columns:\s*repeat\(4,/s);
-  assert.match(styles, /@media \(max-width: 900px\)[\s\S]*?\.zaruba-task-state\s*\{[^}]*repeat\(2,/);
+  assert.match(zarubaCss, /\.zaruba-task-state\s*\{[^}]*grid-template-columns:\s*repeat\(auto-fit,/s);
+  assert.match(zarubaCss, /@media \(max-width: 560px\)/);
   assert.match(styles, /@media \(max-width: 760px\)/);
   assert.doesNotMatch(styles, /\.zaruba-automation-card\s*\{[^}]*order:/s);
-  assert.match(html, /zaruba-automation-icons/);
+  assert.match(zaruba, /aria-pressed=/);
   assert.match(app, /function zarubaModeIconUrl\(mode\)/);
   assert.match(app, /patsanskaya-posylka-4x\.png/);
-  assert.match(app, /execution\.status === "blocked"[\s\S]*?execution\.label/);
+  assert.match(zaruba, /ObjectiveTools\.taskStatus/);
   assert.match(app, /function startZarubaSync/);
   assert.match(app, /ZARUBA_REFRESH_INTERVAL_MS = 15_000/);
   assert.match(app, /handleZarubaDashboard\(\{ silent: true, syncControls: true \}\)/);
@@ -98,7 +100,7 @@ test("events live in the misc dropdown instead of a standalone tab", () => {
 test("Zaruba UI explains minimum-work queues and omits participant names", () => {
   assert.match(html, /class="prison-queue-flow"/);
   assert.match(html, /Минимальный шаг/);
-  assert.match(app, /После каждого шага цель сверяется/);
+  assert.match(app, /После шага → сверка Зарубы/);
   assert.match(app, /План: 1 удар · \$\{plannedWeaponLabel\}/);
   assert.match(app, /function resolveZarubaTaskUiKnowledge/);
   assert.match(app, /objective: "send_stash"/);
@@ -110,7 +112,7 @@ test("Zaruba UI explains minimum-work queues and omits participant names", () =>
   assert.match(app, /slots\/slotsIcon\/bgSlots\.webp/);
   assert.match(app, /poker\/hidesicon\.png/);
   assert.match(app, /FortuneScene\/coleso_jack\.webp/);
-  assert.match(app, /knowledge\.known \? "распознано" : "неизвестно"/);
+  assert.match(zaruba, /!knowledge\.known \? "Новое"/);
   assert.match(app, /prison-queue-removal-rule/);
   assert.doesNotMatch(app, /payload\.active\?\.participants/);
   assert.doesNotMatch(html, /id="zaruba-only-without-profit"/);

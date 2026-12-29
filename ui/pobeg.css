@@ -1,0 +1,108 @@
+#pobeg { margin-bottom: 12px; min-width: 0; }
+#pobeg > summary {
+  background: linear-gradient(110deg, rgba(78,224,193,.1), var(--panel-2) 58%);
+}
+#pobeg .event-details-content { min-width: 0; padding: 16px; }
+#pobeg h3, #pobeg h4, #pobeg p { margin: 0; }
+#pobeg h3 { font-size: 16px; }
+#pobeg h4 { font-size: 15px; }
+#pobeg p, #pobeg-body, .pb-nav button { font-size: 13px; line-height: 1.5; }
+#pobeg-body { min-width: 0; overflow-wrap: anywhere; display: grid; gap: 12px; }
+#pobeg-body:empty { display: none; }
+#pobeg :is(p, small), .pb-head > span { color: var(--text-soft); }
+#pobeg small { font-size: 12px; font-weight: 500; }
+#pobeg #pobeg-status { padding: 8px 0; color: var(--accent); overflow-wrap: anywhere; }
+#pobeg #pobeg-status.is-error { color: var(--danger); }
+.pb-tools, .pb-head, .pb-buttons, .pb-nav, .pb-progress {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+}
+.pb-tools, .pb-head { justify-content: space-between; }
+.pb-tools { margin-bottom: 14px; }
+.pb-nav { padding: 3px; border: 1px solid var(--line); border-radius: var(--radius); gap: 2px; background: var(--panel-4); }
+#pobeg button { min-width: 0; white-space: normal; font-size: 13px; line-height: 1.35; }
+#pobeg .action-button, .pb-nav button { min-height: 34px; padding: 7px 12px; }
+.pb-nav button {
+  appearance: none; border: none; border-radius: 6px; background: none;
+  color: var(--text-soft); cursor: pointer; font-weight: 600;
+}
+.pb-nav button:hover { color: var(--text); }
+.pb-nav [aria-pressed="true"] { color: var(--accent); background: rgba(78,224,193,.14); }
+#pobeg .pb-accent, #pobeg .pb-clock b { color: var(--accent); }
+.pb-prep, .pb-sides, .pb-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.pb-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr)); }
+.pb-intro, .pb-team, .pb-hero, .pb-fighter {
+  padding: 14px; border-radius: var(--radius); border: 1px solid var(--line);
+  background: var(--panel-2); min-width: 0; display: grid; align-content: start; gap: 10px;
+}
+.pb-hero { container-type: inline-size; }
+.pb-intro { background: linear-gradient(150deg, rgba(78,224,193,.07), var(--panel-2)); }
+.pb-intro .pb-buttons { margin-top: 6px; }
+.pb-member {
+  display: grid; grid-template-columns: 26px minmax(0, 1fr) max-content; gap: 9px;
+  min-height: 34px; align-items: center; color: var(--text-soft);
+}
+.pb-member b { color: var(--accent); display: grid; place-items: center; background: var(--panel-3); border-radius: 50%; width: 26px; height: 26px; }
+.pb-member strong { color: var(--text); margin-right: 8px; }
+#pobeg progress {
+  display: block; width: 100%; height: 7px; border: 0; border-radius: 8px;
+  background: var(--panel-4); accent-color: var(--accent); overflow: hidden;
+}
+#pobeg progress::-webkit-progress-bar { background: var(--panel-4); }
+#pobeg progress::-webkit-progress-value { background: var(--pb-color, var(--accent)); }
+.pb-progress progress { flex: 1; }
+.pb-help, .pb-zone, .pb-offer, .pb-tier, .pb-end {
+  padding-top: 10px; border-top: 1px solid var(--line);
+}
+.pb-zone, .pb-offer { padding-bottom: 8px; }
+.pb-zone { display: grid; gap: 6px 12px; grid-template-columns: minmax(0, 1fr) 80px 148px 128px; align-items: center; }
+.pb-zone > span { color: var(--text-soft); }
+#pobeg-body summary { cursor: pointer; color: var(--accent); }
+#pobeg-body summary + *, #pobeg-body details p + p, .pb-spec, .pb-tier, .pb-plan p { margin-top: 8px; }
+#pobeg .pb-plan > p { margin-block: 4px 12px; }
+.pb-tier { display: grid; grid-template-columns: minmax(80px, .75fr) minmax(100px, 1fr); gap: 8px; }
+.pb-tier small, .pb-origin { display: block; }
+.pb-options, .pb-prices { display: grid; gap: 8px; }
+.pb-prices { grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr)); }
+.pb-prices strong { display: block; }
+.pb-options > div { border-left: 2px solid var(--line); padding-left: 8px; }
+.pb-options > .pb-chosen { border-color: var(--accent); }
+.pb-options .text-button { padding: 3px 0; }
+.pb-ability { min-width: 0; flex: 1 1 225px; }
+.pb-ability + .pb-ability { margin-top: 8px; }
+#pobeg .pb-ability p { font-size: 12px; }
+@container (max-width: 320px) { .pb-tier { grid-template-columns: 1fr; } }
+.pb-bag, .pb-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.pb-bag { border-block: 1px solid var(--line); padding-block: 10px; }
+.pb-bag strong, .pb-stats strong { display: block; font-size: 14px; font-variant-numeric: tabular-nums; }
+.pb-stats { grid-template-columns: 1fr 1.12fr 1.3fr 1.8fr; font-size: 12px; }
+#pobeg .pb-stats small { font-size: 11px; }
+.pb-ranking { max-height: 390px; overflow-y: auto; }
+.pb-ranking > div { display: grid; grid-template-columns: 32px 1fr max-content; gap: 8px; padding-inline: 8px; }
+.pb-sides > div { display: grid; align-content: start; gap: 8px; }
+.pb-fighter.is-actor { border-color: var(--accent); }
+.pb-sides > div:last-child { --pb-color: var(--danger); }
+.pb-bar { display: grid; grid-template-columns: 65px 1fr auto; align-items: center; gap: 6px; color: var(--text-soft); font-size: 12px; }
+.pb-bar + .pb-bar { --pb-color: var(--accent-2); }
+.pb-clock { font-variant-numeric: tabular-nums; }
+#pobeg button:disabled { cursor: default; opacity: .58; }
+#pobeg .pb-buttons:empty { display: none; }
+@media (max-width: 840px) {
+  .pb-prep { grid-template-columns: minmax(0, 1fr); }
+  .pb-zone { grid-template-columns: minmax(0, 1fr) auto; }
+  .pb-zone > :last-child { justify-self: end; }
+}
+@media (max-width: 600px) {
+  #pobeg .event-details-content { padding: 10px; }
+  #pobeg .pb-nav { display: grid; grid-template-columns: repeat(4, 1fr); width: 100%; }
+  #pobeg .pb-nav button { padding: 6px 2px; font-size: 12px; }
+  #pobeg-refresh { margin-left: auto; }
+  .pb-sides { grid-template-columns: minmax(0, 1fr); }
+  .pb-bar { grid-template-columns: 58px minmax(16px, 1fr) auto; }
+  .pb-intro, .pb-team, .pb-hero, .pb-fighter { padding: 10px; }
+  .pb-stats, .pb-bag { grid-template-columns: repeat(2,minmax(0, 1fr)); }
+  .pb-bag > span { display: flex; align-items: center; justify-content: space-between; gap: 5px; }
+}
+@media (max-width: 374px) {
+  #pobeg .pb-nav { grid-template-columns: 1fr 1fr; }
+  .pb-bag > span { display: block; }
+}

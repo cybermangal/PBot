@@ -482,6 +482,12 @@ function buildMonthlyEvaluation(day, analysis = {}) {
   if (day.completed) {
     return { tone: "complete", label: "Выполнено", note: "Задание уже закрыто." };
   }
+  if (day.expired) {
+    return { tone: "missed", label: "Пропущено", note: "Срок задания истёк." };
+  }
+  if (analysis.energyUnknown && ["MasterSession", "MasterEarnIntellect", "PrisonRun", "PrisonEarnAuthority"].includes(day.action)) {
+    return { tone: "flow", label: "Без оценки", note: "Не удалось уточнить запас или расход энергии." };
+  }
   if (day.action === "StressVictim") {
     const amount = remaining * 100;
     return { tone: "cheap", label: `Дёшево · ${amount} папирос`, note: `Осталось ${remaining} нападений по 100 папирос.` };
@@ -490,7 +496,7 @@ function buildMonthlyEvaluation(day, analysis = {}) {
     return { tone: "cheap", label: `Дёшево · до ${remaining} рублей`, note: "Бесплатная попытка уменьшит фактическую цену." };
   }
   if (day.action === "KillBoss") {
-    return { tone: "cheap", label: "Обычно дёшево", note: "Ключ и обычный бой из очереди BOSSES; отдельная дорогая логика не запускается." };
+    return { tone: "flow", label: "Бой из очереди", note: "Понадобится доступ к боссу. Перед боем проверьте режим и расход оружия." };
   }
   if (day.action === "MasterSession") {
     const masterId = Number(day.context && day.context.masterId) || 1;
@@ -605,38 +611,48 @@ function normalizeMonthlyDashboard(response, automation = null, analysis = {}) {
   const global = payload.global || {};
   const user = payload.user || {};
   const userDays = user.days || {};
+  const live = payload.today || {};
+  const activeDayId = Number(live.dayId || user.activeDayId || 0);
+  const dayConflict = Boolean(live.dayId && user.activeDayId && Number(user.activeDayId) !== activeDayId);
   const rawDays = (Array.isArray(global.days) ? global.days : []).map((day) => {
-    const status = userDays[String(day.dayId)] || userDays[day.dayId] || {};
+    const status = userDays[String(day.dayId)] || {};
+    const isToday = Number(day.dayId) === activeDayId;
+    const current = isToday ? live : {};
     return {
       ...day,
       ...classifyMonthlyDay(day),
-      progress: Number(status.progress || 0),
-      completed: Boolean(status.completed),
+      progress: Math.max(Number(status.progress || 0), Number(current.progress || 0)),
+      completed: Boolean(status.completed || current.completed),
       expired: Boolean(status.expired),
-      isToday: Number(day.dayId) === Number(user.activeDayId),
+      isToday,
     };
   });
   const policy = normalizeMonthlyPolicy(automation || {});
   const days = rawDays.map((rawDay) => {
     const day = applyMonthlyTargets(rawDay, policy);
     const enabled = monthlyTaskEnabled(day.action, policy);
-    return { ...day, evaluation: !day.completed && !enabled
+    return { ...day, evaluation: !day.completed && !day.expired && !enabled
       ? { tone: "flow", label: "Отключено в настройках", note: "Выполнение этой категории Делюг отключено." }
       : buildMonthlyEvaluation(day, { ...analysis, defaultMasterId: policy.intellectMasterId, defaultAuthorityPrisonId: policy.authorityPrisonId }) };
   });
 
+  const tiers = source => [...new Set((Array.isArray(source) ? source : []).map(Number)
+    .filter(n => Number.isSafeInteger(n) && n > 0 && n <= 31))];
+  const claimedTiers = tiers(user.claimedTiers);
   return {
     active: Boolean(payload.active),
+    dayConflict,
     year: global.year ?? null,
     month: global.month ?? null,
     daysInMonth: global.daysInMonth ?? days.length,
     completedCount: Number(user.completedCount || 0),
-    activeDayId: Number(user.activeDayId || 0),
+    activeDayId,
+    todayEndMsk: live.todayEndMsk || null,
     today: days.find((day) => day.isToday) || null,
     days,
     tierRewards: global.tierRewards || {},
-    claimableTiers: Array.isArray(user.claimableTiers) ? user.claimableTiers : [],
-    claimedTiers: Array.isArray(user.claimedTiers) ? user.claimedTiers : [],
+    claimableTiers: tiers(user.claimableTiers).filter(n => !claimedTiers.includes(n)),
+    claimedTiers,
     buyPriceSoapByDay: payload.buyPriceSoapByDay || {},
     automation,
   };

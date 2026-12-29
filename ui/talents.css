@@ -1,0 +1,89 @@
+button.dashboard-resource-copy, .boss-talents-head button[data-open-talents] {
+  border: none; background: none; padding: 0; min-height: 0; font: inherit; color: inherit; text-align: inherit; cursor: pointer;
+}
+.boss-talents-head button[data-open-talents] { color: var(--accent); font-weight: 700; font-size: 13px; }
+button.dashboard-resource-copy .dashboard-resource-name::after { content: " ↗"; color: var(--accent); }
+.boss-talents-card-inner[data-open-talents] { cursor: pointer; }
+.boss-talents-card-inner[data-open-talents]:hover { border-color: var(--accent); }
+#talent-dialog {
+  color: var(--text); background: var(--panel); border: 1px solid var(--line-strong); border-radius: 12px;
+  width: min(940px, 96vw); height: min(870px, 93dvh); max-height: 98dvh; max-width: 98vw;
+  padding: 0; overflow: hidden; box-shadow: var(--shadow);
+}
+#talent-dialog[open] { display: grid; grid-template-rows: auto minmax(0,1fr); }
+#talent-dialog::backdrop { background: rgb(0 0 0 / .74); }
+.talent-head, .talent-counts, .talent-node-title { display: flex; align-items: center; gap: 14px; }
+.talent-head { padding: 12px 18px; border-bottom: 1px solid var(--line); }
+.talent-head h2, .talent-node-title h3 { margin: 0; font-size: 19px; }
+.talent-counts { margin-right: auto; font-size: 13px; color: var(--text-soft); }
+.talent-counts strong, .talent-effects div:nth-child(2) strong { color: var(--accent); }
+#talent-close { font-size: 23px; line-height: 1; padding-inline: 8px; }
+.talent-workspace { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(288px, 1fr); min-height: 0; }
+.talent-main, .talent-side { min-width: 0; min-height: 0; padding: 14px; display: grid; gap: 12px; }
+.talent-main { grid-template-rows: auto minmax(0,1fr); }
+#talent-dialog .field { min-width: 0; gap: 6px; margin: 0; }
+#talent-dialog select { width: 100%; max-width: 100%; min-width: 0; text-overflow: ellipsis; }
+.talent-main .field { display: flex; align-items: center; }
+.talent-scroll { overflow: auto; border-radius: 7px; background: #261e18; overscroll-behavior: contain; }
+.talent-board { position: relative; width: 100%; aspect-ratio: 702 / 3777; background-size: 100% auto; background-repeat: no-repeat; container-type: inline-size; }
+.talent-node { cursor: pointer; padding: 0; color: white; }
+.talent-board > .talent-node {
+  position: absolute; transform: translate(-50%,-50%); width: 11.8%; min-height: 0; aspect-ratio: 68/54;
+  background: #2e221c; border-radius: 14%; box-shadow: 0 2px 6px #000a; border: 0;
+  display: grid; place-items: center; font-size: clamp(9px, 2.45cqw, 14px);
+}
+.talent-board > .talent-super { width: 16%; aspect-ratio: 83/54; --frame: var(--super-frame); }
+.talent-board > .talent-node::before { content: ""; position: absolute; inset: -4%; background: var(--frame) center / 100% 100% no-repeat; z-index: -1; }
+.talent-board > .talent-node img { position: absolute; inset: 4%; width: 92%; height: 92%; object-fit: cover; border-radius: 9%; }
+.talent-board > .talent-node[data-status="locked"] img { filter: grayscale(1) brightness(.46); }
+.talent-board > .talent-node span {
+  position: absolute; bottom: -15%; z-index: 1; font-weight: 750; line-height: 1.3; letter-spacing: 0; font-variant-numeric: tabular-nums;
+  background: #120f0df5; border-radius: 4px; padding: 0 4px; text-shadow: 0 1px #000;
+}
+.talent-node[data-status="max"] span { color: #a4ff99; }
+.talent-node[data-status="locked"] span::before { content: "× "; color: #fbb090; }
+.talent-board .talent-node[aria-pressed="true"], .talent-board .talent-node:focus-visible { outline: 3px solid #65ffec; outline-offset: 3px; z-index: 2; }
+.talent-board .talent-node:hover { box-shadow: 0 0 0 3px #fff9; }
+.talent-extras { position: absolute; top: 100%; left: 0; right: 0; display: grid; gap: 8px; }
+.talent-side { overflow: auto; align-content: start; border-left: 1px solid var(--line); gap: 16px; }
+.talent-side p, #talent-progress { color: var(--text-soft); font-size: 14px; line-height: 1.45; margin: 0; overflow-wrap: anywhere; }
+#talent-info { display: grid; gap: 12px; }
+.talent-node-title { justify-content: space-between; }
+.talent-node-title span { font-weight: 700; font-variant-numeric: tabular-nums; }
+.talent-effects { display: grid; grid-auto-columns: minmax(0,1fr); grid-auto-flow: column; padding: 12px; background: var(--panel-3); border-radius: 8px; }
+.talent-effects div { color: var(--text-soft); font-size: 12px; }
+.talent-effects strong { color: var(--text); display: block; margin-top: 5px; font-size: 17px; }
+#talent-feedback:empty, #talent-progress:empty { display: none; }
+#talent-feedback { color: var(--warning); }
+#talent-feedback.is-success { color: var(--accent); }
+#talent-upgrade { width: 100%; }
+#talent-branch { display: grid; gap: 3px; border-top: 1px solid var(--line); padding-top: 14px; }
+#talent-branch:empty { display: none; }
+#talent-branch strong { font-size: 13px; margin-bottom: 6px; }
+#talent-branch button {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 36px;
+  padding: 6px 10px; text-align: left; font-size: 13px; border: 0; border-radius: 6px;
+  background: transparent; color: var(--text-soft); cursor: pointer;
+}
+#talent-branch button b { font-size: 12px; font-variant-numeric: tabular-nums; }
+#talent-branch button:hover { background: var(--panel-3); color: var(--text); }
+#talent-branch button[aria-pressed="true"] { background: #19332f; color: var(--accent); }
+#talent-branch button[data-status="max"] b { color: #a4ff99; }
+#talent-branch button[data-status="locked"] b { color: #fbb090; }
+@media (max-width: 730px) {
+  #talent-branch { display: none; }
+  #talent-dialog { height: 97dvh; }
+  .talent-head { padding: 8px 10px; gap: 8px; flex-wrap: wrap; }
+  .talent-head h2 { font-size: 17px; margin-right: auto; }
+  .talent-counts { order: 4; flex: 1 0 100%; }
+  .talent-workspace { display: flex; flex-direction: column; }
+  .talent-main { flex: 1 1 48%; min-height: min(30dvh, 185px); }
+  .talent-side { flex: 0 1 auto; border: 0; border-top: 1px solid var(--line); }
+  .talent-main, .talent-side, #talent-info { padding: 8px; gap: 8px; }
+  #talent-info { padding: 0; gap: 6px; }
+  #talent-dialog .field > span { position: absolute; height: 1px; width: 1px; clip-path: inset(50%); overflow: hidden; }
+  .talent-node-title h3 { font-size: 16px; }
+  .talent-effects { padding: 7px 10px; gap: 4px; }
+  .talent-effects strong { display: inline-block; font-size: 14px; margin: 0 0 0 6px; }
+  .talent-side p, #talent-progress { font-size: 12px; }
+}

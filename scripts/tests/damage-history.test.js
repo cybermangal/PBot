@@ -123,3 +123,11 @@ test("guild status and leaderboard rows preserve the roster needed for brigade d
   assert.equal(aggregate.guild.sharePct, 78.95);
   assert.deepEqual(aggregate.topGuild.map((row) => row.userId), ["10", "20"]);
 });
+
+test("entering the top after a missing baseline does not count the entire week as an hourly increase", () => {
+  const before = { leaderboard: { rows: [{ userId: "5", damage: 3_000 }] } };
+  const after = { leaderboard: { rows: [{ userId: "5", damage: 3_100 }, { userId: "7", damage: 850_000 }] } };
+  const rows = __test.buildDailyDeltaRows(before, after);
+  assert.deepEqual(rows.map(item => item.deltaDamage), [100]);
+  assert.deepEqual(__test.buildDailyDeltaRows(null, after).map(item => item.deltaDamage), [850_000, 3100]);
+});

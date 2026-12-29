@@ -99,3 +99,73 @@ test("boss catalog browser filters can combine a category with availability or m
     rewards,
   }), false);
 });
+
+test("daily filters distinguish bosses with a known sequence from all supported bosses", () => {
+  const ready = new Set(["5:avtoritetny", "60:pacansky"]);
+  const context = {
+    hasBossComboTemplate: (id, mode) => ready.has(id + ":" + mode),
+    resolveBossComboModes: (boss) => boss.availableComboModes,
+    getAllBossCatalogItems: (items) => items, getBossCategoryFilterValue: () => "ready-combo",
+  };
+  vm.runInNewContext(["getFilteredBossCatalogItems", "bossCatalogItemMatchesBrowserFilters"]
+    .map((name) => extractFunctionSource(appSource, name)).join("\n"), context);
+  const items = [
+    { id: 5, availableComboModes: ["pacansky", "avtoritetny"] },
+    { id: 13, availableComboModes: ["blotnoy"] },
+    { id: 60, availableComboModes: [] },
+  ];
+  const ids = (statusFilter) => items.filter((item) =>
+    context.bossCatalogItemMatchesBrowserFilters(item, { statusFilter })).map((item) => item.id);
+  assert.deepEqual(ids("combo"), [5, 13]);
+  assert.deepEqual(ids("waiting-combo"), [13]);
+  assert.deepEqual(ids("ready-combo"), [5]);
+  assert.deepEqual(context.getFilteredBossCatalogItems(items).map((item) => item.id), [5]);
+  items[0].availableComboModes = [];
+  items[2].availableComboModes = ["pacansky"];
+  assert.deepEqual(ids("combo"), [13, 60]);
+  assert.deepEqual(ids("waiting-combo"), [13]);
+  assert.deepEqual(ids("ready-combo"), [60]);
+  ready.clear();
+  assert.deepEqual(ids("ready-combo"), []);
+  assert.deepEqual(ids("waiting-combo"), [13, 60]);
+});
+
+test("when a boss disappears from a live filter the composer waits for a new selection", () => {
+  const boss = { value: "21", dataset: {}, options: [] };
+  const add = { disabled: false };
+  let filter = "ready-combo";
+  let choices = [{ id: 5, title: "Шайба" }, { id: 21, title: "Бандяк" }];
+  const context = {
+    state: { bossDashboard: { queue: {} }, bossQueueSettings: { bossId: 21 } },
+    $: (s) => s === "#boss-select" ? boss : add,
+    getFilteredBossCatalogItems: () => choices,
+    getBossCategoryFilterValue: () => filter,
+    hasFocusedSelect: () => false,
+    syncSelectOptions(select, options) { select.options = options; return true; },
+    populateBossModeSelect() {},
+  };
+  vm.runInNewContext(extractFunctionSource(appSource, "populateBossSelect"), context);
+  context.populateBossSelect();
+  assert.equal(boss.value, "21");
+  choices = choices.slice(0, 1);
+  context.populateBossSelect();
+  assert.equal(boss.value, "");
+  assert.equal(add.disabled, true);
+  assert.equal(boss.options[0].disabled, true);
+  context.populateBossSelect();
+  assert.equal(boss.value, "");
+  boss.value = "5";
+  context.populateBossSelect();
+  assert.equal(boss.value, "5");
+  assert.equal(add.disabled, false);
+  choices = [];
+  context.populateBossSelect();
+  assert.equal(boss.value, "");
+  assert.equal(add.disabled, true);
+  choices = [{ id: 60, title: "Ява" }];
+  context.populateBossSelect();
+  assert.equal(boss.value, "");
+  filter = "";
+  context.populateBossSelect();
+  assert.equal(boss.value, "60");
+});

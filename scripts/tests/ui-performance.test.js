@@ -27,17 +27,21 @@ test("translation compiles patterns once and bounds memory during long runs", ()
 });
 
 test("closed journal avoids building rows even after many background updates", () => {
-  const count = {};
+  let writes = 0, text = "";
+  const count = { get textContent() { return text; }, set textContent(value) { writes++; text = value; } };
   const context = vm.createContext({
     document: { hidden: false, body: { classList: { contains: () => false } } },
     state: { logs: Array.from({ length: 200 }, (_, index) => ({ message: String(index) })) },
     $: (selector) => { assert.equal(selector, "#journal-count"); return count; },
     formatNumber: String,
+    translateUiText: String,
     renderJournalEntry: () => assert.fail("Closed journal must not create DOM rows"),
   });
+  vm.runInContext(between("function setTextIfChanged(", "function hasFocusedSelect("), context);
   vm.runInContext(between("function renderLog()", "function appendLog("), context);
   for (let i = 0; i < 1000; i += 1) context.renderLog();
   assert.equal(count.textContent, "200");
+  assert.equal(writes, 1);
 });
 
 test("unchanged stat grids preserve their DOM nodes", () => {
@@ -100,7 +104,10 @@ test("localization ignores its own mutations and translates only the changed att
   context.initializeRussianUi();
   let translated;
   callback([{ type: "attributes", attributeName: "title", target: {
-    isConnected: true, getAttribute: () => "Ready", setAttribute: (_name, value) => { translated = value; },
+    isConnected: true, closest: () => null, getAttribute: () => "Ready", setAttribute: (_name, value) => { translated = value; },
+  } }, { type: "attributes", attributeName: "title", target: {
+    isConnected: true, closest: selector => selector === '[translate="no"]' ? {} : null,
+    getAttribute: () => "Ready", setAttribute: () => assert.fail("Player names must keep their original spelling"),
   } }]);
   assert.equal(translated, "Готово");
   assert.equal(treeWalks, 1);

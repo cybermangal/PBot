@@ -7,7 +7,7 @@ const net = require("node:net");
 const { fork } = require("node:child_process");
 const { EventEmitter, once } = require("node:events");
 const vm = require("node:vm");
-const { getInstancePaths, getInstanceInfo, listUiInstances, createInstanceLauncher, parsePort } = require("../lib/ui-instance");
+const { getInstancePaths, getInstanceInfo, listUiInstances, createInstanceLauncher, inspectUiInstance, parsePort } = require("../lib/ui-instance");
 
 const rootDir = path.resolve(__dirname, "../..");
 const refused = async () => { throw Object.assign(new Error("refused"), { cause: { code: "ECONNREFUSED" } }); };
@@ -57,6 +57,20 @@ test("launcher reuses only the expected installation and profile", async () => {
     });
     await assert.rejects(occupied({ port: 4312 }), /занят другим сервером/);
   }
+});
+
+test("repeat launch checks the folder and running version before reusing a panel", async () => {
+  const instance = getInstanceInfo(rootDir, 4312);
+  const probe = (meta, version = "1.21.0") => inspectUiInstance(instance, {
+    version, fetchImpl: async (target, options) => {
+      assert.equal(target, "http://127.0.0.1:4312/api/meta");
+      assert.equal(options.redirect, "error");
+      return Response.json({ ok: true, data: { appVersion: version, instance, ...meta } });
+    },
+  });
+  assert.equal((await probe({})).reused, true);
+  await assert.rejects(probe({ appVersion: "1.20.0" }), /другая версия/);
+  await assert.rejects(probe({ instance: getInstanceInfo(rootDir + "-other", 4312) }), /предыдущую копию/);
 });
 
 test("launcher coalesces concurrent clicks and detaches only after readiness", async () => {
@@ -253,6 +267,17 @@ test("three real server processes preserve independent accounts, listing, reuse,
       method: "POST", headers: { Origin: "https://example.com", "Content-Type": "application/json" }, body: "{}",
     });
     assert.equal(crossOrigin.status, 403);
+    const shut = (origin, body) => fetch(`${base}/api/system/shutdown`, {
+      method: "POST", headers: { Origin: origin, "Content-Type": "application/json" }, body,
+    });
+    assert.equal((await shut("https://example.com", "{}")).status, 403);
+    assert.equal((await shut(secondBase, "{}")).status, 403);
+    assert.equal((await shut(base, '{"instanceId":"previous-folder"}')).status, 409);
+    const invalid = await fetch(`${base}/api/auth/login-initdata`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: "private_test_value",
+    });
+    assert.equal(invalid.ok, false);
+    assert.doesNotMatch(await invalid.text(), /private_test_value/);
     await login(base, 101);
     const [opened, alsoOpened] = await Promise.all([
       request(`${base}/api/system/instances/open`, "POST", {}),

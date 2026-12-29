@@ -2,10 +2,13 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 
 const { ARTIFACTS_DIR } = require("./pbot");
+const { readJson, writeJson, locked } = require("./local-store");
 
 const SUPPORTERS_DIRECTORY_URL = "https://raw.githubusercontent.com/cybermangal/Pbot-supporters/main/supporters.json";
 const SUPPORTERS_CACHE_PATH = path.join(ARTIFACTS_DIR, "supporters-cache.json");
 const SUPPORTERS_CACHE_TTL_MS = 12 * 60 * 60_000;
+const NAMES_CACHE_PATH = path.join(ARTIFACTS_DIR, "supporter-names.json");
+const NAMES_FALLBACK_MS = 7 * 24 * 60 * 60_000;
 const MAX_DIRECTORY_BYTES = 1_000_000;
 const MAX_SUPPORTERS = 5_000;
 const SUPPORTER_TIERS = new Set(["authority", "blatnoy", "patsan"]);
@@ -50,6 +53,42 @@ function normalizeCache(value) {
     etag: String(value.etag || "").trim() || null,
     payload: normalizeSupportersDirectory(value.payload),
   };
+}
+
+// Only retain nicknames actually returned by a successful game profile request.
+// The public ID directory and each account's friendship states stay separate.
+function profileNickname(value, depth = 0) {
+  if (!value || typeof value !== "object" || depth > 4
+    || value.ok === false || value.success === false || value.error) return null;
+  for (const key of ["nickname", "displayName", "nick"]) {
+    if (typeof value[key] === "string" && value[key].trim()) return value[key].trim();
+  }
+  for (const key of ["data", "result", "player", "profile", "user"]) {
+    const name = profileNickname(value[key], depth + 1);
+    if (name) return name;
+  }
+  return depth && typeof value.name === "string" ? value.name.trim() || null : null;
+}
+
+async function supporterNames(sponsors, profiles, options = {}) {
+  const file = options.file || NAMES_CACHE_PATH;
+  const now = options.now ?? Date.now();
+  return locked(file, async () => {
+    const saved = await readJson(file, {}).catch(() => ({}));
+    const names = {};
+    for (const { userId } of sponsors) {
+      if (!/^\d{1,20}$/.test(userId)) continue;
+      const current = profiles.get(userId);
+      const last = saved?.[userId];
+      const entry = Number(current?.at) > (Number(last?.at) || 0) ? current : last;
+      const at = Number(entry?.at);
+      if (!Number.isFinite(at) || at > now || now - at >= NAMES_FALLBACK_MS) continue;
+      const nickname = typeof entry?.nickname === "string" && entry.nickname.trim();
+      if (nickname && !/^ID \d+$/.test(nickname)) names[userId] = { nickname, at };
+    }
+    if (JSON.stringify(names) !== JSON.stringify(saved)) await writeJson(file, names).catch(() => {});
+    return names;
+  });
 }
 
 async function readCacheFile(cachePath) {
@@ -148,7 +187,8 @@ function createSupportersDirectory(options = {}) {
           await writeCacheFile(cachePath, refreshed).catch(() => null);
           return refreshed.payload;
         } catch {
-          return cache ? cache.payload : { version: 1, updatedAt: null, sponsors: [] };
+          return cache ? { ...cache.payload, stale: true }
+            : { version: 1, updatedAt: null, sponsors: [], unavailable: true };
         } finally {
           refreshPromise = null;
         }
@@ -169,4 +209,6 @@ module.exports = {
   createSupportersDirectory,
   getSupportersDirectory: (options) => defaultDirectory.getDirectory(options),
   normalizeSupportersDirectory,
+  profileNickname,
+  supporterNames,
 };

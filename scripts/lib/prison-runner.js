@@ -169,6 +169,16 @@ async function loadPrisonDetail(client, prisonId, requestOptions = {}) {
     client.players.prisonCheckpoints(prisonId, { ...requestOptions, isDay: false }),
   ]);
 
+  const failed = [detailResponse, dayCheckpointsResponse, nightCheckpointsResponse].findIndex(
+    response => !isSuccessfulGameResponse(response),
+  );
+  const actualId = Number(unwrapResponseData(detailResponse)?.prisonId);
+  if (failed >= 0 || (actualId && actualId !== Number(prisonId))) {
+    const response = [detailResponse, dayCheckpointsResponse, nightCheckpointsResponse][failed];
+    throw Object.assign(new Error(`Не удалось сверить прогресс тюрьмы № ${prisonId}. Обновите данные.`),
+      { status: response?.status });
+  }
+
   return {
     responses: {
       detailResponse,

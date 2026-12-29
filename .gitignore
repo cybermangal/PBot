@@ -1,8 +1,11 @@
 node_modules/
 .state/
 artifacts/
+*.pbot
+player-directory*.json*
 logs/
 release/
+/runtime/
 04042026_backup/
 Android-dist/
 .agents/

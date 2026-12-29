@@ -194,7 +194,7 @@ test("prison automation spends allowed chefir before waiting for energy", async 
   const recovery = await __test.restorePrisonAutomationEnergyIfNeeded(
     client,
     state,
-    { energy: 8, maxEnergy: 10, currencies: { chefir: 2 } },
+    { energy: 8, maxEnergy: 10, energyChefirRefillCost: 1, currencies: { chefir: 2 } },
     10,
   );
 

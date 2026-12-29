@@ -67,30 +67,39 @@ async function listUiInstances(rootDir, port) {
   };
 }
 
-function createInstanceLauncher({ rootDir, port, forkProcess = fork, fetchImpl = fetch, timeoutMs = 60_000 }) {
+async function inspectUiInstance(expected, { fetchImpl = fetch, version } = {}) {
+  const { port } = expected;
+  const url = `http://127.0.0.1:${port}`;
+  let response;
+  try {
+    response = await fetchImpl(`${url}/api/meta`, { redirect: "error", signal: AbortSignal.timeout(2_000) });
+  } catch (error) {
+    // Only a refused connection means the slot is free. Never start a second
+    // worker while a possibly busy instance still owns this profile.
+    if (error.cause?.code === "ECONNREFUSED" || error.code === "ECONNREFUSED") return null;
+    throw new Error(`Порт ${port} не отвечает. Проверь запущенный экземпляр.`, { cause: error });
+  }
+  let payload;
+  try { payload = await response.json(); } catch { /* Not a Pbot panel. */ }
+  if (!response.ok || payload?.data?.instance?.instanceId !== expected.instanceId) {
+    const hint = payload?.data?.instance?.port === port
+      ? " Останови предыдущую копию Pbot через «Система» после завершения её действий." : "";
+    throw new Error(`Порт ${port} занят другим сервером.${hint}`);
+  }
+  if (version && payload.data.appVersion !== version) {
+    throw new Error(`На порту ${port} работает другая версия Pbot. Останови её через «Система» и запусти start-ui.bat заново.`);
+  }
+  return { url, reused: true, instance: expected };
+}
+
+function createInstanceLauncher({ rootDir, port, version, forkProcess = fork, fetchImpl = fetch, timeoutMs = 60_000 }) {
   const opening = new Map();
 
   async function launch(nextPort) {
     const url = `http://127.0.0.1:${nextPort}`;
     const expected = getInstanceInfo(rootDir, nextPort);
-    let response;
-    try {
-      response = await fetchImpl(`${url}/api/meta`, { signal: AbortSignal.timeout(2_000) });
-    } catch (error) {
-      // Only a refused connection means the slot is free. A slow/foreign server
-      // must not trigger another process using the same profile.
-      if (error.cause?.code !== "ECONNREFUSED" && error.code !== "ECONNREFUSED") {
-        throw new Error(`Порт ${nextPort} не отвечает. Проверь запущенный экземпляр.`, { cause: error });
-      }
-    }
-    if (response) {
-      let payload;
-      try { payload = await response.json(); } catch { /* Occupied by another app. */ }
-      if (!response.ok || payload?.data?.instance?.instanceId !== expected.instanceId) {
-        throw new Error(`Порт ${nextPort} занят другим сервером.`);
-      }
-      return { url, reused: true, instance: expected };
-    }
+    const running = await inspectUiInstance(expected, { fetchImpl, version });
+    if (running) return running;
 
     return new Promise((resolve, reject) => {
       const child = forkProcess(path.join(rootDir, "scripts", "ui-server.js"), [
@@ -164,4 +173,4 @@ function createInstanceLauncher({ rootDir, port, forkProcess = fork, fetchImpl =
   };
 }
 
-module.exports = { DEFAULT_PORT, parsePort, configureUiInstance, getInstancePaths, getInstanceInfo, listUiInstances, createInstanceLauncher };
+module.exports = { DEFAULT_PORT, parsePort, configureUiInstance, getInstancePaths, getInstanceInfo, listUiInstances, inspectUiInstance, createInstanceLauncher };

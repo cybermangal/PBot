@@ -536,6 +536,7 @@ function buildActiveSessionView(catalog) {
     state: account.state ?? null,
     sessionActive: Boolean(activeSession),
     claimReady: Boolean(account.claimReady),
+    pendingReward: account.pendingReward ?? null,
     dailyBossBattleLimit,
     totalUsedToday: null,
     remainingToday: null,
@@ -605,6 +606,7 @@ function buildBossCandidate(boss, context = {}) {
     || String(keySourceLabel || "").trim().toLowerCase() === "in prisons";
   const canBuyKeys = !keyBypassed
     && requiredKeys > 0
+    && boss.keyPrice !== null
     && canBuyKeysForBoss(boss.id)
     && Number.isFinite(Number(keySourceBossId))
     && Number(keySourceBossId) > 0
@@ -619,7 +621,14 @@ function buildBossCandidate(boss, context = {}) {
     baseHp: boss.baseHp,
     battleTimeSec: boss.battleTimeSec,
     availableModes,
+    friendDamageCutByMode: Object.fromEntries((boss.modes || [])
+      .filter((entry) => entry?.friendDamageCut)
+      .map((entry) => [entry.key, entry.friendDamageCut])),
     availableComboModes,
+    comboRules: Object.fromEntries(availableComboModes.flatMap((modeKey) => {
+      const combo = boss.combos?.[modeKey];
+      return combo ? [[modeKey, { length: Number(combo.length) || null, allowedSet: combo.allowedSet || null }]] : [];
+    })),
     selectedMode: mode,
     keysOwned: ownedAttackKeys,
     ownBossKeysOwned: Math.max(
@@ -642,6 +651,7 @@ function buildBossCandidate(boss, context = {}) {
     keySourceBossTitle: boss.keys ? boss.keys.sourceBossTitle : null,
     keySourceLabel,
     canBuyKeys,
+    keyPrice: boss.keyPrice,
     baseRewardKeysPerWin: boss.keys ? boss.keys.baseRewardPerWin : null,
     bonusKeysByDamage: boss.keys ? boss.keys.bonusKeysByDamage : null,
     bonusKeyDamageTiers: boss.keys ? boss.keys.bonusKeyDamageTiers : [],

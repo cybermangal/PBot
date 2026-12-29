@@ -153,7 +153,7 @@ test("friend cleanup reuses the same talent threshold as incoming requests", () 
   assert.equal(criteria.needsTalentAchievement, true);
   assert.throws(
     () => __test.normalizeFriendCleanupCriteria({}),
-    /weekly damage threshold or a minimum talent total/i,
+    /авторитет, таланты или урон/i,
   );
 });
 

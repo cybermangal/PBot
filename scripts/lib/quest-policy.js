@@ -48,7 +48,21 @@ function normalizeZarubaPolicy(value = {}) {
   };
 }
 
-function zarubaTaskPolicy(task, policy) {
+// A generic boss rule predates the secret category. It must not enroll a
+// secret encounter, or turn a missing quest target into another boss.
+function bossQuestIssue(catalog, targetId, rule) {
+  const id = Number(targetId);
+  if (!Number.isSafeInteger(id) || id < 1 || !/^\d+$/.test(String(targetId))) return "Игра не указала номер босса.";
+  const boss = catalog?.bosses?.find((item) => Number(item.id) === id);
+  if (!boss) return `Босса № ${id} нет в текущем каталоге.`;
+  if (Number(boss.categoryId) === 4 && Number(rule.bossId) !== id) {
+    return `Для босса «${boss.title}» нужно отдельное правило или ручной запуск.`;
+  }
+  if (rule.mode && !boss.battleModeKeys?.includes(rule.mode)) return `У босса «${boss.title}» нет выбранного режима.`;
+  return null;
+}
+
+function zarubaTaskPolicy(task, policy, catalog) {
   const strategy = task.execution?.strategy;
   if (task.kind === "boss") {
     if (!policy.queueBosses) return { allowed: false, reason: "Боссы добавляются вручную" };
@@ -56,6 +70,10 @@ function zarubaTaskPolicy(task, policy) {
     const rule = rules.find((item) => (!item.bossId || item.bossId === Number(task.targetId))
       && (item.objective === "any" || item.objective === task.objective))
       || { bossId: 0, objective: "any", mode: "pacansky", maxWeaponValue: null };
+    if (catalog !== undefined) {
+      const issue = bossQuestIssue(catalog, task.targetId, rule);
+      if (issue) return { allowed: false, reason: issue };
+    }
     if (task.objective === "damage" && rule.maxWeaponValue !== null
       && (!Number.isFinite(task.execution?.priceRubles) || task.execution.priceRubles > rule.maxWeaponValue)) {
       return { allowed: false, reason: "Оружие для задания превышает лимит правила" };
@@ -106,4 +124,4 @@ function applyMonthlyTargets(day, policy) {
   };
 }
 
-module.exports = { normalizeZarubaPolicy, zarubaTaskPolicy, normalizeMonthlyPolicy, monthlyTaskEnabled, applyMonthlyTargets };
+module.exports = { normalizeZarubaPolicy, zarubaTaskPolicy, bossQuestIssue, normalizeMonthlyPolicy, monthlyTaskEnabled, applyMonthlyTargets };

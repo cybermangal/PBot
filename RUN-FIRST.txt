@@ -1,42 +1,46 @@
-PBot 1.4.0 — portable InitData package
-======================================
+Pbot · Windows x64
+==================
 
-This folder intentionally does not include:
-- node_modules
-- artifacts/session-latest.json
-- saved tokens or InitData
+1. Распакуйте весь ZIP в папку с правом записи, например D:\Pbot.
+2. Запустите start-ui.bat и оставьте окно сервера открытым.
+3. При первом запуске войдите в панель по InitData.
 
-First run
----------
+Если браузер не открылся, перейдите на http://127.0.0.1:4311
+Повторный запуск откроет панель этой версии из той же папки.
+Если на порту 4311 осталась старая версия, остановите её через «Систему»
+после завершения текущих действий. Затем запустите start-ui.bat снова.
 
-1. Run 01-install-requirements.bat to install all requirements.
+Встроенный Node.js находится в runtime\node.exe. Он запускается прямо
+из папки Pbot. Устанавливать Node.js, npm и пакеты не требуется.
+Для связи с игрой нужен интернет.
 
-2. Run start-ui.bat.
-   The local UI opens at http://127.0.0.1:4311.
+Поиск друзей
+------------
+В «Друзья → Найти друзей» нажмите «Собрать из игры». Игроки из рейтингов,
+бригад и событий сохранятся в вашем каталоге на этом компьютере.
+Заявки отправляются отдельно по кнопке «Пригласить».
 
-3. If no active session is saved, paste InitData and click "Войти по InitData".
-   A valid saved InitData is reused automatically on later starts.
+Если вы скачали готовый каталог отдельно, остановите все панели Pbot.
+Положите PBot-players.pbot рядом со start-ui.bat, не распаковывая файл.
+Запустите import-players.bat и дождитесь сообщения «Импорт завершён».
+Затем запустите start-ui.bat и откройте «Друзья → Найти друзей → Весь каталог».
+Импорт сохраняет ваши записи и более свежие показатели. Перед изменением
+непустого каталога создаётся резервная копия в папке artifacts.
 
-Where data is saved
--------------------
+Как остановить панель
+---------------------
+Выберите «Система → Остановить и выйти» или остановите сервер на экране входа.
+Если просто закрыть вкладку, бот продолжит работу.
 
-After a successful login, the package creates:
-   artifacts/session-latest.json
-   artifacts/auth-accounts.json
+Обновление и перенос
+--------------------
+Остановите работающие панели. Сохраните резервную копию папки artifacts.
+Распакуйте новую версию поверх старой с заменой файлов программы.
+Папку artifacts сохраните на месте. Затем запустите start-ui.bat
+и обновите открытую страницу через Ctrl+F5.
 
-These files contain private auth data for game accounts. Do not share them.
+Для переноса на другой компьютер скопируйте всю папку Pbot после остановки.
+В artifacts хранятся входы, каталог игроков, настройки и история. Не передавайте
+эту папку другим людям. Часть настроек интерфейса остаётся в браузере.
 
-Account switching
------------------
-
-In the full UI open System -> Account and authorization, select a saved account
-and click "Переключиться". Previously used accounts are found automatically from
-local session snapshots, so their InitData does not need to be entered again.
-Use the InitData field only to add a new account or refresh an expired InitData.
-
-Notes
------
-
-- Pbot never opens or redirects to Telegram.
-- No browser engine is installed with this package.
-- The game API domain is https://oldprison-prod.luckygem.online by default.
+Подробности об обновлении — в README.md. Лицензия Node.js — в runtime\LICENSE.

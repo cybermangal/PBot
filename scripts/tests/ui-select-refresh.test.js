@@ -118,3 +118,51 @@ test("refresh-sensitive boss renderers use the interaction-safe helpers", () => 
   assert.match(zarubaDashboard, /options\.syncControls === false/);
   assert.match(zarubaDashboard, /syncSelectOptions\(select,/);
 });
+
+test("queue edits cannot re-enable auto-start or send old settings from a cached dashboard", () => {
+  const ui = {
+    ensureBossRunQueueCurrentDate() {}, state: { bossRunQueue: [{ bossId: 60 }], bossRunQueueServerRevision: 7 },
+    normalizeBossRunQueueEntries: rows => rows, withBossRunQueueHitTypes: row => row,
+    $: () => ({ checked: true, value: "30" }),
+  };
+  vm.runInNewContext(extractFunctionSource(appSource, "collectBossAutomationPayload"), ui);
+  const payload = (changes, settings) => JSON.parse(JSON.stringify(ui.collectBossAutomationPayload(changes, settings)));
+  assert.deepEqual(payload(), { queue: [{ bossId: 60 }], queueBaseRevision: 7 });
+  const queueOperations = [{ type: "remove", queueItemId: "x" }];
+  assert.deepEqual(payload({ queueOperations }, { includeQueue: false }), { queueOperations });
+  assert.deepEqual(payload({ autoStartNext: false }, { includeQueue: false }), { autoStartNext: false });
+  assert.deepEqual(payload({ intervalSec: 32 }, { includeQueue: false }), { intervalSec: 32 });
+});
+
+test("late boss polls cannot change a newly saved setting or replace an interval being edited", () => {
+  const nodes = { "#boss-auto-interval": { value: "42" }, "#boss-auto-refresh": {}, "#boss-auto-start-next": {} };
+  const ui = {
+    document: { activeElement: nodes["#boss-auto-interval"] }, $: key => nodes[key],
+    state: { auth: { auth: { selfUserId: "1" } }, bossAuto: {} }, getBossAutomationUpdatedAtMs: a => a.updatedAt,
+    shouldApplyBossAutomationQueue: () => false, syncBossAutomationActivityToMainLog() {},
+    syncBossAutoRefreshLocal() {}, renderBossRunQueue() {}, updateBossAutoStatus() {},
+  };
+  vm.runInNewContext(extractFunctionSource(appSource, "applyBossAutomationState"), ui);
+  const poll = { accountId: "1", updatedAt: 200, autoStartNext: false, enabled: true, intervalSec: 7 };
+  ui.applyBossAutomationState(poll);
+  assert.equal(ui.applyBossAutomationState({ ...poll, autoStartNext: true, updatedAt: 199 }), null);
+  assert.equal(nodes["#boss-auto-start-next"].checked, false);
+  assert.equal(nodes["#boss-auto-interval"].value, "42");
+  ui.document.activeElement = null;
+  ui.applyBossAutomationState({ ...poll, updatedAt: 201, intervalSec: 11 });
+  assert.equal(nodes["#boss-auto-interval"].value, "11");
+  ui.state.auth.auth.selfUserId = "2";
+  ui.applyBossAutomationState({ ...poll, accountId: "2", autoStartNext: true, updatedAt: 170 });
+  assert.equal(nodes["#boss-auto-start-next"].checked, true);
+});
+
+test("auto-formation search handles an exact number, either spelling of ё, and category", () => {
+  const ui = {};
+  vm.runInNewContext(extractFunctionSource(appSource, "filterBossParticipants"), ui);
+  const items = [{ id: 2, title: "Сизый", categoryId: 1 }, { id: 13, title: "Паленый", categoryId: 2 },
+    { id: 21, title: "Бандяк", categoryId: 1 }];
+  assert.deepEqual(ui.filterBossParticipants(items, "#2"), [items[0]]);
+  assert.deepEqual(ui.filterBossParticipants(items, "ПАЛЁНЫЙ"), [items[1]]);
+  assert.deepEqual(ui.filterBossParticipants(items, "Палёный", "1"), []);
+  assert.deepEqual(ui.filterBossParticipants(items, "", "1"), [items[0], items[2]]);
+});

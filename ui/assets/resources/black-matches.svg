@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40">
+  <defs>
+    <linearGradient id="wood">
+      <stop stop-color="#f8dfa3"/><stop offset="1" stop-color="#c38544"/>
+    </linearGradient>
+    <radialGradient id="tip" cx=".32" cy=".2" r=".7">
+      <stop stop-color="#656670"/><stop offset=".6" stop-color="#21242b"/><stop offset="1" stop-color="#07080a"/>
+    </radialGradient>
+    <g id="stick" stroke-width="1.25">
+      <rect x="-2.6" y="0" width="5.2" height="28" rx="1" fill="url(#wood)" stroke="#88562f"/>
+      <path d="M-1 5v21" stroke="#ffeeca"/>
+      <ellipse cx="0" cy="0" rx="4.3" ry="5.7" fill="url(#tip)" stroke="#9b9da7"/>
+    </g>
+  </defs>
+  <use href="#stick" transform="translate(11 9) rotate(-46)"/>
+  <use href="#stick" transform="translate(30 8) rotate(44)"/>
+</svg>

@@ -5,6 +5,54 @@ const os = require("node:os");
 const path = require("node:path");
 
 const { createApiClient } = require("../lib/api-client");
+const http = require("node:http");
+
+test("stalled request bodies time out, POSTs are not replayed and the next request can proceed", async (t) => {
+  let calls = 0;
+  const server = http.createServer((request, response) => {
+    calls++;
+    response.writeHead(200, { "Content-Type": "application/json" });
+    if (calls === 1) response.write('{"success":');
+    else response.end('{"success":true}');
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => { server.closeAllConnections(); return new Promise((resolve) => server.close(resolve)); });
+  const client = await createApiClient({ baseUrl: `http://127.0.0.1:${server.address().port}`, persistSession: false,
+    minRequestIntervalMs: 0, session: { game: { accessToken: "test-token" } } });
+  // Under the full parallel suite a cold fetch on Windows can spend >50 ms
+  // connecting. The server deliberately never finishes this response body.
+  await assert.rejects(client.post("/api/test", { timeoutMs: 500 }), (error) => /abort|timeout/i.test(error.name + error.message));
+  assert.equal(calls, 1);
+  assert.equal((await client.get("/api/test", { timeoutMs: 1000 })).ok, true);
+  assert.equal(calls, 2);
+});
+
+test("boss observer sees the final retry once and a storage failure does not replay a hit", async () => {
+  const originalFetch = global.fetch;
+  let requests = 0;
+  const observed = [];
+  global.fetch = async () => {
+    requests++;
+    return new Response(JSON.stringify(requests === 1 ? { success: false } : { success: true, damage: 150 }), {
+      status: requests === 1 ? 429 : 200,
+      headers: { "content-type": "application/json", "retry-after": "0" },
+    });
+  };
+  try {
+    const client = await createApiClient({ baseUrl: "https://pbot.test", persistSession: false, minRequestIntervalMs: 0,
+      session: { game: { accessToken: "test-token" } },
+      onResponse: async (event) => { observed.push(event); throw new Error("test storage failure"); } });
+    const result = await client.bosses.useWeapon({ type: "punchChest" }, { rateLimitRetries: 1 });
+    assert.equal(result.ok, true);
+    assert.equal(requests, 2);
+    assert.equal(observed.length, 1);
+    assert.equal(observed[0].result.requestAttempts, 2);
+    assert.equal(observed[0].result.data.damage, 150);
+    await client.bosses.friendDamage({ bossId: 7 });
+    assert.equal(requests, 3);
+    assert.equal(observed[1].pathname, "/api/boss/friend-damage");
+  } finally { global.fetch = originalFetch; }
+});
 
 test("manual bag requests bypass queued polling and do not retry a rejected mutation", async () => {
   const originalFetch = global.fetch;
@@ -290,6 +338,33 @@ test("concurrent clients share one token refresh and reuse the persisted result"
     global.fetch = originalFetch;
     await fs.rm(tempDir, { recursive: true, force: true });
   }
+});
+
+test("paid board changes carry distinct idempotency keys and assembly and board POSTs are not retried", async t => {
+  const calls = [];
+  const original = global.fetch;
+  t.after(() => { global.fetch = original; });
+  global.fetch = async (url, options) => {
+    calls.push({ path: new URL(url).pathname, key: new Headers(options.headers).get("Idempotency-Key"),
+      body: options.body, method: options.method });
+    return new Response('{"error":"rate_limited"}', { status: 429, headers: { "content-type": "application/json" } });
+  };
+  const client = await createApiClient({ minRequestIntervalMs: 0, persistSession: false,
+    session: { game: { accessToken: "fake" } } });
+  await client.shodnyak.refuse(5, 6);
+  await client.shodnyak.buyCell(5);
+  await client.shodnyak.take(5, 17);
+  await client.shodnyak.submit(5, 17);
+  await client.shodnyak.claim(5);
+  await client.mobile.collect();
+  await client.mobile.escapeCollect();
+  assert.deepEqual(calls.map(r => r.path), ["/api/shodnyak/tasks/6/refuse", "/api/shodnyak/cells/buy",
+    "/api/shodnyak/tasks/17/take", "/api/shodnyak/tasks/17/submit", "/api/shodnyak/place-reward/claim",
+    "/api/mobile/collect", "/api/mobile/escape-collect"]);
+  assert.ok(calls.every(r => r.method === "POST"));
+  assert.ok(calls[0].key && calls[1].key && calls[0].key !== calls[1].key);
+  for (const call of calls.slice(0, 5)) assert.deepEqual(JSON.parse(call.body), { runId: 5 });
+  for (const call of calls.slice(5)) assert.ok(!call.body);
 });
 
 test("a late refresh cannot overwrite a newly selected account", async () => {

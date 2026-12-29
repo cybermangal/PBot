@@ -67,6 +67,9 @@ test("damage rewards support tattoos, keys and rubles from live scaling without 
   assert.doesNotMatch(render(0, { ...scaling, enabled: false, keyBonusEnabled: false }), /Наколки:|Ключи:/);
   assert.match(render(0, { ...scaling, enabled: false, keyBonusEnabled: false }), /Рубли: \+50/);
   assert.equal(context.getBossDamageRewardTiers(scaling).length, 3, "same-damage rewards share a marker");
+  assert.doesNotMatch(render(0), /Предмет гарантирован/);
+  const guaranteed = render(0, { ...scaling, allStepsGuaranteeDrop: true });
+  assert.equal((guaranteed.match(/title="[^"]*Предмет гарантирован/g) || []).length, 1, "only the last marker guarantees a drop");
   assert.equal(context.getBossDamageRewardTiers({ enabled: true, thresholds: [-1, NaN, Infinity, 0] }).length, 0);
 });
 
@@ -117,4 +120,29 @@ test("boss catalog uses pacansky HP without changing the queue picker labels", (
   assert.match(catalogSource, /Пацанский режим/);
   assert.doesNotMatch(queuePickerSource, /formatBossPacanskyHp/);
   assert.match(queuePickerSource, /hpModes\.map/);
+});
+
+test("catalog separates base keys, cumulative damage tiers and optional drops, with searchable Russian labels", () => {
+  const context = {
+    CURRENCY_LABELS: { authority: "Авторитет", sprats: "Шпроты" }, CURRENCY_ICON_URLS: {},
+    escapeHtml: str => String(str).replaceAll("<", "&lt;"), formatBossModeLabel: () => "Блатной",
+  };
+  vm.runInNewContext(["formatNumber", "getBossCandidateBaseRewardKeys", "getBossCandidateBonusKeyDamageTiers",
+    "bossCatalogLootMatches", "renderBossVictoryLoot"].map(extractFunctionSource).join("\n"), context);
+  const item = { id: 31, title: "Змей", baseRewardKeysPerWin: 1, rewardKeysPerWin: 3,
+    bonusKeyDamageTiers: [{personalDamage: 3000, rewardKeys: 2}, {personalDamage: 10000, rewardKeys: 3}],
+    victoryLoot: { balances: { authority: 50, sprats: 2 }, drops: [{ mode: "blotnoy", names: ["Шуруп", "<test>"] }] } };
+  const { control, row } = context.renderBossVictoryLoot(item, true);
+  const html = control + row;
+  assert.match(control, /aria-controls="boss-loot-31"/);
+  assert.match(control, /aria-expanded="true"/);
+  assert.match(row, /id="boss-loot-31">/);
+  assert.match(context.renderBossVictoryLoot(item).row, /id="boss-loot-31" hidden/);
+  assert.match(html, /Ключи 1–3/);
+  assert.match(html, /Ключи \+1/);
+  assert.match(html, /3.000 → 2/);
+  assert.match(html, /Блатной.*Шуруп/);
+  assert.doesNotMatch(html, /<test>/);
+  for (const q of ["змей","31","шуруп","шпроты"]) assert.equal(context.bossCatalogLootMatches(item, q), true);
+  assert.equal(context.bossCatalogLootMatches(item, "папиросы"), false);
 });

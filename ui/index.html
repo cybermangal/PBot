@@ -2,12 +2,22 @@
 <html lang="ru">
   <head>
     <meta charset="utf-8">
+    <meta name="pbot-version" content="1.5.0">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#090a0b">
     <title>Управление Pbot</title>
     <link rel="icon" type="image/svg+xml" href="/assets/pbot-favicon.svg">
-    <link rel="stylesheet" href="/styles.css?v=20260908-ux">
-    <link rel="stylesheet" href="/compact.css?v=20260910-zaruba-grid">
+    <link rel="stylesheet" href="/styles.css?v=1.5.0">
+    <link rel="stylesheet" href="/compact.css?v=1.5.0">
+    <link rel="stylesheet" href="/friends.css?v=1.5.0">
+    <link rel="stylesheet" href="/history.css?v=1.5.0">
+    <link rel="stylesheet" href="/talents.css?v=1.5.0">
+    <link rel="stylesheet" href="/profile.css?v=1.5.0">
+    <link rel="stylesheet" href="/zaruba.css?v=1.5.0">
+    <link rel="stylesheet" href="/prison.css?v=1.5.0">
+    <link rel="stylesheet" href="/events.css?v=1.5.0">
+    <link rel="stylesheet" href="/pobeg.css?v=1.5.0">
+    <link rel="stylesheet" href="/mini-games.css?v=1.5.0">
   </head>
   <body class="app-loading">
     <a class="skip-link" href="#workspace">Перейти к содержимому</a>
@@ -53,7 +63,6 @@
       <div class="auth-gate-card">
         <header class="auth-gate-head">
           <div>
-            <p class="initial-loader-kicker">Pbot</p>
             <h1 id="auth-gate-title">Вход в Pbot</h1>
             <p id="auth-gate-subtitle">Войди по InitData или токенам игрового аккаунта.</p>
           </div>
@@ -74,25 +83,14 @@
           </details>
         </header>
 
-        <div class="auth-gate-form" data-instance-controls>
-          <label class="field field-wide"><span>Экземпляры Pbot</span><select data-instance-select><option value="new">＋ Новый экземпляр — отдельная сессия</option></select></label>
-          <div class="button-row">
-            <button data-open-instance class="action-button action-button-alt" type="button">Открыть выбранный</button>
-            <button data-refresh-instances class="action-button action-button-ghost" type="button">Обновить список</button>
-            <a data-instance-link class="action-button action-button-ghost" target="_blank" rel="noopener" hidden>Перейти в экземпляр</a>
-          </div>
-          <p data-instance-note class="inline-note" aria-live="polite" hidden></p>
-        </div>
-
-        <div class="auth-gate-form">
-          <label class="field field-wide">
+        <div class="auth-gate-form" id="auth-gate-saved">
+          <label class="field">
             <span>Сохранённый аккаунт</span>
             <select id="auth-gate-account-select" aria-describedby="auth-gate-accounts-note"></select>
           </label>
-          <div class="button-row auth-gate-actions">
-            <button id="auth-gate-switch-saved-btn" class="action-button action-button-alt" type="button">Переключиться</button>
-          </div>
-          <p id="auth-gate-accounts-note" class="inline-note auth-gate-note">Ищем сохранённые аккаунты…</p>
+          <button id="auth-gate-switch-saved-btn" class="action-button action-button-alt" type="button" disabled>Войти</button>
+          <p id="auth-gate-accounts-note" class="inline-note auth-gate-note" role="status">Ищем сохранённые аккаунты…</p>
+          <p id="auth-gate-selected-note" class="inline-note auth-gate-note" role="status" hidden></p>
         </div>
 
         <div class="auth-methods" data-auth-methods>
@@ -104,13 +102,12 @@
             <div class="auth-gate-form">
               <label class="field field-wide">
                 <span>InitData</span>
-                <textarea id="auth-gate-initdata" rows="5" placeholder="query_id=...&user=...&auth_date=...&hash=..."></textarea>
+                <textarea id="auth-gate-initdata" rows="3" autocomplete="off" spellcheck="false" placeholder="query_id=...&user=...&auth_date=...&hash=..."></textarea>
               </label>
             </div>
 
             <div class="button-row auth-gate-actions">
               <button id="auth-gate-login-btn" class="action-button" type="button">Войти по InitData</button>
-              <button id="auth-gate-status-btn" class="action-button action-button-ghost" type="button">Проверить</button>
             </div>
           </div>
           <div id="auth-gate-tokens-panel" class="auth-method-panel" role="tabpanel" aria-labelledby="auth-gate-tokens-tab" hidden>
@@ -131,8 +128,44 @@
           </div>
         </div>
 
-        <div id="auth-gate-summary" class="stats-grid auth-gate-summary"></div>
-        <p id="auth-gate-status-note" class="inline-note auth-gate-note">Ожидаем данные для входа.</p>
+        <div class="auth-gate-status">
+          <p id="auth-gate-status-note" class="inline-note auth-gate-note" role="status">Ожидаем данные для входа.</p>
+          <button id="auth-gate-status-btn" class="text-button" type="button">Проверить сессию</button>
+        </div>
+        <div>
+          <details class="inline-settings">
+            <summary>Состояние сессии</summary>
+            <div id="auth-gate-summary" class="stats-grid auth-gate-summary"></div>
+          </details>
+          <details class="inline-settings" data-instance-controls>
+            <summary>Другие экземпляры Pbot</summary>
+            <div class="auth-gate-form">
+              <label class="field field-wide"><span>Экземпляр</span><select data-instance-select><option value="new">＋ Новый экземпляр — отдельная сессия</option></select></label>
+              <div class="button-row">
+                <button data-open-instance class="action-button action-button-alt" type="button">Открыть выбранный</button>
+                <button data-refresh-instances class="action-button action-button-ghost" type="button">Обновить список</button>
+                <a data-instance-link class="action-button action-button-ghost" target="_blank" rel="noopener" hidden>Перейти в экземпляр</a>
+              </div>
+              <p data-instance-note class="inline-note" aria-live="polite" hidden></p>
+            </div>
+          </details>
+        </div>
+        <div class="auth-gate-footer">
+          <span data-current-instance></span>
+          <button type="button" class="text-button text-button-danger" id="auth-gate-shutdown">Остановить этот экземпляр</button>
+        </div>
+      </div>
+    </section>
+
+    <section id="pbot-stopped" class="auth-gate" aria-labelledby="pbot-stopped-title" hidden>
+      <div class="auth-gate-card">
+        <header class="auth-gate-head">
+          <div><h1 id="pbot-stopped-title">Pbot остановлен</h1>
+          <p>Эту вкладку можно закрыть. Другие экземпляры продолжат работу.</p></div>
+        </header>
+        <p id="pbot-restart-note" class="inline-note"></p>
+        <button id="pbot-reconnect" class="action-button" type="button">Подключиться после запуска</button>
+        <p id="pbot-stopped-status" class="inline-note" role="status" hidden></p>
       </div>
     </section>
 
@@ -208,6 +241,7 @@
                 <span class="status-label">Ресурсы</span>
                 <span id="wallet-updated" class="status-sub">Загрузка балансов…</span>
               </div>
+              <button type="button" class="text-button" id="wallet-retry" hidden>Обновить</button>
               <div class="trend-switch" role="group" aria-label="Период изменения ресурсов">
                 <button class="trend-switch-button is-active" type="button" data-trend-window-button="day" aria-pressed="true">Сутки</button>
                 <button class="trend-switch-button" type="button" data-trend-window-button="week" aria-pressed="false">Неделя</button>
@@ -222,8 +256,8 @@
               <div class="dashboard-customizer">
                 <div class="dashboard-customizer-head">
                   <div>
-                    <strong>Ресурсы и метрики</strong>
-                    <p>Каждая плашка показывает один ресурс или метрику. Перетащите показатель в нужный плейсхолдер, чтобы заполнить или заменить его.</p>
+                    <strong>Что показывать в шапке</strong>
+                    <p>Нажмите на показатель или перетащите его на нужное место. Каждая плашка показывает один ресурс или метрику.</p>
                   </div>
                   <div class="dashboard-customizer-actions">
                     <button id="dashboard-reset" class="action-button action-button-ghost" type="button">Вернуть 9</button>
@@ -249,29 +283,8 @@
         <button class="tab-button is-active" data-tab="bosses"><span class="tab-icon" aria-hidden="true">♛</span><span>Боссы</span></button>
         <button class="tab-button" data-tab="prison"><span class="tab-icon" aria-hidden="true">▦</span><span>Тюрьма</span></button>
         <button class="tab-button" data-tab="zaruba"><span class="tab-icon" aria-hidden="true">⚔</span><span>Зарубы</span></button>
-        <div id="friends-tab-dropdown" class="tab-dropdown">
-          <button
-            id="friends-tab-trigger"
-            class="tab-button tab-dropdown-trigger"
-            type="button"
-            data-tab="friends"
-          >
-            <span class="tab-icon" aria-hidden="true">●</span>
-            <span id="friends-tab-label" class="tab-dropdown-label">Друзья</span>
-          </button>
-          <button
-            id="friends-tab-toggle"
-            class="tab-dropdown-toggle"
-            type="button"
-            aria-haspopup="menu"
-            aria-expanded="false"
-            aria-controls="friends-section-menu"
-            aria-label="Открыть список разделов вкладки «Друзья»"
-          >
-            <span class="tab-dropdown-chevron" aria-hidden="true"></span>
-          </button>
-
-        </div>
+        <button id="friends-tab-trigger" class="tab-button" type="button" data-tab="friends"><span class="tab-icon" aria-hidden="true">●</span><span>Друзья</span></button>
+        <button id="history-tab-trigger" class="tab-button" type="button" data-tab="friends-damage"><span class="tab-icon" aria-hidden="true">▥</span><span>Урон</span></button>
         <div id="misc-tab-dropdown" class="tab-dropdown">
           <button
             id="misc-tab-trigger"
@@ -333,12 +346,19 @@
                     hidden
                     disabled
                   >Выйти из боя · 2 мыла</button>
-                  <button id="boss-vorkuta-box-btn" class="text-button" type="button" title="Открыть один ящик Воркуты">Ящик Воркуты</button>
+                  <button id="boss-vorkuta-box-btn" class="text-button" type="button" data-open-vorkuta aria-haspopup="dialog">Ящики Воркуты · —</button>
                   <button id="boss-refresh-btn" class="text-button" type="button">Обновить</button>
                   <button id="boss-state-btn" type="button" hidden>Обновить состояние</button>
                 </div>
               </div>
 
+              <div id="boss-pending-reward" hidden>
+                <div>
+                  <strong id="boss-pending-title"></strong>
+                  <div class="muted" id="boss-pending-note" role="status"></div>
+                </div>
+                <button type="button" class="action-button" id="boss-claim-btn" disabled>Забрать награду</button>
+              </div>
               <div class="boss-fight-layout">
                 <div class="boss-fight-primary">
                   <div class="boss-fight-overview">
@@ -363,6 +383,7 @@
                     </span>
                   </div>
                   <div id="boss-actions-body" class="boss-weapon-list"></div>
+                  <div id="boss-action-error" class="field-error" role="alert" hidden></div>
 
                 </div>
               </div>
@@ -393,7 +414,9 @@
                         >Пробить урон</button>
                       </span>
                     </div>
-                    <div id="boss-talents" class="boss-talents-card" hidden></div>
+                    <div id="boss-talents" class="boss-talents-card">
+                      <button type="button" class="text-button" data-open-talents aria-haspopup="dialog">Таланты ↗</button>
+                    </div>
                   </div>
               <details class="inline-settings boss-live-settings">
                 <summary>Автообновление боя</summary>
@@ -417,8 +440,9 @@
               <div class="card-head"><div><p class="card-kicker">ПЛАН БОЁВ</p><h2>Очередь боёв</h2><p class="card-subtitle">Порядок боёв, доступность запуска и настройки каждого босса.</p></div></div>
               <div class="boss-next-fight">
                 <div><p class="card-kicker">СЛЕДУЮЩИЙ БОЙ</p><div id="boss-run-next-preview" aria-live="polite"></div></div>
-                <div class="boss-next-fight-actions"><label class="toggle compact-toggle"><input id="boss-auto-start-next" type="checkbox" checked><span>Автостарт следующего босса</span></label><button id="boss-run-next-btn" class="action-button action-button-alt" type="button">▶ Запустить следующего</button></div>
+                <div class="boss-next-fight-actions"><label class="toggle compact-toggle"><input id="boss-auto-start-next" type="checkbox" checked><span>Автостарт следующего босса</span></label><button id="boss-run-next-btn" class="action-button action-button-alt" type="button" disabled>▶ Запустить первого</button></div>
               </div>
+              <p id="boss-queue-feedback" class="inline-note" role="status" hidden></p>
               <section id="boss-manual-composer" class="boss-manual-composer" aria-labelledby="boss-manual-title">
                 <div class="boss-manual-head"><h3 id="boss-manual-title">Добавить босса</h3><span>В конец текущей очереди</span></div>
                 <div class="boss-manual-fields"><div class="field-grid boss-picker-grid">
@@ -427,10 +451,12 @@
                       <select id="boss-category">
                         <option value="startable">Доступные для запуска</option>
                         <option value="combo">Только с комбо</option>
+                        <option value="ready-combo">Есть комбо на сегодня</option>
                         <option value="">Все боссы</option>
                         <option value="1">Беспредельщики</option>
                         <option value="2">Надзиратели</option>
                         <option value="3">Рецидивисты</option>
+                        <option value="4">Засекречено</option>
                       </select>
                     </label>
                     <label class="field field-wide">
@@ -472,6 +498,7 @@
                   <p class="boss-queue-reward-legend">Награды: собрано / всего</p>
                   <div class="boss-queue-table-wrap"><div id="boss-run-queue-body" class="boss-run-queue-list" role="list"></div></div>
                   <div class="button-row queue-primary-actions">
+                    <button class="action-button action-button-mini action-button-alt" type="button" data-boss-queue-panel="damage">Подобрать по урону</button>
                     <button class="action-button action-button-mini action-button-ghost" type="button" data-boss-queue-panel="auto">⚙ Собрать автоматически</button>
                     <button class="action-button action-button-mini action-button-ghost" type="button" data-boss-queue-panel="presets">▤ Пресеты очереди</button>
                     <button id="boss-run-queue-clear" class="text-button text-button-danger" type="button">Очистить текущую очередь</button>
@@ -484,7 +511,45 @@
             </section>
             <dialog id="boss-queue-auto-dialog" class="boss-queue-editor-dialog" aria-labelledby="boss-queue-auto-title">
     <div class="boss-queue-editor-head"><div><p class="card-kicker">ОЧЕРЕДЬ БОЁВ</p><h2 id="boss-queue-auto-title">Автоформирование</h2></div><button type="button" class="text-button boss-queue-editor-close" data-boss-queue-close aria-label="Закрыть">×</button></div>
-    <div class="boss-queue-editor-content"><div class="boss-queue-editor-tabs"><button type="button" data-boss-auto-tab="participants" aria-pressed="true">Участники</button><button type="button" data-boss-auto-tab="rules" aria-pressed="false">Правила боя</button></div><details id="boss-queue-settings" class="inline-settings boss-queue-settings">
+    <div class="boss-queue-editor-content">
+      <div class="boss-queue-editor-tabs">
+        <button type="button" data-boss-auto-tab="participants" aria-pressed="true">Участники</button>
+        <button type="button" data-boss-auto-tab="rules" aria-pressed="false">Правила боя</button>
+        <button type="button" data-boss-auto-tab="damage" aria-pressed="false">По урону</button>
+      </div>
+      <section id="boss-damage-panel" data-boss-auto-panel="damage" hidden aria-label="Подбор по урону">
+        <div class="boss-damage-inputs">
+          <label class="field"><span>Урон на всю очередь</span>
+            <input id="boss-damage-budget" type="text" inputmode="decimal" autocomplete="off" maxlength="36" placeholder="100 000 000 или 1,5 млрд" aria-describedby="boss-damage-hint">
+          </label>
+          <label class="toggle"><input id="boss-damage-combo" type="checkbox" checked><span>Пробивать готовые комбо</span></label>
+        </div>
+        <p id="boss-damage-hint" class="inline-note">Среди отмеченных боссов ищем максимальную прибавку к яду. При равенстве сравниваем самопал, затем остальные бонусы. Бои идут по возрастанию HP.</p>
+        <div id="boss-damage-status" role="status" aria-live="polite"></div>
+        <button id="boss-damage-reload" class="action-button action-button-mini action-button-alt" type="button" hidden>Обновить каталог и коллекцию</button>
+        <div id="boss-damage-estimate" hidden></div>
+        <section id="boss-damage-rules" aria-labelledby="boss-damage-rules-title" hidden>
+          <div class="boss-damage-rules-head">
+            <button type="button" class="text-button" id="boss-damage-rules-title" aria-expanded="false" aria-controls="boss-damage-mode-list">Режимы боя и комбо</button>
+            <button type="button" class="text-button" id="boss-damage-show-all" aria-controls="boss-damage-mode-list" aria-expanded="false">Показать всех</button>
+            <button type="button" class="text-button" id="boss-damage-reset" hidden>Сбросить настройки</button>
+          </div>
+          <p id="boss-damage-mode-hint" class="inline-note">Выбор действует на все повторы босса. Если друзья бьют слишком быстро, увеличьте HP режимом боя. У короткого комбо могут быть другие награды.</p>
+          <div id="boss-damage-mode-list"></div>
+        </section>
+        <div id="boss-damage-preview" hidden></div>
+        <details class="boss-damage-help">
+          <summary>Как выбираются режимы и считаются награды</summary>
+          <p>«Авто» сравнивает обычные совместные режимы. Для Циклопа и Раисы задано «В одного», для Бандяка — «Блатной». Шайба, Бурят и Борзов начинают с «Авто». Для остальных учитываем режим с вкладки «Участники». Свои изменения здесь сохраняются отдельно для этого аккаунта.</p>
+          <p>Для комбо по умолчанию включено «Авто». Личный запрет на вкладке «Участники» можно изменить здесь. При равной выгоде предпочитаем короткую цепочку. В списке комбо указано число ударов и недостающих вещей. В режиме «В одного» друзья не бьют босса.</p>
+          <p>Время боя — медиана завершённых боёв за неделю с тем же боссом в том же режиме. Для комбо берём медиану недавних цепочек той же длины. Если таких нет, умножаем типичное время удара на длину цепочки. В следующем бою скорость ударов может измениться.</p>
+          <p>План предполагает победу в каждом бою. Оценка берёт средний бонус одной недостающей вещи из каждого списка наград за бой, победу и выполненное комбо. Повторные бои учитываются, пока в списке остаются вещи. Шансы выпадения неизвестны, поэтому реальная прибавка может отличаться.</p>
+          <p>В режиме «В одного» автодобивание может тратить ваши расходники даже при отключённом комбо. Его можно выключить на вкладке «Участники».</p>
+          <p>Дополнительные наколки и ключи зависят от личного урона. Для него берём урон готового комбо или полные HP при одиночном добивании. Введённый бюджет включает урон друзей.</p>
+          <p>Учитываем имеющиеся ключи и награды за предыдущие победы. На покупку ключей не рассчитываем. Если не хватает ключей, включите их источник на вкладке «Участники».</p>
+        </details>
+      </section>
+      <details id="boss-queue-settings" class="inline-settings boss-queue-settings">
                     <summary>Участники и правила автоформирования</summary>
                     <div class="inline-settings-body boss-auto-rules">
                       <div class="field boss-exclude-field" data-boss-auto-panel="participants">
@@ -511,8 +576,8 @@
                           </div>
                           <p id="boss-exclude-template-note" class="inline-note boss-exclude-template-note"></p>
                           <div class="boss-auto-participant-filters">
-                            <input id="boss-auto-participant-search" type="search" placeholder="Найти босса по имени" aria-label="Найти участника автоформирования">
-                            <select id="boss-auto-participant-category" aria-label="Категория участников"><option value="">Все категории</option><option value="1">Беспредельщики</option><option value="2">Надзиратели</option><option value="3">Рецидивисты</option></select>
+                            <input id="boss-auto-participant-search" type="search" placeholder="Имя или номер босса" aria-label="Найти участника автоформирования">
+                            <select id="boss-auto-participant-category" aria-label="Категория участников"><option value="">Все категории</option><option value="1">Беспредельщики</option><option value="2">Надзиратели</option><option value="3">Рецидивисты</option><option value="4">Засекречено</option></select>
                           </div>
                           <div id="boss-run-queue-exclude-list" class="boss-exclude-list"></div>
                         </details>
@@ -520,7 +585,7 @@
                       <div class="boss-auto-common-rules" data-boss-auto-panel="rules" hidden>
                       <fieldset class="boss-auto-rules-group">
                         <legend>Правила боя</legend>
-                        <label class="field boss-auto-rules-combo"><span>Комбо</span><select id="boss-auto-queue-combo-mode"><option value="">Авто · из сохранённых</option><option value="pacansky">Пацанский</option><option value="blotnoy">Блатной</option><option value="avtoritetny">Авторитетный</option><option value="vorovskoy">Воровской</option></select></label>
+                        <label class="field boss-auto-rules-combo"><span>Комбо</span><select id="boss-auto-queue-combo-mode"><option value="">Авто · из сохранённых</option></select></label>
                         <label class="toggle"><input id="boss-auto-queue-use-combo" type="checkbox" checked><span>Пробивать сохранённое комбо</span></label>
                         <label class="toggle"><input id="boss-auto-queue-kill-solo" type="checkbox" checked><span>Автоматически убивать «в одного»</span></label>
                         <button id="boss-auto-queue-apply-selected" class="action-button action-button-mini action-button-ghost" type="button" title="Заменить личные правила боя у выбранных участников">Применить к выбранным боссам</button>
@@ -542,7 +607,14 @@
                       </fieldset>
                       </div>
                     </div>
-                  </details></div><div class="boss-queue-editor-footer"><p id="boss-auto-build-status" class="boss-queue-build-status" role="status" aria-live="polite" hidden></p><button id="boss-run-auto-build" type="button" class="action-button">Сформировать и заменить очередь</button></div>
+                  </details></div><div class="boss-queue-editor-footer">
+                    <p class="boss-formation-summary inline-note" aria-live="polite">
+                      <span id="boss-auto-selection-count"></span><strong id="boss-auto-plan-count"></strong><strong id="boss-damage-count" hidden></strong>
+                    </p>
+                    <p id="boss-auto-build-status" class="boss-queue-build-status" role="status" aria-live="polite" hidden></p>
+                    <button id="boss-run-auto-build" type="button" class="action-button">Сформировать и заменить очередь</button>
+                    <button id="boss-damage-apply" type="button" class="action-button" hidden disabled>Заменить очередь по урону</button>
+                  </div>
   </dialog>
             <dialog id="boss-queue-presets-dialog" class="boss-queue-editor-dialog" aria-labelledby="boss-queue-presets-title">
     <div class="boss-queue-editor-head"><div><p class="card-kicker">ОЧЕРЕДЬ БОЁВ</p><h2 id="boss-queue-presets-title">Пресеты очереди</h2></div><button type="button" class="text-button boss-queue-editor-close" data-boss-queue-close aria-label="Закрыть">×</button></div>
@@ -573,13 +645,14 @@
                 <div>
                   <p class="card-kicker">КОЛЛЕКЦИЯ БОССОВ</p>
                   <h2>Каталог боссов</h2>
-                  <p class="card-subtitle">Награды, лимиты и доступность запуска. Нажмите на оценку рядом с комбо, чтобы увидеть награду, расход и чистый итог.</p>
+                  <p class="card-subtitle" id="boss-catalog-combo-status">Загружаем режимы комбо и сегодняшние последовательности.</p>
                 </div>
               </div>
               <div id="boss-collection-summary" class="stats-grid stats-grid-tight"></div>
               <div id="boss-queue-summary" class="stats-grid stats-grid-tight"></div>
               <details class="boss-combo-value-note"><summary>Как считается выгода комбо</summary><p>Из средней награды вычитаются потраченные на комбо оружие и рубли. Для сравнения чистое оружие оценивается по цене: яд 18 ₽, самопал 5 ₽, финка 4 ₽. Звезда отмечает три самых выгодных комбо. Первые обычные удары считаются готовыми.</p></details>
               <div class="boss-catalog-filter-controls">
+                <label class="field boss-catalog-query"><input id="boss-catalog-query" type="search" aria-label="Поиск по боссу или награде" placeholder="Имя, № или награда"></label>
                 <div
                   id="boss-catalog-category-nav"
                   class="collection-category-nav boss-catalog-category-nav"
@@ -591,14 +664,17 @@
                     <option value="startable">Доступные для атаки</option>
                     <option value="missing">Не собранные</option>
                     <option value="combo">Только с комбо</option>
+                    <option value="ready-combo">Есть комбо на сегодня</option>
+                    <option value="waiting-combo">Ждём комбо</option>
                   </select>
                 </label>
               </div>
+              <p class="inline-note">Имя выбирает босса для очереди. Награда раскрывает добычу и бонусы за урон. Нажмите на П, Б или А, чтобы открыть комбо. Зелёная буква означает, что удары готовы.</p>
               <div class="table-wrap">
                 <table class="compact-table boss-catalog-table">
                   <thead>
                     <tr>
-                      <th>Босс</th>
+                      <th>Босс и награда</th>
                       <th>Комбо</th>
                       <th>Коллекция</th>
                       <th>Нужно / источник</th>
@@ -639,11 +715,12 @@
                 <div>
                   <p class="card-kicker">ТЮРЬМА</p>
                   <h2>Автопроход</h2>
-                  <p class="card-subtitle">Выберите цель и включите автозапуск.</p>
+                  <p class="card-subtitle">Автопроход идёт по плану сверху вниз и останавливается в конце. Ручной шаг относится к выбранной цели.</p>
                 </div>
                 <div class="card-head-actions">
                   <div id="prison-automation-badge" class="badge badge-neutral">загрузка</div>
-                  <button id="prison-tick-btn" class="text-button" type="button">Проверить</button>
+                  <button id="prison-browse-btn" class="text-button" type="button">Найти зону</button>
+                  <button id="prison-tick-btn" class="text-button" type="button" title="Один запуск автоматики с сохранёнными настройками и очередью">Шаг автоматики</button>
                   <button id="prison-status-btn" class="text-button" type="button">Обновить</button>
                 </div>
               </div>
@@ -657,7 +734,7 @@
                   </select>
                 </label>
                 <label class="field prison-target-field-wide">
-                  <span>Цель по умолчанию</span>
+                  <span>Выбранная цель</span>
                   <select id="prison-select"></select>
                 </label>
                 <label id="prison-mode-field" class="field">
@@ -676,7 +753,7 @@
                 </label>
                 <label id="prison-queue-runs-field" class="field">
                   <span>Сколько ходок</span>
-                  <input id="prison-queue-runs" type="number" min="1" max="10000" value="1">
+                  <input id="prison-queue-runs" type="number" min="1" max="10000" required value="1">
                 </label>
               </div>
 
@@ -707,13 +784,13 @@
                 <div class="inline-settings-body">
                   <div class="field-grid">
                     <label class="field">
-                      <span>Запас энергии после старта</span>
+                      <span>Минимум энергии перед шагом</span>
                       <input id="prison-auto-min-energy" type="number" min="0" value="0">
                     </label>
                   </div>
                   <label class="toggle">
                     <input id="prison-use-podogrev" type="checkbox" checked>
-                    <span>Использовать доступный подогрев перед проходом</span>
+                    <span>Собирать подогрев по заданию Зарубы</span>
                   </label>
                   <div class="field-grid">
                     <label class="field">
@@ -730,20 +807,24 @@
                     <label class="field">
                       <span>Лимит мыла в сутки</span>
                       <input id="prison-soap-daily-limit" type="number" min="0" value="0">
+                      <small id="prison-soap-used"></small>
                     </label>
                     <label class="field">
                       <span>Лимит чифира в сутки</span>
                       <input id="prison-chefir-daily-limit" type="number" min="0" value="0">
+                      <small id="prison-chefir-used"></small>
                     </label>
                   </div>
                   <label class="toggle">
                     <input id="prison-allow-chefir" type="checkbox">
-                    <span>Разрешить тратить чифир</span>
+                    <span>Восстанавливать за чифир · <b id="prison-chefir-cost"></b></span>
                   </label>
                   <label class="toggle">
                     <input id="prison-allow-soap" type="checkbox">
-                    <span>Разрешить тратить мыло</span>
+                    <span>Восстанавливать за мыло · <b id="prison-soap-cost"></b></span>
                   </label>
+                  <p class="inline-note">Цена указана за полный запас энергии. Лимиты на расход действуют до полуночи по Москве. При нулевом лимите трат нет.</p>
+                  <p id="prison-refill-note" class="inline-note" role="status" hidden></p>
                 </div>
               </details>
 
@@ -751,15 +832,16 @@
 
               <div class="button-row">
                 <button id="prison-save-btn" class="action-button">Сохранить настройки</button>
-                <button id="prison-run-btn" class="action-button action-button-alt">Пройти сейчас</button>
+                <button id="prison-run-btn" class="action-button action-button-alt">Шаг по цели</button>
                 <button id="prison-dry-btn" class="action-button action-button-ghost">Предпросмотр</button>
               </div>
+              <p id="prison-action-result" class="inline-note" role="status" hidden></p>
             </div><div class="prison-plan"><div id="prison-automation-message" class="automation-status-message prison-automation-alert" role="status" hidden></div><div id="prison-automation-progress" class="prison-automation-progress" aria-live="polite"></div><section class="prison-queue-editor" aria-label="Очередь ходок">
                 <div class="card-head">
                   <div>
                     <p class="card-kicker">ОЧЕРЕДЬ</p>
                     <h3>План ходок</h3>
-                    <p class="card-subtitle">Первой выполняется верхняя ходка. Задания зарубы убираются после зачёта цели.</p>
+                    <p id="prison-plan-hint" class="card-subtitle">Добавляйте цели в очередь. Задания Зарубы уйдут после зачёта.</p>
                   </div>
                   <button id="prison-queue-add" class="text-button" type="button">Добавить в очередь</button>
                 </div>
@@ -775,7 +857,9 @@
                 <span class="section-kicker">ОБЩАК</span>
                 <div id="prison-business-summary" class="prison-profit-summary"></div>
                 <button id="prison-profit-collect-btn" class="text-button" type="button">Собрать</button>
-              </div><div id="prison-business-panel" class="prison-business-panel" hidden>
+              </div>
+              <p id="prison-profit-feedback" class="inline-note" role="status" hidden></p>
+              <div id="prison-business-panel" class="prison-business-panel" hidden>
                 <div class="card-head">
                   <div>
                     <p class="card-kicker">БИЗНЕСЫ</p>
@@ -787,6 +871,16 @@
                 <p id="prison-business-feedback" class="inline-note" role="status" aria-live="polite"></p>
               </div></section>
 
+            <details class="card full-span prison-parts" id="prison-parts">
+              <summary>Мобила и побег <span class="muted-copy" id="prison-parts-count">Детали за ходки</span></summary>
+              <div class="prison-parts-head">
+                <p class="muted-copy">Нажмите на недостающую деталь, чтобы выбрать зону и увидеть остаток ходок. План останется без изменений.</p>
+                <button class="text-button" type="button" id="prison-parts-refresh">Обновить детали</button>
+              </div>
+              <div id="prison-parts-list"></div>
+              <p id="prison-parts-message" role="status" class="inline-note" hidden></p>
+            </details>
+
             <section class="card full-span prison-collection-overview collapsible-card is-collapsed">
               <div class="card-head">
                 <div>
@@ -797,6 +891,26 @@
               <div id="prison-collection-summary" class="stats-grid prison-collection-summary"></div>
             </section>
 
+            <section id="prison-browser" class="card full-span" aria-label="Поиск зон">
+              <label class="field"><input id="prison-zone-search" type="search" aria-label="Поиск зоны" placeholder="Название или № зоны"></label>
+              <label class="field">
+                <select id="prison-zone-type" aria-label="Тип зоны">
+                  <option value="all">Все зоны</option>
+                  <option value="prison">Тюрьмы</option>
+                  <option value="master">Мастерские</option>
+                </select>
+              </label>
+              <label class="field">
+                <select id="prison-zone-status" aria-label="Доступ и сбор вещей">
+                  <option value="all">Любое состояние</option>
+                  <option value="open">Открытые</option>
+                  <option value="missing">Доступны с недостающими вещами</option>
+                  <option value="closed">Закрытые</option>
+                </select>
+              </label>
+              <button id="prison-zone-reset" class="text-button" type="button">Сбросить</button>
+              <span id="prison-zone-matches" class="muted-copy" role="status"></span>
+            </section>
             <section class="card full-span prison-zone-section">
               <div class="card-head">
                 <h2>Тюрьмы</h2>
@@ -810,6 +924,7 @@
                 <h2>Мастерские</h2>
                 <span id="prison-master-count" class="muted-copy"></span>
               </div>
+              <p id="prison-master-feedback" class="inline-note" role="status" hidden></p>
               <div id="prison-master-grid" class="prison-zone-grid"></div>
             </section>
 
@@ -818,75 +933,71 @@
 
         <section class="tab-panel" data-panel="zaruba">
           <div class="panel-grid zaruba-dashboard-layout">
-<section class="card full-span zaruba-task-card">
+            <section class="card full-span zaruba-task-card">
               <div class="card-head">
                 <div>
-                  <p class="card-kicker">ТЕКУЩИЕ ЗАДАНИЯ</p>
-                  <h2>Активная заруба</h2>
+                  <p class="card-kicker">ЗАРУБА</p>
+                  <h2 id="zaruba-heading">Загружаю задания…</h2>
+                </div>
+                <div class="card-head-actions">
+                  <span id="zaruba-updated" class="muted-copy"></span>
+                  <button id="zaruba-refresh-btn" class="text-button" type="button">Обновить</button>
                 </div>
               </div>
+              <p id="zaruba-connection" role="status" hidden></p>
               <div id="zaruba-active" class="zaruba-active-state"></div>
+              <button class="action-button" type="button" data-zaruba-action="claim" hidden disabled>Забрать награду</button>
+              <p id="zaruba-action-message" role="status" hidden></p>
+              <div id="zaruba-filter" class="objective-filters" role="group" aria-label="Состояние задания" hidden>
+                <button type="button" class="text-button" data-status="open" aria-pressed="true">Осталось <b></b></button>
+                <button type="button" class="text-button" data-status="blocked" aria-pressed="false">Есть препятствие <b></b></button>
+                <button type="button" class="text-button" data-status="done" aria-pressed="false">Готово <b></b></button>
+                <button type="button" class="text-button" data-status="all" aria-pressed="false">Все <b></b></button>
+              </div>
               <div id="zaruba-task" class="zaruba-task-state"></div>
               <div id="zaruba-boss-queue-status" class="automation-status-message" role="status"></div>
             </section>
             <section class="card full-span zaruba-overview-card">
               <div class="card-head">
                 <div>
-                  <p class="card-kicker">ЗАРУБЫ</p>
                   <h2>Прогресс и режим</h2>
-                  <p class="card-subtitle">Выберите режим для следующего запуска.</p>
+                  <p class="card-subtitle" id="zaruba-mode-hint">Нажмите на режим, чтобы выбрать его для следующей Зарубы.</p>
                 </div>
-                <div class="card-head-actions">
-                  <span id="zaruba-updated" class="muted-copy">обновляю…</span>
-                  <span id="zaruba-automation-badge" class="badge badge-neutral">выключена</span>
-                  <button id="zaruba-refresh-btn" class="text-button" type="button">Обновить</button>
-                </div>
+                <button id="zaruba-bags-link" class="text-button" type="button">Сумки и обмен руды ↗</button>
               </div>
               <div id="zaruba-summary" class="stats-grid"></div>
-              <div id="zaruba-modes" class="zaruba-mode-grid"></div>
-              <select id="zaruba-mode-select" class="sr-only" aria-label="Выбранный режим Зарубы"></select>
+              <div id="zaruba-modes" class="zaruba-mode-grid" role="group" aria-label="Режим следующей Зарубы"></div>
+              <select id="zaruba-mode-select" hidden aria-label="Выбранный режим Зарубы"></select>
               <div class="button-row zaruba-primary-actions zaruba-action-buttons">
-                <button class="action-button" type="button" data-zaruba-action="start">Начать зарубу</button>
-                <button class="action-button action-button-alt" type="button" data-zaruba-action="claim">Забрать награду</button>
-                <button id="zaruba-bags-link" class="action-button action-button-ghost" type="button">Сумки</button>
+                <button class="action-button" type="button" data-zaruba-action="start" hidden disabled>Начать зарубу</button>
               </div>
-
             </section>
-<section class="card full-span zaruba-automation-card"><div class="zaruba-rules-section">
+            <section class="card full-span zaruba-automation-card">
+              <div class="zaruba-rules-section">
                 <div class="zaruba-rules-head">
                   <div class="zaruba-automation-heading">
-                    <div class="zaruba-automation-icons" aria-hidden="true">
-                      <img src="/assets/game-icons/extracted/png-4x/patsanskaya-posylka-4x.png" alt="">
-                      <img src="/assets/game-icons/extracted/png-4x/blatnaya-posylka-4x.png" alt="">
-                      <img src="/assets/game-icons/extracted/png-4x/avtoritetnaya-posylka-4x.png" alt="">
-                    </div>
                     <div>
-                      <p class="card-kicker">АВТОМАТИКА</p>
                       <h3>Правила выполнения</h3>
-                      <p class="card-subtitle">Минимальный расход и повторная сверка после каждого шага.</p>
+                      <p class="card-subtitle" id="zaruba-policy-summary"></p>
                     </div>
                   </div>
                   <label class="toggle compact-toggle zaruba-main-toggle">
                     <input id="zaruba-auto-enabled" type="checkbox">
-                    <span>Автоматика</span>
+                    <span id="zaruba-automation-label">Автоматика</span>
                   </label>
                 </div>
-                <div class="automation-option-grid zaruba-rules-grid">
-                  <label class="toggle automation-option-card">
+                <div class="zaruba-rules-grid">
+                  <label class="toggle">
                     <input id="zaruba-auto-start" type="checkbox">
-                    <span><strong>Автозапуск</strong></span>
+                    <span>Автозапуск следующей Зарубы</span>
                   </label>
-                  <article class="automation-option-card automation-rule-card">
-                    <span><strong>Награды, Тюрьмы и мастера</strong><small>Забирает награды и добавляет задания в очередь</small></span>
-                  </article>
-                  <article class="automation-option-card automation-rule-card">
-                    <span><strong>Прибыль учитывается</strong><small>Лишняя энергия в очередь не попадёт</small></span>
-                  </article>
+                  <span id="zaruba-auto-hint" class="muted-copy"></span>
                 </div>
                 <details class="inline-settings zaruba-advanced-rules">
-                  <summary>Дополнительные настройки</summary>
+                  <summary>Задания, покупки и лимиты</summary>
                   <div class="inline-settings-body">
-                    <div class="field-grid">
+                    <div id="zaruba-policy-controls">
+                      <div class="field-grid">
                       <label class="field">
                         <span>Резервный мастер</span>
                         <select id="zaruba-intellect-master">
@@ -898,8 +1009,7 @@
                         <span>Резерв чифира</span>
                         <input id="zaruba-chefir-reserve" type="number" min="0" value="0">
                       </label>
-                    </div>
-                    <div id="zaruba-policy-controls">
+                      </div>
                       <div class="automation-option-grid">
                         <label class="toggle"><input type="checkbox" data-quest-setting="claimRewards" checked><span>Забирать награды</span></label>
                         <label class="toggle"><input type="checkbox" data-quest-setting="directTasks" checked><span>Прибыль, подогрев и взаимодействия</span></label>
@@ -912,8 +1022,8 @@
                         <label class="toggle"><input type="checkbox" data-quest-setting="wheelBuyTickets" checked><span>Покупать билеты Колеса</span></label>
                       </div>
                       <div class="field-grid">
-                        <label class="field"><span>Общий лимит рублей в сутки</span><input type="number" min="0" step="1" placeholder="Без лимита" data-quest-setting="rublesDailyLimit"><small>Катала, Колесо, спички и оружие для Зарубы. 0 — только бесплатные действия; пусто — без лимита.</small></label>
-                        <label class="field"><span>Не начинать Зарубы после уровня</span><input type="number" min="1" step="1" placeholder="Без ограничения" data-quest-setting="maxLevel"><small>Текущая Заруба завершается, награда забирается.</small></label>
+                        <label class="field"><span>Общий лимит рублей в сутки</span><input type="number" min="0" step="1" placeholder="Без лимита" data-quest-setting="rublesDailyLimit"><small>Катала, Колесо, спички и оружие для Зарубы. 0 — только бесплатные действия. Пустое поле снимает лимит.</small></label>
+                        <label class="field"><span>Остановить автозапуск на уровне</span><input type="number" min="1" step="1" placeholder="Без ограничения" data-quest-setting="maxLevel"><small>Текущая Заруба завершится. Награду можно забрать.</small></label>
                         <label class="field"><span>ID получателя нычек</span><input type="text" inputmode="numeric" pattern="[1-9][0-9]{0,19}" placeholder="Автовыбор" data-quest-setting="stashRecipientId"><small>Отправляются только дубликаты.</small></label>
                         <label class="field"><span>Позиция новых боссов</span><select data-quest-setting="bossInsertPosition"><option value="back">В конце очереди</option><option value="front">Перед ожидающими боссами</option></select></label>
                       </div>
@@ -922,8 +1032,7 @@
                       <div id="zaruba-boss-rules"></div>
                       <button id="zaruba-boss-rule-add" type="button" class="text-button">Добавить правило босса</button>
                     </div>
-                    <p class="inline-note">Автопропуски за мыло пока не поддерживаются.</p>
-                    <label class="toggle quest-disabled"><input id="zaruba-skip-soap" type="checkbox" disabled><span>Пропустить за мыло</span></label>
+                    <p class="inline-note">Пропуск за мыло доступен только вручную на карточке задания.</p>
                   </div>
                 </details>
                 <div class="zaruba-rules-footer">
@@ -931,7 +1040,9 @@
                   <div id="zaruba-last-action" class="automation-status-message" role="status"></div>
                 </div>
 
-              <details class="inline-settings"><summary>Последние действия</summary><div id="zaruba-history" class="zaruba-activity-list"></div></details></div></section>
+                <details class="inline-settings"><summary>Последние действия</summary><div id="zaruba-history" class="zaruba-activity-list"></div></details>
+              </div>
+            </section>
 
 
 
@@ -958,20 +1069,22 @@
             <section class="card full-span misc-monthly-card">
               <div class="card-head">
                 <div>
-                  <p class="card-kicker">ЕЖЕДНЕВНАЯ ДЕЛЮГА</p>
-                  <h2>Задание месяца</h2>
-                  <p class="card-subtitle">Категории заданий настраиваются отдельно. Боссы используют настройки своей очереди.</p>
+                  <p class="card-kicker">ЕЖЕДНЕВНЫЕ ЗАДАНИЯ</p>
+                  <h2>Делюги</h2>
                 </div>
                 <div class="misc-head-actions">
                   <label class="toggle compact-toggle">
                     <input id="misc-monthly-auto" type="checkbox" checked>
-                    <span>Автовыполнение дешёвых</span>
+                    <span id="monthly-auto-label">Автовыполнение</span>
                   </label>
-                  <button id="misc-monthly-run-btn" class="text-button" type="button">Проверить сейчас</button>
+                  <button id="misc-monthly-run-btn" class="text-button" type="button" title="Один шаг по сохранённым настройкам">Выполнить шаг</button>
+                  <button id="misc-monthly-refresh" class="text-button" type="button">Обновить</button>
                 </div>
               </div>
               <div id="misc-monthly-summary" class="stats-grid"></div>
               <div id="misc-monthly-today" class="misc-today-card"></div>
+              <p id="monthly-action-status" role="status" class="inline-note" hidden></p>
+              <div id="monthly-rewards" aria-label="Награды за выполненные дни" class="monthly-rewards" hidden></div>
               <details class="inline-settings">
                 <summary>Настройки выполнения Делюг</summary>
                 <div class="inline-settings-body" id="monthly-policy-controls">
@@ -984,7 +1097,7 @@
                     <label class="toggle"><input type="checkbox" data-quest-setting="queueBosses" checked><span>Добавлять босса в очередь</span></label>
                     <label class="toggle"><input type="checkbox" data-quest-setting="queueMasterSessions"><span>Полные занятия мастеров через очередь ходок</span></label>
                   </div>
-                  <p class="inline-note">Очередь использует настройки ходок. Без этой опции мастер выполняется по шагам. Выключение категории прекращает добавление новых задач; уже добавленные остаются в очереди.</p>
+                  <p class="inline-note">Для ходок и боссов действуют настройки их очередей. Мастер по умолчанию выполняется по шагам. Уже добавленные задачи остаются в очереди при отключении категории.</p>
                   <div class="field-grid">
                     <label class="field"><span>Мастер для интеллекта</span><select data-quest-setting="intellectMasterId" data-quest-number="true"></select></label>
                     <label class="field"><span>Тюрьма для авторитета</span><select data-quest-setting="authorityPrisonId" data-quest-number="true"></select></label>
@@ -994,6 +1107,12 @@
                   <p id="monthly-policy-status" class="inline-note" role="status"></p>
                 </div>
               </details>
+              <div id="monthly-filter" class="objective-filters" role="group" aria-label="Фильтр календаря" hidden>
+                <button type="button" class="text-button" data-status="upcoming" aria-pressed="true">Впереди <b></b></button>
+                <button type="button" class="text-button" data-status="missed" aria-pressed="false">Пропущено <b></b></button>
+                <button type="button" class="text-button" data-status="done" aria-pressed="false">Готово <b></b></button>
+                <button type="button" class="text-button" data-status="all" aria-pressed="false">Все дни <b></b></button>
+              </div>
               <div id="misc-monthly-calendar" class="misc-monthly-calendar"></div>
             </section>
           </div>
@@ -1011,12 +1130,35 @@
                 <div>
                   <p class="card-kicker">НЫЧКИ</p>
                   <h2>Впаривание нычек</h2>
-                  <p class="card-subtitle">Продайте готовые комплекты. Полученная награда появится здесь.</p>
+                  <p id="misc-stash-explanation" class="card-subtitle">Копии одного набора продаются вместе.</p>
                 </div>
-                <button id="misc-vparit-all-btn" class="action-button" type="button">Впарить всё</button>
+                <div class="misc-head-actions">
+                  <button id="misc-stash-refresh" type="button" class="text-button">Обновить</button>
+                  <button id="misc-vparit-all-btn" class="action-button" type="button">Впарить всё</button>
+                </div>
               </div>
               <div id="misc-stash-summary" class="stats-grid"></div>
               <div id="misc-vparit-status" class="misc-vparit-status" aria-live="polite"></div>
+              <details id="stash-gift" class="inline-settings">
+                <summary>Передать дубликаты <small id="stash-duplicates"></small></summary>
+                <div class="inline-settings-body">
+                  <p class="inline-note">Pbot оставит хотя бы одну нычку каждого вида. Сначала отдаст лишние, затем возьмёт из полных наборов. Получатель один на всю серию.</p>
+                  <form id="stash-gift-form" class="stash-gift-fields">
+                    <label class="field"><span>ID получателя</span><input id="stash-recipient" type="text" inputmode="numeric" pattern="[1-9][0-9]{0,19}" required autocomplete="off"></label>
+                    <label class="field"><span>Количество</span><input id="stash-quantity" type="number" value="1" min="1" max="100" step="1" required></label>
+                    <button id="stash-send-btn" class="action-button action-button-mini" type="submit">Передать</button>
+                  </form>
+                  <p class="inline-note" id="stash-gift-status" role="status" hidden></p>
+                </div>
+              </details>
+              <details id="stash-wishlist" class="inline-settings" hidden>
+                <summary>Список желаний <small id="stash-wishlist-summary"></small></summary>
+                <div class="inline-settings-body">
+                  <p class="inline-note">Добавьте недостающую нычку, чтобы другие игроки увидели её в вашем списке желаний.</p>
+                  <p class="inline-note" id="stash-wishlist-status" role="status" hidden></p>
+                  <div id="stash-wishlist-list"></div>
+                </div>
+              </details>
             </section>
           </div>
 
@@ -1031,9 +1173,9 @@
             <section class="card full-span bags-dashboard-card">
               <div class="card-head bags-dashboard-head">
                 <div>
-                  <p class="card-kicker">СУМКИ С ВЕЩАМИ</p>
+                  <p class="card-kicker">ВЕЩИ И НАГРАДЫ</p>
                   <h2>Сумки</h2>
-                  <p class="card-subtitle">Все балансы, прогресс комплектов и доступные открытия — на одном экране.</p>
+                  <p class="card-subtitle">Сумки за печатки, бригадные повязки и спички из мини-игр.</p>
                 </div>
                 <div class="card-head-actions">
                   <span id="bags-updated" class="muted-copy">Откройте раздел для загрузки</span>
@@ -1042,21 +1184,23 @@
               </div>
 
               <div id="bags-summary" class="bags-summary-strip"></div>
-              <div id="bags-last-reward" class="bags-last-reward" hidden></div>
+              <div id="bags-last-reward" class="bags-last-reward" role="status" hidden></div>
 
               <div class="bags-browser">
                 <div class="bags-toolbar">
                   <div id="bags-family-switch" class="bags-segmented-control" role="tablist" aria-label="Источник сумок">
                     <button type="button" class="is-active" role="tab" aria-selected="true" data-bags-family="zaruba">Зарубские</button>
                     <button type="button" role="tab" aria-selected="false" data-bags-family="brigade">Бригадные</button>
+                    <button type="button" role="tab" aria-selected="false" data-bags-family="games">Азартные активности</button>
                   </div>
-                  <div id="bags-zaruba-mode-switch" class="bags-mode-switch" aria-label="Тип зарубской сумки"></div>
+                  <div id="bags-mode-switch" class="bags-mode-switch" role="group" aria-label="Категория сумок"></div>
                 </div>
                 <div class="bags-list-heading">
                   <div>
                     <small>ВЫБРАННАЯ КАТЕГОРИЯ</small>
                     <strong id="bags-list-title">Зарубские сумки</strong>
                   </div>
+                  <label class="toggle compact-toggle"><input type="checkbox" id="bags-ready-only">Можно открыть</label>
                   <span id="bags-list-count" class="badge badge-neutral">0 сумок</span>
                 </div>
                 <div id="bags-list" class="bags-card-grid" aria-live="polite">
@@ -1078,68 +1222,86 @@
             <section class="card full-span loot-containers-hero">
               <div class="card-head">
                 <div>
-                  <p class="card-kicker">ДОБЫЧА БЕЗ ПОКУПКИ ВАЛЮТЫ</p>
                   <h2>Посылки и баулы</h2>
-                  <p class="card-subtitle">Посылка — за тушёнку. Баул выгоднее открывать на 25-м уровне.</p>
+                  <p class="card-subtitle">Содержимое посылки случайное. Все награды баула видны заранее.</p>
                 </div>
                 <button id="loot-containers-refresh" class="text-button" type="button">Обновить содержимое</button>
               </div>
               <div id="loot-containers-summary" class="stats-grid loot-containers-summary"></div>
-
-
+              <div class="vorkuta-inline">
+                <div>
+                  <strong>Ящики Воркуты · <span id="vorkuta-inline-count">—</span></strong>
+                  <span class="muted-copy" data-vorkuta-source>Награды за бои с боссами</span>
+                </div>
+                <button type="button" class="action-button action-button-ghost" data-open-vorkuta aria-haspopup="dialog">К ящикам</button>
+              </div>
               <div class="loot-container-grid">
                 <article class="loot-container-card is-parcel">
                   <div class="loot-container-card-head">
                     <div>
-                      <span class="loot-container-eyebrow">ПОСЫЛКА</span>
-                      <h3>Открывается за тушёнку</h3>
+                      <h3>Посылка</h3>
                     </div>
                     <span id="loot-parcel-badge" class="badge badge-neutral">загрузка</span>
                   </div>
-                  <p>Покажем всю выпавшую валюту, нычки и отдельно отметим, выпала ли шмотка.</p>
                   <div id="loot-parcel-status" class="loot-container-status"></div>
+                  <button id="loot-parcel-open" class="action-button" type="button" disabled>Открыть · 1 тушёнка</button>
+                  <p id="loot-parcel-feedback" class="inline-note" role="status" hidden></p>
                   <div id="loot-parcel-progress" class="loot-container-progress"></div>
                   <div id="loot-parcel-rewards" class="loot-parcel-result"></div>
-                  <button id="loot-parcel-open" class="action-button" type="button" disabled>Открыть · 1 тушёнка</button>
+                  <details class="inline-settings">
+                    <summary>Статистика посылок в Pbot</summary>
+                    <div class="inline-settings-body">
+                      <p class="inline-note">Учитываются только открытия этого аккаунта через Pbot. Счётчик гарантии выше приходит из игры.</p>
+                      <div id="loot-parcel-statistics" class="stats-grid loot-parcel-statistics"></div>
+                    </div>
+                  </details>
                 </article>
 
                 <article class="loot-container-card is-baul">
                   <div class="loot-container-card-head">
                     <div>
-                      <span class="loot-container-eyebrow">БАУЛ</span>
-                      <h3>Открывается за мыло</h3>
+                      <h3>Баул</h3>
                     </div>
                     <span id="loot-baul-badge" class="badge badge-neutral">загрузка</span>
                   </div>
                   <div id="loot-baul-status" class="loot-container-status"></div>
-                  <div id="loot-baul-rewards" class="loot-reward-groups"></div>
                   <label id="loot-baul-early-wrap" class="toggle compact-toggle loot-baul-early" hidden>
                     <input id="loot-baul-allow-early" type="checkbox">
-                    <span>Разрешить открыть до 25-го уровня</span>
+                    <span>Открыть до максимального уровня</span>
                   </label>
                   <button id="loot-baul-open" class="action-button" type="button" disabled>Открыть · 20 мыла</button>
+                  <p id="loot-baul-feedback" class="inline-note" role="status" hidden></p>
+                  <div id="loot-baul-rewards" class="loot-reward-groups"></div>
                 </article>
-              </div><details class="inline-settings"><summary>Статистика открытий посылок</summary><div id="loot-parcel-statistics" class="stats-grid loot-parcel-statistics"></div></details>
+              </div>
               <details class="inline-settings baul-automation-settings">
-                <summary>Безопасная автоматика баула</summary>
-                <div class="inline-settings-body">
+                <summary>Автооткрытие баула <span id="baul-auto-indicator"></span></summary>
+                <div id="baul-auto-controls" class="inline-settings-body">
+                  <label class="toggle"><input id="baul-auto-enabled" type="checkbox"><span>Автоматически открывать за мыло</span></label>
                   <div class="field-grid">
                     <label class="field">
+                      <span>Когда открывать</span>
+                      <select id="baul-auto-mode">
+                        <option value="max">На максимальном уровне</option>
+                        <option value="fixed">Начиная с уровня</option>
+                      </select>
+                    </label>
+                    <label class="field" id="baul-auto-level-field" hidden>
                       <span>Минимальный уровень</span>
-                      <input id="baul-auto-min-level" type="number" min="1" max="25" value="25">
+                      <input id="baul-auto-min-level" type="number" min="1" step="1">
                     </label>
                     <label class="field">
                       <span>Лимит мыла в сутки</span>
                       <input id="baul-auto-soap-limit" type="number" min="0" value="0">
                     </label>
                   </div>
-                  <label class="toggle"><input id="baul-auto-enabled" type="checkbox"><span>Включить автоматику</span></label>
                   <label class="toggle"><input id="baul-auto-require-wearable" type="checkbox"><span>Ждать наколку</span></label>
-                  <label class="toggle"><input id="baul-auto-allow-soap" type="checkbox"><span>Разрешить тратить мыло в пределах лимита</span></label>
+                  <p id="baul-auto-estimate" class="inline-note"></p>
                   <div class="button-row compact-actions">
-                    <button id="baul-auto-save" class="action-button" type="button">Сохранить</button>
+                    <button id="baul-auto-save" class="action-button" type="button" disabled>Сохранить</button>
+                    <button id="baul-auto-reset" class="text-button" type="button" hidden>Отменить правки</button>
                   </div>
-                  <p id="baul-auto-status" class="inline-note">Автоматика выключена.</p>
+                  <p id="baul-auto-status" class="inline-note" role="status">Загружаем настройки…</p>
                 </div>
               </details>
             </section>
@@ -1159,12 +1321,21 @@
                 <div>
                   <p class="card-kicker">ПОЛНЫЙ КАТАЛОГ</p>
                   <h2>Коллекция вещей</h2>
-                  <p class="card-subtitle">Одежда и наколки из всех 42 зон. Сначала — предметы с уроном и энергией; чисто визуальные комплекты сложены в отдельные папки.</p>
+                  <p class="card-subtitle">Одежда и наколки из всех зон. Предметы с бонусами идут первыми. Комплекты для внешнего вида собраны отдельно.</p>
                 </div>
                 <div class="collection-head-actions">
                   <span id="wearable-collection-updated" class="muted-copy"></span>
-                  <button id="wearable-collection-refresh" class="text-button" type="button">Обновить каталог</button>
+                  <button id="wearable-collection-inventory" class="text-button" type="button" title="Проверить полученные вещи по сохранённому каталогу">Обновить инвентарь</button>
+                  <button id="wearable-collection-refresh" class="text-button" type="button" title="Заново загрузить все зоны одежды и наколок">Обновить каталог</button>
                 </div>
+              </div>
+              <div class="beard-row">
+                <img width="38" height="38" src="/assets/resources/beard.svg" alt="">
+                <div>
+                  <strong id="beard-value">Борода</strong>
+                  <span class="muted-copy" id="beard-since">Загружаем профиль…</span>
+                </div>
+                <button class="action-button action-button-ghost" type="button" id="beard-open" data-open-beard aria-haspopup="dialog" disabled>Побриться</button>
               </div>
               <div id="wearable-collection-summary" class="stats-grid wearable-collection-summary"></div>
               <div class="collection-kind-switch" role="tablist" aria-label="Тип предметов">
@@ -1174,6 +1345,16 @@
               </div>
               <details class="inline-settings"><summary>Прогресс коллекции по бонусам</summary><div id="wearable-collection-matrix" class="collection-bonus-matrix"></div></details>
               <div id="wearable-collection-specials" class="wearable-special-grid"></div>
+              <details id="collection-cameras" class="inline-settings">
+                <summary id="collection-cameras-title">Оформление камеры</summary>
+                <div class="inline-settings-body">
+                  <div class="camera-toolbar">
+                    <input type="search" id="collection-cameras-search" autocomplete="off" placeholder="Поиск по номеру или источнику" aria-label="Поиск камер">
+                    <label class="toggle compact-toggle"><input type="checkbox" id="collection-cameras-missing"><span>Только недостающие</span></label>
+                  </div>
+                  <div id="collection-cameras-list" class="camera-gallery"></div>
+                </div>
+              </details>
             </section>
 
             <section class="card full-span wearable-collection-browser">
@@ -1191,6 +1372,9 @@
                     <option value="gunshot">Самопал</option>
                     <option value="knife">Финка</option>
                     <option value="maxEnergy">Энергия</option>
+                    <option value="biceps">Бицуха</option>
+                    <option value="comboSaveChance">Сохранение комбо</option>
+                    <option value="bossAttackLimit">Лимит атак на боссов</option>
                     <option value="other">Другие бонусы</option>
                     <option value="visual">Только внешний вид</option>
                   </select>
@@ -1206,6 +1390,10 @@
                 </label>
               </div>
               <div id="wearable-collection-category-nav" class="collection-category-nav" aria-label="Фильтр по источникам"></div>
+              <div class="collection-results-line">
+                <span id="wearable-collection-count" class="muted-copy" role="status"></span>
+                <button id="wearable-collection-reset" class="text-button" type="button" disabled>Сбросить фильтры</button>
+              </div>
               <div id="wearable-collection-status" class="collection-loading-state" aria-live="polite">Открой раздел, чтобы загрузить каталог.</div>
               <div id="wearable-collection-categories" class="wearable-category-list"></div>
             </section>
@@ -1222,10 +1410,9 @@
             <section class="card full-span misc-games-card">
               <div class="card-head">
                 <div>
-                  <p class="card-kicker">МИНИ-ИГРЫ</p>
                   <h2>Азартные активности</h2>
-                  <p class="card-subtitle">Платные действия показывают цену и требуют подтверждения.</p>
                 </div>
+                <button class="text-button" type="button" id="mini-games-refresh">Обновить игры</button>
               </div>
               <div id="misc-games-grid" class="misc-games-grid"></div>
             </section>
@@ -1239,7 +1426,51 @@
             aria-label="События"
             hidden
           >
-          <details id="lets-cook-details" class="event-details">
+          <section class="card" id="season">
+            <div class="card-head">
+              <h2>Расписание и предложения</h2>
+              <p class="muted-copy" id="season-status" role="status">Проверяю расписание…</p>
+              <button type="button" class="text-button" id="season-refresh">Обновить</button>
+            </div>
+            <section id="friday-merchant" aria-labelledby="merchant-title">
+              <div class="merchant-heading">
+                <svg aria-hidden="true" viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M3 7h17l-4-4M21 17H4l4 4"/>
+                </svg>
+                <div>
+                  <h3 id="merchant-title">Меняла</h3>
+                  <p id="merchant-info">Проверяю, когда приедет Меняла…</p>
+                </div>
+                <div id="merchant-time"></div>
+              </div>
+              <p id="merchant-message" role="status" hidden></p>
+              <div id="merchant-body"></div>
+            </section>
+            <p id="offer-message" role="status" hidden></p>
+            <div id="event-offers"></div>
+            <div id="season-list"></div>
+          </section>
+          <details id="pobeg" class="event-details" open>
+            <summary class="event-details-summary">
+              <div class="event-brief-title"><span>Побег</span><b id="pobeg-phase" class="badge badge-neutral">загрузка</b></div>
+              <div id="pobeg-brief" class="event-brief-metrics"></div>
+              <span class="event-expand-chevron" aria-hidden="true">⌄</span>
+            </summary>
+            <div class="card event-details-content">
+              <div class="pb-tools">
+                <div class="pb-nav" role="group" aria-label="Разделы побега" id="pobeg-nav">
+                  <button type="button" data-pb-tab="route" aria-pressed="true">Побег</button>
+                  <button type="button" data-pb-tab="heroes" aria-pressed="false">Бойцы</button>
+                  <button type="button" data-pb-tab="store" aria-pressed="false">Обмен ресурсов</button>
+                  <button type="button" data-pb-tab="top" aria-pressed="false">Рекорды</button>
+                </div>
+                <button type="button" id="pobeg-refresh" class="text-button">Обновить</button>
+              </div>
+              <p id="pobeg-status" role="status" hidden></p>
+              <div id="pobeg-body"></div>
+            </div>
+          </details>
+          <details id="lets-cook-details" class="event-details" data-phase="loading">
             <summary class="event-details-summary">
               <div class="event-brief-title">
                 <span>Пора варить</span>
@@ -1257,7 +1488,7 @@
             <section class="card full-span event-hero-card">
               <div class="card-head">
                 <div>
-                  <p class="card-kicker">АКТИВНОЕ СОБЫТИЕ</p>
+                  <p class="card-kicker">СОБЫТИЕ</p>
                   <h2>Пора варить</h2>
                   <p class="card-subtitle">Бесплатные бодряки используются всегда. Мыло тратится только после отдельного включения и подтверждения.</p>
                 </div>
@@ -1320,7 +1551,7 @@
                   <input id="lets-cook-interval" type="number" min="15" max="600" value="60">
                 </label>
                 <label class="field">
-                  <span>Действий за тик</span>
+                  <span>Действий за проверку</span>
                   <input id="lets-cook-actions" type="number" min="1" max="50" value="20">
                 </label>
               </div>
@@ -1339,8 +1570,9 @@
               </div>
               <div class="button-row compact-actions">
                 <button id="lets-cook-save-btn" class="action-button" type="button">Применить</button>
-                <button id="lets-cook-tick-btn" class="text-button" type="button">Запустить тик</button>
+                <button id="lets-cook-tick-btn" class="text-button" type="button">Выполнить один шаг</button>
               </div>
+              <p class="inline-note" id="lets-cook-notice" hidden role="status"></p>
             </section>
 
             <section class="card event-rules-card collapsible-card is-collapsed">
@@ -1362,187 +1594,423 @@
             </section>
             </div>
           </details>
+          <section class="card shodnyak" id="shodnyak">
+            <div class="card-head">
+              <div><h2>Сходняк</h2><p id="shodnyak-phase" class="card-subtitle">Проверяем событие бригады…</p></div>
+              <button type="button" class="text-button" id="shodnyak-refresh">Обновить</button>
+            </div>
+            <details id="shodnyak-bonuses">
+              <summary>Усиления по местам</summary>
+              <div id="shodnyak-bonus-list"></div>
+            </details>
+            <p class="inline-note" id="shodnyak-status" role="status"></p>
+            <div id="shodnyak-content"></div>
+          </section>
           </div>
         </section>
 
         <section class="tab-panel" data-panel="friends">
-          <div id="friends-section-menu" class="section-nav" role="tablist" aria-label="Разделы вкладки «Друзья»">
-
-            <button class="tab-dropdown-item is-active" type="button" role="menuitem" data-friends-section="friends" aria-current="page">Друзья</button>
-<button class="tab-dropdown-item" type="button" role="menuitem" data-friends-section="damage">Статистика урона</button>
-          </div>
-          <div class="panel-grid friends-dashboard-layout">
-            <section class="card full-span friends-overview-card friends-section-panel" data-friends-section="friends">
-              <div class="card-head">
-                <div>
-                  <p class="card-kicker">ДРУЗЬЯ</p>
-                  <h2>Обзор</h2>
-                  <p class="card-subtitle">Текущий список друзей и готовность к массовым действиям.</p>
-                </div>
-                <button id="friends-summary-refresh-btn" class="text-button" type="button">Обновить</button>
+          <div class="friends-dashboard-layout friends-section-panel" data-friends-section="friends">
+            <section class="friends-overview-card">
+              <div id="friends-action-summary" class="friends-nav" role="group" aria-label="Работа с друзьями">
+                <button type="button" data-friend-view="friends" aria-pressed="true">Мои друзья <b data-friend-count="friendsTotal">—</b></button>
+                <button type="button" data-friend-view="requests" aria-pressed="false">Заявки <b data-friend-count="incomingTotal">—</b></button>
+                <button type="button" data-friend-view="search" aria-pressed="false">Найти друзей</button>
+                <button type="button" data-friend-view="heat" aria-pressed="false">Подогрев</button>
+                <button type="button" data-friend-view="cleanup" aria-pressed="false">Чистка</button>
+                <button type="button" data-friend-view="action" aria-pressed="false">Действия</button>
               </div>
-              <div id="friends-action-summary" class="stats-grid friends-summary"></div>
+              <div class="friends-auto-state" id="friends-auto-state" hidden>
+                <span>Автоприём включён · каждую минуту</span>
+                <button class="text-button" type="button" id="friends-auto-stop">Выключить</button>
+              </div>
+              <div id="friends-objective" class="friends-auto-state" hidden>
+                <span id="friends-objective-label"></span>
+                <button class="text-button" type="button" id="friends-objective-back" data-friend-operation>К заданию</button>
+              </div>
               <div id="friends-batch-progress" class="friends-batch-progress" data-friends-batch-progress aria-live="polite"></div>
             </section>
 
-            <section class="card control-card friends-action-card friends-section-panel" data-friends-section="friends">
-              <div class="card-head">
-                <div>
-                  <p class="card-kicker">ВЗАИМОДЕЙСТВИЯ</p>
-                  <h2>Быстрое действие</h2>
-                  <p class="card-subtitle">Выберите действие и количество игроков из топ-10 000 по недельному урону.</p>
-                </div>
-              </div>
-
-              <div class="field-grid friends-primary-fields">
-                <label class="field">
-                  <span>Действие</span>
+            <section class="card friends-action-card" hidden>
+              <div class="card-head"><h2>Действия с друзьями</h2></div>
+              <div class="friend-rule-grid">
+                <label class="field"><span>Действие</span>
                   <select id="friends-action-type">
-                    <option value="UpgradeBiceps">Прокачать бицепс</option>
-                    <option value="Fight">Подраться</option>
+                    <option value="UpgradeBiceps">Качнуть бицуху</option>
+                    <option value="Fight">Наехать</option>
                     <option value="Harknut">Харкнуть</option>
                     <option value="TossDroj">Подкинуть дрожжи</option>
                   </select>
                 </label>
-                <label class="field">
-                  <span>Количество игроков</span>
-                  <input id="friends-action-count" type="number" min="1" value="100">
-                </label>
+                <label class="field"><span>Число друзей</span><input id="friends-action-count" type="number" min="1" value="100" required></label>
+                <label class="field"><span>Пауза, мс</span><input id="friends-action-delay" type="number" min="0" value="0"></label>
+                <button id="friends-action-btn" type="button" data-friend-operation class="action-button">Подобрать друзей</button>
               </div>
-              <p id="friends-action-note" class="inline-note">Выберите действие, чтобы увидеть правила выбора целей и повторов.</p>
+              <p id="friends-action-note" class="inline-note"></p>
+              <p class="inline-note">Бот подберёт друзей по авторитету. В списке перед выполнением можно снять лишние отметки.</p>
+            </section>
 
-              <details class="inline-settings">
-                <summary>Скорость выполнения</summary>
+            <section class="card" id="friends-heat" hidden>
+              <div class="friend-heat-groups">
+                <div>
+                  <div class="friends-heat-head"><h2>Получить подогрев</h2>
+                    <button class="text-button" type="button" id="friends-heat-reload">Обновить</button>
+                  </div>
+                  <p class="inline-note" id="friends-heat-info">Проверяем доступные подогревы…</p>
+                  <div class="friends-heat-row">
+                    <label class="field"><span>Подарков</span><input id="friends-heat-count" type="number" min="1" value="1" aria-describedby="friends-heat-info friends-heat-estimate" required></label>
+                    <button type="button" class="text-button" id="friends-heat-max" disabled>Максимум</button>
+                    <button type="button" class="action-button" id="friends-heat-collect" disabled>Забрать</button>
+                  </div>
+                  <p class="inline-note" id="friends-heat-estimate" aria-live="polite" hidden></p>
+                </div>
+                <div>
+                  <h2>Отправить друзьям</h2>
+                  <p class="inline-note" id="friends-heat-recipients">Отметьте получателей в списке ниже или отправьте всем.</p>
+                  <div class="friends-heat-row">
+                    <label class="field"><span>Энергия каждому</span><select id="friends-heat-type" disabled></select></label>
+                    <button class="action-button" type="button" id="friends-heat-selected" disabled>Отмеченным</button>
+                    <button class="text-button" type="button" id="friends-heat-all" disabled>Всем друзьям</button>
+                  </div>
+                </div>
+              </div>
+              <p class="inline-note" role="status" id="friends-heat-result"></p>
+            </section>
+
+            <section class="card friends-maintenance-card" hidden>
+              <div id="friends-cleanup-rules" hidden>
+                <h2>Чистка друзей</h2>
+                <p class="inline-note" id="friends-cleanup-description">Если заданы оба порога, проверяем таланты. Для друзей без данных о талантах используем авторитет. Личные дела при этом не открываем.</p>
+                <div class="friend-rule-grid">
+                  <label class="field"><span>Таланты ниже</span><input id="friends-cleanup-talents" type="number" min="1" placeholder="Без порога" aria-describedby="friends-cleanup-description"></label>
+                  <label class="field"><span>Авторитет ниже</span><input id="friends-cleanup-authority" type="number" min="1" placeholder="Без порога" aria-describedby="friends-cleanup-description"></label>
+                  <label class="field" id="friends-cleanup-weekly" hidden><span>Урон за неделю ниже</span><input id="friends-cleanup-damage" type="number" min="1" placeholder="Только топ-100" aria-describedby="friends-cleanup-coverage" disabled></label>
+                  <label class="field"><span>Показать до</span><input id="friends-cleanup-max" type="number" min="1" value="50" required></label>
+                  <button id="friends-cleanup-preview-btn" class="action-button" type="button" data-friend-operation>Показать кандидатов</button>
+                </div>
+                <div class="friends-cleanup-extra">
+                  <button type="button" id="friends-cleanup-toggle" class="text-button" aria-expanded="false" aria-controls="friends-cleanup-weekly">+ Условие по урону</button>
+                  <span id="friends-cleanup-coverage" class="inline-note" aria-live="polite"></span>
+                </div>
+                <details class="inline-settings">
+                  <summary>Проверка данных и пауза</summary>
+                  <div class="inline-settings-body">
+                    <div class="friends-auto-controls">
+                      <label class="field"><span>Пауза, мс</span><input id="friends-cleanup-delay" type="number" min="600" value="600"></label>
+                      <label class="toggle" hidden><input id="friends-force-refresh" disabled type="checkbox"><span>Заново запросить личные дела</span></label>
+                    </div>
+                    <p class="inline-note">Сначала проверяем друзей с низким авторитетом. Перед удалением сверяем выбранных с игрой. Если задан порог талантов без авторитета, перепроверяем низкие значения старше пяти минут.</p>
+                  </div>
+                </details>
+              </div>
+            </section>
+
+            <section class="card friends-plan">
+              <div id="friends-operation-result" role="status" aria-live="polite" tabindex="-1" hidden></div>
+            </section>
+
+            <section id="friends-catalog" class="card">
+              <div class="card-head">
+                <div class="friend-list-title">
+                  <h2 id="friends-catalog-title">Мои друзья</h2>
+                  <div class="friend-subnav" id="friends-requests-nav" role="group" aria-label="Заявки" hidden>
+                    <button type="button" data-directory="incoming">Входящие</button>
+                    <button type="button" data-directory="sent">Отправленные <b data-friend-count="sentTotal">—</b></button>
+                  </div>
+                  <div class="friend-subnav" id="friends-search-nav" role="group" aria-label="Поиск игроков" hidden>
+                    <button type="button" data-directory="new">Кого пригласить</button>
+                    <button type="button" data-directory="ids">По ID</button>
+                    <button type="button" data-directory="all">Весь каталог</button>
+                  </div>
+                  <p id="player-directory-note" class="card-subtitle" aria-live="polite">Загрузка списка…</p>
+                </div>
+                <div class="friend-refresh-actions">
+                  <button id="friends-refresh-players" type="button" class="text-button" data-friend-operation disabled>Прочитать таланты</button>
+                  <details id="friend-refresh" class="friend-dropdown">
+                    <summary aria-label="Обновить данные" title="Обновить данные"><span>Обновить данные</span></summary>
+                    <div id="friend-refresh-menu">
+                      <button id="player-directory-refresh" class="text-button" type="button">Список, заявки и топ урона</button>
+                      <button id="friends-collect-btn" class="text-button" type="button" data-friend-operation>Ники и авторитет всех друзей</button>
+                    </div>
+                  </details>
+                </div>
+              </div>
+              <section id="friends-search-panel" aria-labelledby="friends-search-title" hidden>
+                <div class="friend-search-heading">
+                  <div>
+                    <h3 id="friends-search-title">Соберите свой каталог</h3>
+                    <p>Берём игроков из рейтингов, бригад и событий игры. Сохраняем на этом компьютере без дублей и отправки заявок.</p>
+                  </div>
+                  <button type="button" class="action-button" id="friends-search-start" data-friend-list="main" data-friend-operation>Собрать из игры</button>
+                </div>
+                <p id="friends-search-result" role="status" aria-live="polite"></p>
+                <div class="friend-list-info">
+                  <details id="friends-sources" class="friend-data-guide">
+                    <summary id="friends-source-title">Откуда берутся игроки</summary>
+                    <div class="friend-source-row">
+                      <div><strong>Рейтинги</strong>
+                        <p>Топы авторитета, недельного урона и достижений — до 100 игроков в каждом. Ещё берём лидеров дня и ночи в тюрьмах.</p>
+                        <div data-friend-list-report="ratings"></div>
+                      </div>
+                      <button type="button" class="text-button" data-friend-list="ratings" data-friend-operation aria-label="Собрать только рейтинги">Собрать</button>
+                    </div>
+                    <div class="friend-source-row">
+                      <div><strong>Бригады</strong>
+                        <p>Ваша бригада, до 5 бригад из открытого набора и до 5 из топа «Сходняка». В следующий раз начнём с тех, кого давно не проверяли.</p>
+                        <div data-friend-list-report="guilds"></div>
+                      </div>
+                      <button type="button" class="text-button" data-friend-list="guilds" data-friend-operation aria-label="Собрать только составы бригад">Собрать</button>
+                    </div>
+                    <div class="friend-source-row">
+                      <div><strong>События</strong>
+                        <p>Топ «Побега», участники и рейтинг события «Пора варить». Между событиями списки могут быть пустыми.</p>
+                        <div data-friend-list-report="events"></div>
+                      </div>
+                      <button type="button" class="text-button" data-friend-list="events" data-friend-operation aria-label="Собрать только участников событий">Собрать</button>
+                    </div>
+                    <div class="friend-source-row">
+                      <div><strong>Боссы и призы · отдельно</strong>
+                        <p>Последние победители боссов, получатели джекпота и ключей, лидер первого мастера. Игра иногда сообщает только ID.</p>
+                        <div data-friend-list-report="extra"></div>
+                      </div>
+                      <button type="button" class="text-button" data-friend-list="extra" data-friend-operation aria-label="Собрать победителей боссов и получателей призов">Собрать</button>
+                    </div>
+                    <p class="inline-note" id="friends-source-help">Основная кнопка проверяет первые три списка. Здесь можно собрать любой из них отдельно. Личные дела при сборе не открываем.</p>
+                  </details>
+                  <details id="friends-discovery" class="friend-data-guide">
+                    <summary id="friends-discovery-title">Автосбор игроков</summary>
+                    <p>Пока работает сервер Pbot, активный аккаунт проверяет все списки, включая боссов, друзей и заявки. Добавляет только новые ID, без чтения личных дел и отправки заявок.</p>
+                    <div class="friends-auto-controls">
+                      <label class="field"><span>Как часто собирать</span>
+                        <select id="friends-discovery-period" disabled>
+                          <option value="0">Выключен</option>
+                          <option value="60">Каждый час</option>
+                          <option value="360">Каждые 6 часов</option>
+                          <option value="720">Каждые 12 часов</option>
+                          <option value="1440">Раз в сутки</option>
+                          <option value="custom">Свой интервал</option>
+                        </select>
+                      </label>
+                      <label class="field" id="friends-discovery-custom" hidden><span>Минут между сборами</span><input id="friends-discovery-interval" type="number" min="5" max="10080" step="1" value="360" required disabled></label>
+                      <button type="button" id="friends-discovery-save" class="action-button" disabled>Сохранить</button>
+                    </div>
+                    <p class="inline-note" id="friends-discovery-status" role="status"></p>
+                  </details>
+                </div>
+              </section>
+              <div class="friend-list-info">
+              <details id="friends-request-rules" class="inline-settings">
+                <summary>Выбор по условиям и автоприём</summary>
                 <div class="inline-settings-body">
-                  <label class="field">
-                    <span>Дополнительная задержка, мс</span>
-                    <input id="friends-action-delay" type="number" min="0" value="0">
-                  </label>
-                  <p class="inline-note">Без дополнительной задержки одновременно выполняются до 3 запросов. Общий интервал API сохраняется; при задержке запросы идут по одному.</p>
+                  <div class="friend-rule-grid">
+                    <label class="field"><span>Таланты от</span><input id="friends-min-talents" type="number" min="0" placeholder="Без порога"></label>
+                    <label class="field"><span>Урон за неделю от</span><input id="friends-min-weekly-damage" type="number" min="0" placeholder="Без порога"></label>
+                    <label class="field"><span>Сколько выбрать</span><input id="friends-accept-max" type="number" min="1" value="50" required></label>
+                    <button id="friends-accept-preview-btn" class="action-button" type="button" data-friend-operation>Отметить подходящие</button>
+                  </div>
+                  <p class="inline-note" id="friends-request-rules-help">Отметим в списке до 500 подходящих заявок из всех входящих. При нехватке данных пропустим игрока. Для приёма нажмите «Принять».</p>
+                  <p class="inline-note" id="friends-request-manual-help" hidden>Заявки уже отмечены. Для нового отбора нажмите «Снять выбор».</p>
+                  <div class="friends-auto-controls">
+                    <label class="field"><span>Пауза, мс</span><input id="friends-maintenance-delay" type="number" min="0" value="600"></label>
+                    <label class="toggle"><input id="friends-auto-accept" type="checkbox"><span>Автоприём и отказы каждую минуту, пока открыт Pbot в браузере</span></label>
+                  </div>
                 </div>
               </details>
-
-              <button id="friends-action-btn" class="action-button friends-primary-action">Выполнить действие</button>
-            </section>
-
-            <section class="card control-card friends-discovery-card friends-section-panel" data-friends-section="friends">
-              <div class="card-head">
-                <div>
-                  <p class="card-kicker">ПОПОЛНЕНИЕ</p>
-                  <h2>Новые друзья</h2>
-                  <p class="card-subtitle">Найдите игроков в выбранных источниках и отправьте приглашения.</p>
-                </div>
-              </div>
-
-              <div class="field-grid friends-primary-fields">
-                <label class="field">
-                  <span>ID из каждого источника</span>
-                  <input id="friends-collect-limit" type="number" min="1" value="100">
-                </label>
-                <label class="field">
-                  <span>Размер пачки приглашений</span>
-                  <input id="friends-invite-max" type="number" min="1" value="50">
-                </label>
-              </div>
-              <div class="source-picks" id="friends-source-picks"></div>
-
-              <div class="toggle-row">
-                <label class="toggle">
-                  <input id="friends-exclude-self" type="checkbox" checked>
-                  <span>Исключить себя</span>
-                </label>
-
-              </div>
-
-
-
-              <details class="inline-settings">
-                <summary>Дополнительные настройки</summary>
-                <div class="inline-settings-body">
-                  <label class="field">
-                    <span>Дополнительная задержка, мс</span>
-                    <input id="friends-invite-delay" type="number" min="0" value="0">
-                  </label>
-                  <label class="toggle">
-                    <input id="friends-reset-progress" type="checkbox">
-                    <span>Начать список приглашений заново</span>
-                  </label>
-                </div>
+              <details class="friend-data-guide" id="friends-directory-guide">
+                <summary id="friends-directory-title">Откуда данные</summary>
+                <dl id="friends-directory-breakdown" aria-label="Кто исключён из списка приглашений" hidden></dl>
+                <p id="friends-directory-help" class="inline-note"></p>
+                <p>Таланты из заявок сохраняются у игрока. «Прочитать таланты» заполнит пропуски на всех страницах с учётом фильтров. Если отметить игроков, кнопка сработает только для них. При чтении личного дела вместе с талантами сохраняем достижения.</p>
+                <p id="friends-damage-help"></p>
               </details>
 
-              <div class="button-row">
-                <button id="friends-collect-btn" class="action-button">Найти игроков</button>
-                <button id="friends-invite-btn" class="action-button action-button-alt">Пригласить</button>
+              <details id="friends-achievements" class="friend-data-guide">
+                <summary id="friends-achievements-title">Достижения</summary>
+                <div class="friend-achievement-key" id="friends-achievement-key"></div>
+                <p>Знак ≥ показывает наибольший открытый порог за всё время. Точный урон за неделю и текущие запасы по нему определить нельзя. Нажмите на значки под ником, чтобы увидеть полные числа.</p>
+                <div class="friends-auto-controls">
+                  <label class="field"><span>За запуск</span>
+                    <select id="friends-achievement-limit" data-friend-operation>
+                      <option value="50">До 50</option><option value="100">До 100</option><option value="500">До 500</option>
+                      <option value="1000">До 1 000</option><option value="">Все пропуски</option>
+                    </select>
+                  </label>
+                  <label class="field"><span>Интервал</span>
+                    <select id="friends-achievement-interval" data-friend-operation>
+                      <option value="500">0,5 сек.</option><option value="1000" selected>1 сек.</option>
+                      <option value="2000">2 сек.</option><option value="5000">5 сек.</option>
+                    </select>
+                  </label>
+                  <button type="button" class="action-button" id="friends-read-achievements" data-friend-operation disabled>Прочитать достижения</button>
+                </div>
+                <p id="friends-achievement-plan" class="inline-note" aria-live="polite"></p>
+                <p class="inline-note">Одно личное дело даёт и таланты, и достижения. Если игра ограничит запросы, чтение остановится. Следующий запуск пропустит уже проверенных.</p>
+              </details>
 
+              <details id="friends-beard" class="friend-data-guide">
+                <summary id="friends-beard-title">Борода</summary>
+                <p>В столбце показаны полные сутки без бритья. Нажмите на число или прочерк для проверки одного игрока. Знак ≈ означает, что срок пересчитан по сохранённой дате роста.</p>
+                <div class="friends-auto-controls">
+                  <label class="field"><span>За запуск</span>
+                    <select id="friends-beard-limit" data-friend-operation>
+                      <option value="50">До 50</option><option value="100">До 100</option><option value="500">До 500</option>
+                      <option value="1000">До 1 000</option><option value="">Все подходящие</option>
+                    </select>
+                  </label>
+                  <label class="field"><span>Интервал</span>
+                    <select id="friends-beard-interval" data-friend-operation>
+                      <option value="500">0,5 сек.</option><option value="1000" selected>1 сек.</option>
+                      <option value="2000">2 сек.</option><option value="5000">5 сек.</option>
+                    </select>
+                  </label>
+                  <label class="toggle"><input id="friends-beard-stale" type="checkbox" data-friend-operation><span>Включить данные старше суток</span></label>
+                  <button type="button" class="action-button" id="friends-read-beard" data-friend-operation disabled>Проверить бороду</button>
+                </div>
+                <p id="friends-beard-plan" class="inline-note" aria-live="polite"></p>
+                <p class="inline-note">Для каждого игрока нужен отдельный запрос полного профиля. По умолчанию проверяем только пропуски. При ограничении запросов чтение остановится, уже полученные данные сохранятся.</p>
+              </details>
 
-
-
-              </div>
-
-              <div id="friends-summary" class="stats-grid friends-summary"></div>
-            </section>
-<section class="card friends-maintenance-card friends-section-panel" data-friends-section="friends"><div class="card-head"><div><h2>Заявки и чистка</h2><p class="card-subtitle">Единые условия для входящих заявок и текущих друзей.</p></div></div><label class="toggle">
-                  <input id="friends-auto-accept" type="checkbox">
-                  <span>Автоприём заявок</span>
-                </label><details class="inline-settings">
-                <summary>Условия отбора</summary>
-                <div class="inline-settings-body">
-                  <div class="field-grid friends-primary-fields">
-                    <label class="field">
-                      <span>Минимум талантов</span>
-                      <select id="friends-min-talents">
-                        <option value="">без фильтра</option>
-                        <option value="10">10 талантов</option>
-                        <option value="30">30 талантов</option>
-                        <option value="50">50 талантов</option>
-                        <option value="75">75 талантов</option>
-                        <option value="100">100 талантов</option>
-                        <option value="150">150 талантов</option>
-                        <option value="200">200 талантов</option>
-                        <option value="300">300 талантов</option>
-                        <option value="400">400 талантов</option>
-                        <option value="500">500 талантов</option>
-                        <option value="600">600 талантов</option>
-                        <option value="700">700 талантов</option>
-                        <option value="777">777 талантов</option>
-                        <option value="888">888 талантов</option>
-                      </select>
-                    </label>
-                    <label class="field">
-                      <span>Минимальный недельный урон</span>
-                      <input id="friends-min-weekly-damage" type="number" min="0" placeholder="без фильтра">
-                    </label>
-                    <label class="field">
-                      <span>Размер пачки чистки</span>
-                      <input id="friends-cleanup-max" type="number" min="1" value="50">
-                    </label>
+              <details id="friends-invite-options" class="friend-data-guide" hidden>
+                <summary>Выбор и отправка заявок</summary>
+                <div class="friends-auto-controls">
+                  <div id="friends-invite-controls" hidden>
+                    <label class="field"><span>Сколько отметить</span><input id="friends-invite-max" type="number" min="1" max="500" value="50" required aria-label="Сколько первых игроков отметить"></label>
+                    <button id="friends-pick-first" class="text-button" type="button" data-friend-operation>Отметить первых</button>
                   </div>
-                  <p class="inline-note">Одинаковые пороги действуют для входящих заявок и текущих друзей. Входящие с подтверждённым провалом хотя бы одного фильтра будут отклонены. Неизвестные данные и отсутствие в топе не считаются нулевым уроном. Чистка начинает с последней страницы друзей и останавливается после набора пачки. При удалении действует минимальная пауза 600 мс между запросами из-за ограничения частоты игры; проверка без удаления выполняется без этой паузы.</p>
+                  <label class="field"><span>Пауза между заявками, мс</span><input id="friends-invite-delay" type="number" min="0" value="600"></label>
                 </div>
-              </details><div class="maintenance-actions"><div><strong>Входящие заявки</strong><div class="button-row"><button id="friends-accept-btn" class="text-button" type="button">Обработать входящие</button><button id="friends-accept-preview-btn" class="text-button" type="button">Проверить входящие</button></div></div><div><strong>Текущие друзья</strong><div class="button-row"><button id="friends-cleanup-btn" class="text-button text-button-danger" type="button">Почистить друзей</button><button id="friends-cleanup-preview-btn" class="text-button" type="button">Проверить чистку</button></div></div></div></section>
-
-            <section class="card full-span friends-damage-section-card friends-section-panel" data-friends-section="damage" hidden>
-              <div class="card-head">
-                <div>
-                  <p class="card-kicker">АНАЛИТИКА</p>
-                  <h2>Статистика урона</h2>
-                  <p class="card-subtitle">Сравнение за час, день и неделю — среди всех игроков, друзей и участников бригады.</p>
+                <p id="friends-pick-help">Можно отметить до 500 игроков по текущим фильтрам и сортировке со всех страниц. Это заменит предыдущий выбор.</p>
+                <p>Только кнопка «Пригласить» отправляет заявки. Увеличьте паузу, если игра часто ограничивает запросы.</p>
+              </details>
+              </div>
+              <p id="friends-summary" class="inline-note" aria-live="polite"></p>
+              <div id="friends-custom-list" hidden>
+                <label class="field"><span>До 100 ID через пробел, запятую или с новой строки</span>
+                  <textarea id="friends-custom-ids" rows="2" maxlength="4000" placeholder="Вставьте числовые ID игроков" spellcheck="false" autocomplete="off"></textarea>
+                </label>
+                <button id="friends-check-ids" class="action-button" type="button" data-friend-operation>Проверить ID</button>
+                <p id="friends-custom-result" class="inline-note" aria-live="polite"></p>
+              </div>
+              <input id="player-directory-scope" type="hidden" value="friends">
+              <div class="friend-list-toolbar">
+                <div id="friends-list-controls" class="player-directory-controls">
+                  <label class="field"><input id="player-directory-search" type="search" placeholder="Ник или ID" aria-label="Ник или ID" autocomplete="off"></label>
+                  <label class="field" id="friends-subset-wrap">
+                    <select id="player-directory-subset" aria-label="Показать игроков"><option value="">Всех друзей</option></select>
+                  </label>
+                  <button class="text-button" id="friends-filter-toggle" type="button" aria-expanded="false" aria-controls="friends-extra-filters" aria-label="Фильтры и сортировка">Фильтры</button>
+                  <button class="text-button" id="friends-filter-reset" type="button" hidden>Сбросить</button>
                 </div>
-                <div class="card-head-actions">
-                  <div id="friends-damage-scope" class="friends-damage-scope" role="tablist" aria-label="Область статистики урона">
-                    <button class="friends-damage-scope-button is-active" type="button" role="tab" aria-selected="true" data-damage-scope="overall">Общий рейтинг</button>
-                    <button class="friends-damage-scope-button" type="button" role="tab" aria-selected="false" data-damage-scope="guild">Бригада</button>
+                <div id="friends-table-tools" class="friends-directory-tools">
+                  <div class="player-directory-paging">
+                    <button id="player-directory-first" class="text-button" type="button" aria-label="Первая страница">«</button>
+                    <button id="player-directory-prev" class="text-button" type="button">Назад</button>
+                    <select id="player-directory-page" aria-label="Страница списка игроков" title="Перейти на страницу" disabled></select>
+                    <button id="player-directory-next" class="text-button" type="button">Далее</button>
+                    <button id="player-directory-last" class="text-button" type="button" aria-label="Последняя страница">»</button>
                   </div>
-                  <button id="friends-damage-refresh-btn" class="text-button" type="button">Обновить</button>
                 </div>
               </div>
-              <p id="friends-damage-note" class="friends-damage-note">Отчёты об уроне ещё не загружены.</p>
-              <div id="friends-damage-batch-progress" class="friends-batch-progress friends-damage-batch-progress" data-friends-batch-progress aria-live="polite"></div>
-              <div id="friends-damage-summary" class="stats-grid friends-summary friends-damage-summary"></div>
-              <div id="friends-damage-panels" class="friends-damage-grid"></div>
+              <div id="friends-extra-filters" hidden>
+                <div class="friend-sort-wrap">
+                  <label class="field"><span>Сортировка</span><select id="player-directory-sort"><option value="talents">Таланты</option></select></label>
+                  <button type="button" id="friends-sort-order" class="text-button" value="desc" aria-label="По убыванию">↓</button>
+                </div>
+                <label class="field"><span>Авторитет от</span><input id="player-directory-authority" type="number" min="0" placeholder="Любой"></label>
+                <label class="field"><span>Таланты от</span><input id="player-directory-talents" type="number" min="0" placeholder="Любые"></label>
+                <label class="toggle" id="friends-unknown-wrap" hidden><input type="checkbox" id="friends-include-unknown"><span>Включать игроков без данных о талантах</span></label>
+                <label class="field" id="friends-age-wrap"><span>Давность данных</span><select id="player-directory-age"><option value="0">Любая</option><option value="7">До 7 дней</option><option value="30">До 30 дней</option></select></label>
+              </div>
+              <p id="friends-profile-status" class="inline-note" role="status"></p>
+              <div id="friends-selection-bar" class="friend-selection-bar" hidden>
+                <div class="friends-pick-info">
+                  <span id="friends-selection-count" aria-live="polite"></span>
+                  <button id="friends-selection-clear" class="text-button" type="button" data-friend-operation hidden>Снять выбор</button>
+                </div>
+                <div class="friends-pick-actions">
+                  <button id="friends-heat-return" type="button" class="text-button" hidden>К подогреву</button>
+                  <button type="button" class="action-button" data-friend-manual="accept" data-friend-operation hidden>Принять</button>
+                  <button type="button" class="text-button text-button-danger" data-friend-manual="decline" data-friend-operation hidden>Отклонить</button>
+                  <button id="friends-invite-btn" class="action-button" type="button" data-friend-operation disabled hidden>Пригласить</button>
+                </div>
+              </div>
+              <details id="friends-selection" hidden>
+                <summary id="friends-offpage-count">Выбрано на других страницах</summary>
+                <div id="friends-selection-list"></div>
+              </details>
+              <p id="friends-list-feedback" class="inline-note" role="status" aria-live="polite"></p>
+              <div class="history-table-scroll friends-catalog-table">
+                <table class="data-table"><thead><tr>
+                  <th><label class="player-pick"><input id="friends-select-page" type="checkbox" data-friend-operation aria-label="Отметить всех на странице">Все на странице</label></th>
+                  <th><button type="button" data-directory-sort="talents">Таланты</button></th>
+                  <th><button type="button" data-directory-sort="authority">Авторитет</button></th>
+                  <th><button type="button" data-directory-sort="beard" title="Полные сутки без бритья. Нажмите на ячейку, чтобы проверить игрока.">Борода, дн.</button></th>
+                  <th id="friends-weekly-heading"><button type="button" data-directory-sort="damage">Урон</button></th>
+                  <th id="friends-weapon-heading" hidden><button type="button" data-directory-sort="weapon" title="Максимальный урон одного удара. Нажмите на ID, чтобы сравнить оружие.">Сильнейший удар</button></th>
+                </tr></thead><tbody id="player-directory-body"></tbody></table>
+              </div>
             </section>
-
           </div>
+        </section>
+
+        <section class="tab-panel" data-panel="friends-damage">
+          <section class="card friends-damage-section-card friends-section-panel" data-friends-section="damage">
+            <div class="history-heading">
+              <div><h2>Урон за период</h2><p id="friends-damage-note" class="card-subtitle" role="status">Загружаем историю боёв…</p></div>
+              <div class="history-period-nav">
+                <button class="text-button" type="button" id="history-back-to-day" hidden>← К суткам</button>
+                <button class="text-button" type="button" id="history-prev" aria-label="Предыдущий период" title="Предыдущий период">←</button>
+                <label class="field"><select id="personal-history-period" aria-label="Период урона">
+                  <option value="hourly">1 час</option><option value="daily" selected>24 ч</option><option value="weekly">7 дней</option>
+                  <option value="today">Сегодня</option><option value="yesterday">Вчера</option>
+                  <option value="calendar" hidden>За день</option>
+                </select></label>
+                <button class="text-button" type="button" id="history-next" aria-label="Следующий период" title="Следующий период" disabled>→</button>
+                <button id="history-now" class="text-button" type="button" disabled>Сейчас</button>
+                <button id="friends-damage-refresh-btn" class="text-button" type="button">Обновить</button>
+              </div>
+            </div>
+            <details id="history-date-settings">
+              <summary>Дата и параметры расчёта</summary>
+              <div class="history-filters">
+                <label class="field"><span>Дни с боями</span><select id="history-days" disabled><option value="">Выбрать дату</option></select></label>
+                <label class="field" id="history-end-field"><span>До момента</span><input id="personal-history-to" type="datetime-local" title="Оставьте пустым для текущего времени"></label>
+                <div id="history-day-field" class="field" hidden>
+                  <span>Интервал</span>
+                  <button id="history-custom-time" type="button" class="text-button">Весь день · задать время</button>
+                </div>
+              </div>
+              <div class="history-finishes" id="history-finishes">
+                <label class="toggle"><input type="checkbox" id="history-include-finishes" checked><span>Учитывать оценку добивания</span></label>
+                <span id="history-finish-note"></span>
+              </div>
+            </details>
+            <div id="friends-damage-summary" class="history-metrics" role="group" aria-label="Выберите показатель для графика"></div>
+            <div id="history-metric-bar" class="history-metric-bar" hidden>
+              <label class="field" hidden>
+                <select id="personal-history-metric" aria-label="Показатель графика">
+                  <option value="bossDamage">Общий урон за интервал</option><option value="cumulativeBossDamage">Накопленный общий урон</option>
+                  <option value="damage">Личный урон за интервал</option><option value="cumulativeDamage">Накопленный личный урон</option>
+                </select>
+              </label>
+              <strong id="history-plot-title"></strong>
+              <span id="history-step"></span>
+              <label class="toggle" id="history-sum-control"><input type="checkbox" id="history-sum"><span>Накопительно</span></label>
+            </div>
+            <div id="friends-damage-panels" class="personal-history-panels"></div>
+            <div class="history-footer">
+              <details class="inline-settings">
+                <summary>Как считаем урон</summary>
+                <div class="inline-settings-body">
+                  <p>Общий урон — сколько здоровья сняли все участники, в том числе вы. Его распределяем по времени между замерами здоровья. Личный урон берём из ответов на удары и изменений вашего счётчика. Складывать эти два числа не нужно.</p>
+                  <p>Последний удар может быть сильнее остатка здоровья. Например, если у босса осталось 10 000 HP, а вы ударили на 12 251, общий урон вырастет на 10 000, личный — на 12 251.</p>
+                  <p>Знак ≈ означает, что после последнего замера получили награду и учли оставшееся здоровье босса. Этот расчёт можно отключить в параметрах. Прочерк означает, что данных нет.</p>
+                  <p>Даты и время местные. «Сегодня» сравниваем со вчерашним днём к тому же времени. Для остальных периодов берём предыдущий отрезок.</p>
+                  <p id="history-totals"></p>
+                </div>
+              </details>
+            </div>
+          </section>
         </section>
 
         <section class="tab-panel" data-panel="system">
@@ -1554,7 +2022,9 @@
                   <h2>Аккаунт и авторизация</h2>
                   <p class="card-subtitle">Выбери сохранённый аккаунт или войди по InitData либо токенам.</p>
                 </div>
+                <span class="badge badge-neutral" id="system-version"></span>
               </div>
+              <p class="inline-note" id="system-version-note" role="status" hidden></p>
               <div class="field-grid">
                 <label class="field field-wide">
                   <span>Сохранённый аккаунт</span>
@@ -1566,6 +2036,7 @@
                 <button id="auth-status-btn" class="action-button action-button-ghost">Обновить список и статус</button>
               </div>
               <p id="auth-accounts-note" class="inline-note">Загружаем сохранённые аккаунты…</p>
+              <p id="auth-selected-note" class="inline-note" role="status" hidden></p>
               <details class="inline-settings"><summary>Добавить аккаунт или обновить вход</summary><div class="auth-methods" data-auth-methods>
                 <div class="auth-method-tabs" role="tablist" aria-label="Способ входа">
                   <button id="auth-initdata-tab" class="auth-method-tab" type="button" role="tab" aria-selected="true" aria-controls="auth-initdata-panel" tabindex="0">По InitData</button>
@@ -1581,6 +2052,7 @@
                   <div class="button-row">
                     <button id="auth-login-btn" class="action-button action-button-alt">Сохранить и войти</button>
                   </div>
+                  <p id="auth-initdata-feedback" class="inline-note" role="status"></p>
                 </div>
                 <div id="auth-tokens-panel" class="auth-method-panel" role="tabpanel" aria-labelledby="auth-tokens-tab" hidden>
                   <div class="field-grid">
@@ -1596,11 +2068,16 @@
                   <div class="button-row">
                     <button id="auth-token-login-btn" class="action-button action-button-alt">Проверить и войти по токенам</button>
                   </div>
+                  <p id="auth-tokens-feedback" class="inline-note" role="status"></p>
                 </div>
               </div>
 
-              </details><div id="auth-summary" class="stats-grid"></div>
+              </details>
               <p id="auth-status-note" class="inline-note">Статус авторизации неизвестен.</p>
+              <details class="inline-settings">
+                <summary>Состояние сессии и сроки токенов</summary>
+                <div id="auth-summary" class="stats-grid"></div>
+              </details>
             </section>
 
             <section class="card system-card full-span">
@@ -1676,6 +2153,11 @@
                 </div>
                 <div id="about-sponsor-filters" class="collection-category-nav about-sponsor-filters" aria-label="Фильтр тех, кто подогрел проект"></div>
               </div>
+              <div class="about-sponsor-search">
+                <label class="field"><input type="search" id="about-sponsor-query" autocomplete="off" placeholder="Ник или ID игрока" aria-label="Поиск по нику или ID"></label>
+                <span id="about-sponsors-status" class="muted-copy" role="status"></span>
+                <button id="about-sponsors-refresh" class="text-button" type="button">Обновить</button>
+              </div>
               <div id="about-sponsors-list" class="about-sponsors-list" aria-live="polite"></div>
             </section>
           </div>
@@ -1688,6 +2170,8 @@
     <aside
       id="journal-drawer"
       class="journal-drawer"
+      role="dialog"
+      aria-modal="true"
       aria-labelledby="journal-title"
       aria-hidden="true"
       inert
@@ -1709,7 +2193,9 @@
             <option value="system">Система</option>
             <option value="bosses">Боссы</option>
             <option value="prison">Тюрьма</option>
+            <option value="zaruba">Зарубы</option>
             <option value="friends">Друзья</option>
+            <option value="friends-damage">Урон</option>
             <option value="misc">Разное</option>
             <option value="events">События</option>
           </select>
@@ -1727,12 +2213,91 @@
           <span class="sr-only">Поиск в журнале</span>
           <input id="journal-search" type="search" autocomplete="off" placeholder="Поиск по журналу…">
         </label>
-        <button id="journal-clear-btn" class="text-button journal-clear-button" type="button">Очистить видимые</button>
+        <button id="journal-clear-btn" class="text-button journal-clear-button" type="button">Скрыть видимые</button>
+        <div class="journal-shortcuts">
+          <button id="journal-all-btn" type="button" class="text-button" hidden>Показать все события</button>
+          <button id="journal-undo-btn" type="button" class="text-button" hidden>Вернуть скрытые</button>
+        </div>
       </div>
       <div class="journal-drawer-body">
         <div id="journal-list" class="journal-list" aria-live="polite"></div>
       </div>
     </aside>
+
+    <dialog id="dashboard-placement" aria-labelledby="dashboard-placement-title">
+      <form method="dialog">
+        <header><h2 id="dashboard-placement-title">Куда добавить показатель</h2>
+          <button type="submit" class="text-button" aria-label="Отменить" autofocus>Отмена</button></header>
+        <p>Выберите свободное место или показатель, который хотите заменить.</p>
+        <div id="dashboard-placement-options"></div>
+      </form>
+    </dialog>
+
+    <dialog id="vorkuta-dialog" aria-labelledby="vorkuta-title">
+      <header class="card-head">
+        <div>
+          <h2 id="vorkuta-title">Ящики Воркуты</h2>
+          <span class="muted-copy" data-vorkuta-source>Награды за бои с боссами</span>
+        </div>
+        <button id="vorkuta-close" class="text-button" type="button" autofocus>Закрыть</button>
+      </header>
+      <div class="vorkuta-balance">
+        <strong id="vorkuta-available">Доступно · —</strong>
+        <button id="vorkuta-refresh" class="text-button" type="button">Обновить</button>
+      </div>
+      <div class="vorkuta-controls" id="vorkuta-controls">
+        <label for="vorkuta-count">Сколько открыть</label>
+        <input id="vorkuta-count" type="number" inputmode="numeric" min="1" step="1" value="1" required>
+        <button type="button" id="vorkuta-all" class="text-button">Все</button>
+        <button id="vorkuta-open" type="button" class="action-button">Открыть</button>
+      </div>
+      <div id="vorkuta-progress" hidden>
+        <progress id="vorkuta-bar" aria-label="Открыто ящиков" max="1" value="0"></progress>
+        <button id="vorkuta-stop" type="button" class="text-button text-button-danger">Остановить</button>
+      </div>
+      <p class="muted-copy" role="status" id="vorkuta-message"></p>
+      <section id="vorkuta-result" hidden>
+        <h3 id="vorkuta-result-title">Получено</h3>
+        <div id="vorkuta-rewards" class="loot-reward-chip-list"></div>
+      </section>
+    </dialog>
+
+    <dialog id="beard-dialog" class="solo-queue-warning-dialog" aria-labelledby="beard-title" aria-describedby="beard-description">
+      <article class="card solo-queue-warning-card">
+        <h2 id="beard-title">Борода</h2>
+        <p id="beard-description" class="card-subtitle"></p>
+        <p id="beard-feedback" role="status" hidden></p>
+        <div class="button-row">
+          <button type="button" class="action-button action-button-ghost" id="beard-close" autofocus>Отмена</button>
+          <button type="button" class="action-button" id="beard-confirm">Побриться</button>
+        </div>
+      </article>
+    </dialog>
+
+    <dialog id="talent-dialog" aria-labelledby="talent-title">
+      <header class="talent-head">
+        <h2 id="talent-title">Таланты</h2>
+        <div class="talent-counts"><strong id="talent-free"></strong><span id="talent-spent"></span></div>
+        <button id="talent-reload" type="button" class="text-button">Обновить</button>
+        <button id="talent-close" type="button" class="text-button" aria-label="Закрыть таланты">×</button>
+      </header>
+      <div class="talent-workspace">
+        <section class="talent-main">
+          <label class="field"><span>Ветка</span><select id="talent-section"></select></label>
+          <div class="talent-scroll" id="talent-scroll" tabindex="0" role="group" aria-label="Дерево талантов">
+            <div class="talent-board" id="talent-board"></div>
+          </div>
+        </section>
+        <section class="talent-side">
+          <div id="talent-progress"></div>
+          <label class="field"><span>Выбрать талант</span><select id="talent-choice"></select></label>
+          <div id="talent-info"></div>
+          <p id="talent-feedback" role="status"></p>
+          <button type="button" class="action-button" id="talent-upgrade" disabled>Вложить 1 очко</button>
+          <nav id="talent-branch" aria-label="Таланты выбранной ветки"></nav>
+        </section>
+      </div>
+    </dialog>
 
     <dialog id="damage-calculator-dialog" class="damage-calculator-dialog">
       <article class="damage-calculator-card card">
@@ -1822,7 +2387,14 @@
                 <button type="button" role="tab" data-target-kind="custom">Свой урон</button>
               </div>
 
-              <div id="damage-calculator-active-target" class="damage-calculator-target-source" hidden></div>
+              <div id="damage-calculator-active-target" class="damage-calculator-target-source damage-calculator-active-target" hidden>
+                <strong id="damage-calculator-active-name"></strong>
+                <span id="damage-calculator-active-detail"></span>
+                <label class="field" id="damage-calculator-goal-field" hidden>
+                  <span>Сколько нужно нанести</span>
+                  <select id="damage-calculator-goal"></select>
+                </label>
+              </div>
 
               <div id="damage-calculator-boss-target" class="damage-calculator-target-source">
                 <label class="field field-wide">
@@ -1845,15 +2417,15 @@
                 <div class="field-grid">
                   <label class="field">
                     <span>Целевое число талантов</span>
-                    <input id="talent-calculator-target-points" type="number" min="0" max="999" value="0">
+                    <input id="talent-calculator-target-points" type="number" min="1" max="1485" placeholder="Следующее очко">
                   </label>
                   <label class="field">
                     <span>Будущий урон</span>
-                    <input id="talent-calculator-damage" type="number" min="0" value="0">
+                    <input id="talent-calculator-damage" type="number" min="0" placeholder="0">
                   </label>
                 </div>
                 <button id="talent-calculator-refresh" class="action-button action-button-ghost" type="button">Рассчитать таланты</button>
-                <div id="talent-calculator-result" class="stats-grid stats-grid-tight"></div>
+                <div id="talent-calculator-result" class="stats-grid stats-grid-tight" aria-live="polite"></div>
               </div>
             </details>
 
@@ -1954,11 +2526,11 @@
             <select id="boss-combo-template-mode"></select>
           </label>
           <label class="field field-wide">
-            <span>Список комбо</span>
+            <span id="boss-combo-template-rule">Список комбо</span>
             <textarea
               id="boss-combo-template-text"
               rows="12"
-              placeholder="1. ear&#10;2. eyes&#10;3. ear&#10;4. poison&#10;..."
+              placeholder="1. ухо&#10;2. глаза&#10;3. ухо&#10;4. грудь&#10;..."
             ></textarea>
           </label>
           <label class="combo-needle-toggle field-wide">
@@ -1970,7 +2542,7 @@
           </label>
         </div>
 
-        <p id="boss-combo-template-note" class="inline-note">
+        <p id="boss-combo-template-note" class="inline-note" role="status">
           Шаблоны сбрасываются ежедневно в 00:00 по Москве.
         </p>
         <div class="button-row">
@@ -2079,7 +2651,38 @@
       </article>
     </dialog>
 
-    <script src="/damage-calculator.js"></script>
-    <script src="/app.js?v=20260909-ux"></script>
+    <dialog id="offer-dialog" class="solo-queue-warning-dialog" aria-labelledby="offer-confirm-title">
+      <article class="card">
+        <h2 id="offer-confirm-title">Подтвердите покупку</h2>
+        <div id="offer-confirm-details"></div>
+        <div class="button-row">
+          <button type="button" class="action-button action-button-ghost" id="offer-cancel" autofocus>Отмена</button>
+          <button type="button" class="action-button" id="offer-confirm">Купить</button>
+        </div>
+      </article>
+    </dialog>
+
+    <script src="/damage-calculator.js?v=1.5.0"></script>
+    <script src="/boss-damage-plan.js?v=1.5.0"></script>
+    <script src="/boss-damage-queue.js?v=1.5.0"></script>
+    <script src="/personal-history.js?v=1.5.0"></script>
+    <script src="/mini-games.js?v=1.5.0"></script>
+    <script src="/mini-game-panels.js?v=1.5.0"></script>
+    <script src="/friends.js?v=1.5.0"></script>
+    <script src="/shodnyak.js?v=1.5.0"></script>
+    <script src="/event-offers.js?v=1.5.0"></script>
+    <script src="/friday-merchant.js?v=1.5.0"></script>
+    <script src="/season.js?v=1.5.0"></script>
+    <script src="/pobeg.js?v=1.5.0"></script>
+    <script src="/objectives.js?v=1.5.0"></script>
+    <script src="/talents.js?v=1.5.0"></script>
+    <script src="/profile.js?v=1.5.0"></script>
+    <script src="/vorkuta.js?v=1.5.0"></script>
+    <script src="/zaruba.js?v=1.5.0"></script>
+    <script src="/prison.js?v=1.5.0"></script>
+    <script src="/stashes.js?v=1.5.0"></script>
+    <script src="/containers.js?v=1.5.0"></script>
+    <script src="/collection.js?v=1.5.0"></script>
+    <script src="/app.js?v=1.5.0"></script>
   </body>
 </html>

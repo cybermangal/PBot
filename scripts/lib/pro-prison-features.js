@@ -1,6 +1,11 @@
 const { createHash, randomUUID } = require("node:crypto");
 const path = require("node:path");
 const { normalizeZarubaPolicy, zarubaTaskPolicy } = require("./quest-policy");
+const { gameAssetUrl } = require("./game-assets");
+const { readWearableCatalogCache } = require("./wearable-catalog");
+const { loadFallbackCatalog } = require("./boss-catalog");
+const { displayBossReward } = require("./boss-claim");
+const { BAUL_MAX_LEVEL } = require("./loot-containers");
 
 const { ARTIFACTS_DIR } = require("./pbot");
 const {
@@ -11,7 +16,7 @@ const {
 } = require("./automation-state");
 const {
   normalizeBusinessDashboard,
-  normalizeMasterEnterResponse,
+  loadMasterPreviews,
   normalizePodogrevDashboard,
 } = require("./prison-dashboard");
 const { loadPrisonDetail } = require("./prison-runner");
@@ -33,18 +38,12 @@ const ZARUBA_WEAPON_LABELS = Object.freeze({
 });
 const BAG_ORE_PER_SIGNET = 15;
 const ZARUBA_BAG_GROUPS = Object.freeze([
-  Object.freeze({ sourceKey: "pacanBags", mode: "pacan", label: "Пацанские" }),
-  Object.freeze({ sourceKey: "blatBags", mode: "blat", label: "Блатные" }),
-  Object.freeze({ sourceKey: "avtoritetBags", mode: "avtoritet", label: "Авторитетные" }),
-]);
-const ZARUBA_BAG_MODE_IDS = Object.freeze({
-  pacan: 1,
-  blat: 2,
-  avtoritet: 3,
-});
-const ZARUBA_ACTIONS = new Set(["start", "claim", "openBag", "exchangeOre", "skip"]);
-// Original game's task card uses skipCost = 4 and POST /api/zaruba/skip { TaskId }.
-const ZARUBA_SKIP_SOAP = 4;
+  { id: 1, sourceKey: "pacanBags", mode: "pacan", name: "Пацанский", label: "Пацанские" },
+  { id: 2, sourceKey: "blatBags", mode: "blat", name: "Блатной", label: "Блатные" },
+  { id: 3, sourceKey: "avtoritetBags", mode: "avtoritet", name: "Авторитетный", label: "Авторитетные" },
+  { id: 4, sourceKey: "vorovskoyBags", mode: "vorovskoy", name: "Воровской", label: "Воровские" },
+].map(Object.freeze));
+const ZARUBA_ACTIONS = new Set(["start", "claim", "skip"]);
 const ZARUBA_TASK_KINDS = new Set([
   "prison",
   "master",
@@ -86,6 +85,7 @@ const ZARUBA_TASK_DEFINITIONS = Object.freeze({
     actionLabel: "Напрячь терпилу через взаимодействие с игроком",
     imageUrl: "https://oldprison-prod-assets-cdn-yandex.luckygem.online/assets/Zaruba/ZarubActiv/i_winPlayer.webp",
   }),
+  10: Object.freeze({ kind: "economy", objective: "cigarettes", actionKey: "collect_profit", actionLabel: "Заработать папиросы" }),
   11: Object.freeze({ kind: "master", objective: "knowledge", actionKey: "master_knowledge", actionLabel: "Получить знания у мастера" }),
   12: Object.freeze({ kind: "katala", objective: "katala", actionKey: "katala", actionLabel: "Сыграть с Каталой" }),
   13: Object.freeze({
@@ -216,9 +216,29 @@ function summarizeBagSets(sets) {
   }), { collected: 0, total: 0, remaining: 0 });
 }
 
+async function bagRewardDetails(response) {
+  const result = sanitizeSensitive(unwrapResponse(response));
+  const granted = result?.granted || result?.reward;
+  const tattoo = granted?.tattoo || granted?.item;
+  const id = asInt(granted?.tattooId ?? tattoo?.id, 0);
+  if (!id) return result;
+  const catalog = await readWearableCatalogCache({ allowStale: true }).catch(() => null);
+  const cached = catalog?.items?.find(i => i.type === "tattoo" && Number(i.id) === id);
+  granted.tattoo = {
+    ...tattoo,
+    id,
+    name: pickString(tattoo?.name, granted.name, cached?.name, `Наколка №${id}`),
+    setName: pickString(tattoo?.setName, granted.setName, cached?.setName),
+    cardPreviewUrl: gameAssetUrl(tattoo?.cardPreviewUrl) || gameAssetUrl(tattoo?.previewUrl)
+      || gameAssetUrl(granted.cardPreviewUrl) || gameAssetUrl(granted.previewUrl)
+      || gameAssetUrl(tattoo?.imageUrl) || gameAssetUrl(cached?.imageUrl),
+  };
+  return result;
+}
+
 function zarubaBagModeId(value) {
   const mode = String(value || "").trim().toLowerCase();
-  const modeId = ZARUBA_BAG_MODE_IDS[mode];
+  const modeId = ZARUBA_BAG_GROUPS.find(group => group.mode === mode)?.id;
   if (!Number.isInteger(modeId)) {
     throw new Error("Неизвестный режим зарубской сумки.");
   }
@@ -226,13 +246,16 @@ function zarubaBagModeId(value) {
 }
 
 function normalizeBagsDashboard(zarubaResponse, menyalaResponse) {
-  const zarubaRoot = unwrapResponse(zarubaResponse) || {};
   const menyalaRoot = unwrapResponse(menyalaResponse) || {};
+  const zarubaRoot = unwrapResponse(zarubaResponse) || menyalaRoot.families?.zaruba || {};
   const zarubaBalances = zarubaRoot.balances && typeof zarubaRoot.balances === "object"
     ? zarubaRoot.balances
     : {};
   const signet = asInt(pickNumber(zarubaBalances.signet, zarubaBalances.signets), 0);
   const ore = asInt(pickNumber(zarubaBalances.ore_signet, zarubaBalances.ore), 0);
+  const level = asInt(zarubaRoot.progress?.level, 0);
+  const rate = Number(zarubaRoot.orePerSignet ?? BAG_ORE_PER_SIGNET);
+  const orePerSignet = Number.isSafeInteger(rate) && rate > 0 ? rate : null;
   const zarubaGroups = ZARUBA_BAG_GROUPS.map((group) => ({
     mode: group.mode,
     label: group.label,
@@ -240,7 +263,9 @@ function normalizeBagsDashboard(zarubaResponse, menyalaResponse) {
       const sets = normalizeBagSets(entry && entry.sets);
       const progress = summarizeBagSets(sets);
       const cost = asInt(entry && entry.costSignet, 0);
-      const unlocked = entry && entry.unlocked !== false;
+      const unlockLevel = asInt(entry?.unlockLevel, 0) || null;
+      const needsLevel = Boolean(unlockLevel && level > 0 && level < unlockLevel);
+      const unlocked = entry?.unlocked !== undefined ? entry.unlocked === true : !needsLevel;
       const completed = Boolean(entry && entry.completed);
       return {
         family: "zaruba",
@@ -251,6 +276,9 @@ function normalizeBagsDashboard(zarubaResponse, menyalaResponse) {
         cost,
         currency: "signet",
         balance: signet,
+        unlockLevel,
+        lockReason: !unlocked ? needsLevel ? `Нужен уровень Заруб ${unlockLevel}`
+          : index > 0 ? "Соберите предыдущий комплект" : "Пока закрыта" : null,
         unlocked,
         completed,
         canOpen: unlocked && !completed && cost > 0 && signet >= cost,
@@ -258,7 +286,7 @@ function normalizeBagsDashboard(zarubaResponse, menyalaResponse) {
         sets,
       };
     }),
-  }));
+  })).filter(group => group.bags.length > 0);
 
   const brigadeRoot = menyalaRoot.families && menyalaRoot.families.brigade
     ? menyalaRoot.families.brigade
@@ -307,12 +335,13 @@ function normalizeBagsDashboard(zarubaResponse, menyalaResponse) {
     exchange: {
       ore,
       signet,
-      orePerSignet: BAG_ORE_PER_SIGNET,
-      availableExchanges: Math.floor(ore / BAG_ORE_PER_SIGNET),
-      canExchange: ore >= BAG_ORE_PER_SIGNET,
+      orePerSignet,
+      availableExchanges: orePerSignet ? Math.floor(ore / orePerSignet) : 0,
+      canExchange: Boolean(orePerSignet && ore >= orePerSignet),
     },
     zaruba: {
       available: zarubaGroups.some((group) => group.bags.length > 0),
+      level: level || null,
       balances: { ore, signet },
       groups: zarubaGroups,
     },
@@ -341,30 +370,45 @@ function containsSanitizerDepthMarker(value, depth = 0) {
   return Object.values(value).some((item) => containsSanitizerDepthMarker(item, depth + 1));
 }
 
-function normalizeMode(rawMode, index, limitsRoot = {}) {
+function zarubaInteger(value) {
+  const valid = typeof value === "number" || (typeof value === "string" && /^\d+$/.test(value));
+  return valid && Number.isSafeInteger(Number(value)) && Number(value) >= 0 ? Number(value) : null;
+}
+
+function normalizeMode(rawMode, index, limits = {}) {
   const mode = rawMode && typeof rawMode === "object" ? rawMode : { id: rawMode };
   const id = pickString(mode.id, mode.mode, mode.type, mode.key, index + 1);
-  const limit = mode.limit && typeof mode.limit === "object"
-    ? mode.limit
-    : limitsRoot[id] && typeof limitsRoot[id] === "object"
-      ? limitsRoot[id]
-      : {};
-  const unlocked = mode.unlocked !== undefined
-    ? Boolean(mode.unlocked)
-    : mode.isUnlocked !== undefined
-      ? Boolean(mode.isUnlocked)
-      : !Boolean(mode.locked || mode.isLocked);
+  const known = ZARUBA_BAG_GROUPS.find(group => String(group.id) === id || group.mode === id);
+  // Modes have numeric ids, limits have names. The order of either list can
+  // change, and the unlimited mode need not have an entry in limits.
+  const limit = mode.limit && typeof mode.limit === "object" ? mode.limit
+    : limits[id] || (known && (limits[known.mode] || limits[known.id])) || {};
+  const unlockLevel = zarubaInteger(mode.unlockLevel ?? mode.requiredLevel);
+  const unlocked = mode.unlocked !== undefined ? toBool(mode.unlocked)
+    : mode.isUnlocked !== undefined ? toBool(mode.isUnlocked)
+      : !toBool(mode.locked ?? mode.isLocked);
+  const max = zarubaInteger(mode.max ?? mode.dailyLimit ?? limit.max ?? limit.limit) ?? 0;
+  const left = zarubaInteger(mode.left ?? mode.remaining ?? limit.left ?? limit.remaining);
+  const used = zarubaInteger(mode.used ?? mode.usedToday ?? limit.used) ?? (left == null ? 0 : Math.max(0, max - left));
+  const remaining = left ?? (max > 0 ? Math.max(0, max - used) : null);
+  const exhausted = remaining === 0;
   return {
     id,
-    name: pickString(mode.name, mode.title, mode.label, `Режим ${id}`),
-    unlocked,
-    lockReason: unlocked
-      ? null
-      : pickString(mode.lockReason, mode.reason, mode.requiredLevel && `Нужен уровень ${mode.requiredLevel}`, "Режим заблокирован"),
+    name: pickString(mode.name, mode.title, mode.label, known?.name, `Режим ${id}`),
+    unlocked, unlockLevel,
+    lockReason: unlocked ? null
+      : pickString(mode.lockReason, mode.reason, unlockLevel ? `Нужен уровень Заруб ${unlockLevel}` : null,
+        mode.required?.setName ? `Соберите ${mode.required.setName}` : null, "Режим заблокирован"),
     reward: pickNumber(mode.reward, mode.rewardAmount, mode.profit, mode.signetReward, mode.rewardSignet),
-    used: asInt(pickNumber(mode.used, mode.usedToday, limit.used), 0),
-    max: asInt(pickNumber(mode.max, mode.dailyLimit, limit.max, limit.limit), 0),
+    used, max, remaining, exhausted,
   };
+}
+
+function isZarubaStateResponse(response) {
+  const data = unwrapResponse(response);
+  return isSuccessfulResponse(response) && data && typeof data === "object"
+    && ["active", "activeZaruba", "current", "pendingReward", "rewardPending", "claimableReward", "modes", "availableModes"]
+      .some(key => Object.hasOwn(data, key));
 }
 
 function normalizeZarubaState(response) {
@@ -392,23 +436,14 @@ function normalizeZarubaState(response) {
   }
   const active = root.active ?? root.activeZaruba ?? root.current ?? null;
   const pendingReward = root.pendingReward ?? root.rewardPending ?? root.claimableReward ?? null;
-  const limitEntries = Object.entries(limits);
-  const modes = modesSource.map((mode, index) => {
-    const modeObject = mode && typeof mode === "object" ? mode : { id: mode };
-    const explicitId = pickString(modeObject.id, modeObject.mode, modeObject.type, modeObject.key);
-    const explicitLimit = explicitId && limits[explicitId] && typeof limits[explicitId] === "object"
-      ? limits[explicitId]
-      : null;
-    const positionalLimit = !explicitLimit
-      && limitEntries.length === Math.max(0, modesSource.length - 1)
-      && index > 0
-      ? limitEntries[index - 1][1]
-      : null;
-    return normalizeMode({
-      ...modeObject,
-      ...(explicitLimit || positionalLimit ? { limit: explicitLimit || positionalLimit } : {}),
-    }, index, limits);
-  });
+  const modes = modesSource.map((mode, index) => normalizeMode(mode, index, limits));
+  const sanitizedActive = active && typeof active === "object" ? sanitizeSensitive(active) : null;
+  if (sanitizedActive) {
+    // Participant profiles don't affect the cost or availability of an action.
+    // Re-ranking them must not invalidate a confirmation.
+    delete sanitizedActive.participants;
+    delete sanitizedActive.Participants;
+  }
   return {
     generatedAt: new Date().toISOString(),
     modes,
@@ -421,7 +456,8 @@ function normalizeZarubaState(response) {
       ore: asInt(pickNumber(balances.ore, balances.ore_signet, root.ore), 0),
       signet: asInt(pickNumber(balances.signet, balances.signets, root.signet), 0),
     },
-    active: active && typeof active === "object" ? sanitizeSensitive(active) : null,
+    active: sanitizedActive,
+    skipSoapCost: zarubaInteger(root.skipSoapCost ?? active?.skipSoapCost),
     pendingReward: pendingReward && typeof pendingReward === "object"
       ? sanitizeSensitive(pendingReward)
       : pendingReward || null,
@@ -446,7 +482,7 @@ function walkStrings(value, output = [], depth = 0) {
   return output;
 }
 
-function classifyZarubaTask(active) {
+function classifyZarubaTask(active, skipSoapCost = null) {
   if (!active || typeof active !== "object") {
     return null;
   }
@@ -493,8 +529,8 @@ function classifyZarubaTask(active) {
   );
   const status = asInt(pickNumber(task.status, task.state), 0, 0, 100);
   const completed = Boolean(
-    task.completed
-    || task.isCompleted
+    toBool(task.completed)
+    || toBool(task.isCompleted)
     || status >= 1
     || (requiredAmount > 0 && currentAmount >= requiredAmount),
   );
@@ -523,7 +559,7 @@ function classifyZarubaTask(active) {
     currentAmount,
     status,
     completed,
-    skipCostSoap: asInt(task.skipCostSoap ?? task.skipCost, ZARUBA_SKIP_SOAP),
+    skipCostSoap: zarubaInteger(task.skipCostSoap ?? task.skipSoapCost ?? task.skipCost ?? skipSoapCost),
     queueable: ["prison", "master", "boss"].includes(kind),
     rewardAvailable: Boolean(task.rewardAvailable || task.profitAvailable || task.canClaim),
     serverCost: task.cost && typeof task.cost === "object" ? sanitizeSensitive(task.cost) : null,
@@ -664,16 +700,18 @@ async function buildZarubaTaskExecutionPlans(client, tasks, automation = {}) {
   const needsMasters = incomplete.some((task) => task.kind === "master");
   const needsPodogrev = incomplete.some((task) => task.kind === "podogrev");
   const needsWheel = incomplete.some((task) => task.kind === "wheel");
+  const needsBoss = incomplete.some((task) => task.kind === "boss");
   const needsBossDamage = incomplete.some((task) => task.kind === "boss" && task.objective === "damage");
 
   const optionalRequest = (request) => Promise.resolve(request).catch(() => null);
-  const [businessResponse, prisonsResponse, mastersResponse, podogrevResponse, wheelResponse, bossBootstrapResponse] = await Promise.all([
+  const [businessResponse, prisonsResponse, mastersResponse, podogrevResponse, heatPlayer, wheelResponse, bossBootstrapResponse] = await Promise.all([
     optionalRequest(needsBusiness && client.business && typeof client.business.all === "function" ? client.business.all() : null),
     optionalRequest(needsPrisons && client.prisons && typeof client.prisons.all === "function" ? client.prisons.all() : null),
     optionalRequest(needsMasters && client.masters && typeof client.masters.all === "function" ? client.masters.all() : null),
-    optionalRequest(needsPodogrev && client.podogrev && typeof client.podogrev.status === "function" ? client.podogrev.status() : null),
+    optionalRequest(needsPodogrev ? client.podogrev?.status?.({ query: { page: 1, pageSize: 100, friendsPageSize: 1 } }) : null),
+    optionalRequest(needsPodogrev ? client.players?.init?.({ rateLimitRetries: 0 }) : null),
     optionalRequest(needsWheel && client && typeof client.get === "function" ? client.get("/api/wheel/state") : null),
-    optionalRequest(needsBossDamage && client.bosses && typeof client.bosses.bootstrap === "function"
+    optionalRequest(needsBoss && client.bosses && typeof client.bosses.bootstrap === "function"
       ? client.bosses.bootstrap()
       : null),
   ]);
@@ -692,14 +730,11 @@ async function buildZarubaTaskExecutionPlans(client, tasks, automation = {}) {
   let masterPlansPromise = null;
   const loadMasterPlans = () => {
     if (!masterPlansPromise) {
-      masterPlansPromise = Promise.all(unlockedMasters.map(async (master) => {
-        const training = normalizeMasterEnterResponse(await client.masters.enter(master.id), master);
-        return { master, training };
-      }));
+      masterPlansPromise = loadMasterPreviews(client, unlockedMasters);
     }
     return masterPlansPromise;
   };
-  const podogrev = needsPodogrev ? normalizePodogrevDashboard(podogrevResponse) : null;
+  const podogrev = needsPodogrev ? normalizePodogrevDashboard(podogrevResponse, new Date(), unwrapResponse(heatPlayer)) : null;
   const wheel = needsWheel ? unwrapResponse(wheelResponse) || {} : null;
   const wheelTickets = wheel ? Math.max(0, pickDeepNumber(wheel, [
     "tickets",
@@ -719,6 +754,21 @@ async function buildZarubaTaskExecutionPlans(client, tasks, automation = {}) {
   const zarubaWeaponStats = needsBossDamage
     ? normalizeZarubaWeaponStats(bossBootstrapResponse)
     : {};
+  const battle = unwrapResponse(bossBootstrapResponse);
+  const currentBoss = battle?.session && !battle.session.isCompleted
+    && !["completed", "reward", "reward_processing"].includes(battle.state)
+    && Number(battle.session.bossId) > 0
+    ? { id: Number(battle.session.bossId), title: pickString(battle.session.title, battle.session.bossTitle) }
+    : null;
+  const bossContext = {};
+  if (needsBoss && isSuccessfulResponse(bossBootstrapResponse)) {
+    bossContext.currentBoss = currentBoss;
+    const reward = displayBossReward(battle);
+    if (reward) {
+      const { ready, title, bossId, count } = reward;
+      bossContext.bossReward = { ready, title, bossId, count };
+    }
+  }
 
   return Promise.all(source.map(async (task) => {
     const remaining = getRemainingTaskAmount(task);
@@ -739,6 +789,7 @@ async function buildZarubaTaskExecutionPlans(client, tasks, automation = {}) {
         return {
           ...task,
           execution: buildExecutionSummary("queue_fallback", {
+            ...(task.kind === "boss" ? bossContext : {}),
             queueable: Boolean(task.targetId),
             remaining: null,
             targetId: task.targetId,
@@ -933,9 +984,11 @@ async function buildZarubaTaskExecutionPlans(client, tasks, automation = {}) {
       if (task.kind === "boss") {
         const damage = task.objective === "damage";
         const damagePlan = damage ? selectZarubaDamageWeapon(zarubaWeaponStats, remaining, { allowPurchase: true }) : null;
+        const statsKnown = Object.values(zarubaWeaponStats).some(item => item.damage > 0);
         return {
           ...task,
           execution: buildExecutionSummary(damage ? "boss_minimum_damage" : "boss_kill", {
+            ...bossContext,
             queueable: !damage || damagePlan.sufficient,
             status: damage && !damagePlan.sufficient ? "blocked" : "ready",
             remaining,
@@ -954,7 +1007,8 @@ async function buildZarubaTaskExecutionPlans(client, tasks, automation = {}) {
             label: damage
               ? damagePlan.sufficient
                 ? `${damagePlan.weapons.map((entry) => `${entry.label} × ${entry.uses}`).join(" + ")}: ${damagePlan.plannedDamage} урона${damagePlan.purchaseRubles ? ` · докупить на ${damagePlan.purchaseRubles} ₽` : " · из запасов"}`
-                : `Недостаточно оружия, чтобы нанести ${remaining} урона`
+                : statsKnown ? `Недостаточно оружия, чтобы нанести ${remaining} урона`
+                  : "Игра не вернула урон оружия. Обновите задания."
               : "Обычное убийство из очереди боссов",
           }),
         };
@@ -1046,11 +1100,10 @@ async function buildZarubaTaskExecutionPlans(client, tasks, automation = {}) {
       }
 
       if (task.kind === "podogrev") {
-        const canCollect = Boolean(podogrev && podogrev.available > 0 && podogrev.leftQuota > 0);
-        const collectTarget = Math.max(
-          0,
-          Math.min(remaining, Number(podogrev && podogrev.available || 0), Number(podogrev && podogrev.leftQuota || 0)),
-        );
+        const unverified = !podogrevResponse || podogrevResponse.ok === false
+          || (client.players?.init && podogrev?.free == null);
+        const collectTarget = unverified ? 0 : Math.min(remaining, podogrev?.receivable || 0);
+        const canCollect = collectTarget > 0;
         return {
           ...task,
           execution: buildExecutionSummary("podogrev_free", {
@@ -1062,8 +1115,10 @@ async function buildZarubaTaskExecutionPlans(client, tasks, automation = {}) {
             leftQuota: podogrev ? podogrev.leftQuota : 0,
             collectTarget,
             label: canCollect
-              ? `Собрать подогрев: ${collectTarget} шт. · осталось ${remaining}`
-              : "Ждём доступный подогрев или новый дневной лимит",
+              ? `Собрать подогрев · ${collectTarget} шт. из ${remaining}`
+              : unverified ? "Не удалось проверить подогрев и энергию"
+                : !podogrev.leftQuota ? "Дневной лимит подогрева исчерпан"
+                  : podogrev.free === 0 ? "Энергия полная. Сначала потратьте немного энергии" : "Ждём подогрев от друзей",
           }),
         };
       }
@@ -1121,7 +1176,7 @@ async function buildZarubaTaskExecutionPlans(client, tasks, automation = {}) {
   }));
 }
 
-function normalizeZarubaTasks(active) {
+function normalizeZarubaTasks(active, skipSoapCost = active?.skipSoapCost) {
   if (!active || typeof active !== "object") return [];
   const source = Array.isArray(active.tasks)
     ? active.tasks
@@ -1141,7 +1196,7 @@ function normalizeZarubaTasks(active) {
           ? [active]
           : [];
   return source
-    .map((task) => classifyZarubaTask(task))
+    .map((task) => classifyZarubaTask(task, skipSoapCost))
     .filter(Boolean);
 }
 
@@ -1159,12 +1214,43 @@ function isZarubaClaimCostVerifiedFree(dashboard, completionReady = false) {
   const pendingReward = dashboard && dashboard.pendingReward;
   if (!pendingReward) return completionReady === true;
   const cost = pendingReward && pendingReward.cost;
-  if (cost === undefined || cost === null) return completionReady === true;
-  return cost === 0 || Boolean(
-    cost
-    && typeof cost === "object"
-    && Object.values(cost).every((value) => Number(value) === 0),
-  );
+  if (cost === undefined || cost === null) {
+    // At the end of the timer the game may return only the reward panel.
+    return completionReady === true || (!dashboard.active && ["signetReward", "oreEarned", "xpReward"]
+      .some(key => zarubaInteger(pendingReward[key]) !== null));
+  }
+  return zarubaInteger(cost) === 0 || (typeof cost === "object" && !Array.isArray(cost)
+    && Object.values(cost).every(value => zarubaInteger(value) === 0));
+}
+
+function describeZarubaRound(game, tasks = normalizeZarubaTasks(game.active), now = Date.now()) {
+  const active = game.active;
+  const completionReady = isZarubaCompletionClaimReady(game, tasks);
+  const claimReady = completionReady || Boolean(!active && game.pendingReward);
+  const endUnix = zarubaInteger(active?.endUnix ?? active?.EndUnix);
+  const end = endUnix && (endUnix < 1e12 ? endUnix * 1000 : endUnix);
+  const expired = Boolean(!claimReady && end && now >= end);
+  const done = tasks.filter(task => task.completed).length;
+  const partial = tasks.reduce((sum, task) => {
+    if (task.completed || !task.requiredAmount) return sum;
+    return sum + Math.min(1, task.currentAmount / task.requiredAmount);
+  }, 0);
+  return {
+    active: Boolean(active && !claimReady && !expired),
+    completionReady, claimReady, expired,
+    canClaim: claimReady && isZarubaClaimCostVerifiedFree(game, completionReady),
+    canStart: !active && !game.pendingReward,
+    endTime: end || null,
+    done, total: tasks.length,
+    percent: tasks.length ? Math.floor((done + partial) * 100 / tasks.length) : null,
+  };
+}
+
+function zarubaStartBlock(game, modeId) {
+  const mode = game.modes.find(entry => String(entry.id) === String(modeId));
+  if (!mode) return "mode_unavailable";
+  if (!mode.unlocked) return "mode_locked";
+  return mode.exhausted ? "mode_limit_reached" : null;
 }
 
 function normalizeZarubaTaskLabelPattern(value) {
@@ -1300,6 +1386,23 @@ function zarubaRunKey(active) {
   });
 }
 
+function zarubaAttemptKey(active, taskId) {
+  // Extending the timer or returning a partial task list must not allow a
+  // second charge for a skip in an already identified round.
+  const start = active?.startUnix ?? active?.startedAt ?? active?.startTime;
+  const key = start == null ? zarubaRunKey(active) : stableVersion({ mode: active.mode, start });
+  return `${key}:${taskId}`;
+}
+
+function zarubaSkipPending(attempts, active, taskId) {
+  if (!taskId) return false;
+  if (Object.hasOwn(attempts, zarubaAttemptKey(active, taskId))) return true;
+  // Earlier versions stored only the task id and the time of the request.
+  if (!Object.hasOwn(attempts, taskId)) return false;
+  const start = Number(active?.startUnix || 0);
+  return !start || Number(attempts[taskId]) >= (start < 1e12 ? start * 1000 : start);
+}
+
 function normalizeZarubaRunSpending(value) {
   return Object.fromEntries(Object.entries(value || {}).slice(-20).map(([key, entry]) => [key, {
     reserved: asInt(entry?.reserved, 0),
@@ -1371,7 +1474,10 @@ function normalizeBaulAutomation(value = {}) {
     version: asInt(value.version, 0),
     updatedAt: value.updatedAt || null,
     enabled: toBool(value.enabled, false),
-    minLevel: asInt(value.minLevel, 25, 1, 25),
+    // 25 was the previous upper bound and default. Keep custom lower
+    // thresholds. A new explicit level (including 25) always remains fixed.
+    followMax: toBool(value.followMax, value.minLevel == null || Number(value.minLevel) === 25),
+    minLevel: asInt(value.minLevel, BAUL_MAX_LEVEL, 1),
     requireWearable: toBool(value.requireWearable, false),
     allowSoap: toBool(value.allowSoap, false),
     soapDailyLimit: asInt(value.soapDailyLimit, 0),
@@ -1393,8 +1499,8 @@ function normalizeFriendsAutomation(value = {}) {
     enabled: toBool(value.enabled, false),
     autoAccept: toBool(value.autoAccept, false),
     autoInvite: toBool(value.autoInvite, false),
-    sources: (Array.isArray(value.sources) ? value.sources : ["authority-top", "weekly-top"])
-      .map(String)
+    sources: (Array.isArray(value.sources) ? value.sources : ["authority-top", "weekly-damage"])
+      .map((source) => source === "weekly-top" ? "weekly-damage" : String(source))
       .slice(0, 20),
     hourlyLimit: asInt(value.hourlyLimit, 5, 0, 100),
     dailyLimit: asInt(value.dailyLimit, 20, 0, 500),
@@ -1419,7 +1525,8 @@ function normalizeFriendsAutomation(value = {}) {
 
 function isSuccessfulResponse(response) {
   const status = Number(response && response.status);
-  if (!response || response.ok === false || (Number.isFinite(status) && status >= 400)) return false;
+  if (!response || response.ok === false || response.data?.success === false || response.data?.ok === false
+    || (Number.isFinite(status) && status >= 400)) return false;
   const data = unwrapResponse(response);
   return !data || typeof data !== "object" || (data.success !== false && data.ok !== false && !data.error);
 }
@@ -1704,12 +1811,17 @@ function createProPrisonFeatureService(dependencies) {
 
   async function getBagsDashboard(sessionPath, previousDashboard = null, requestOptions = {}, family = "zaruba") {
     return withContext(sessionPath, async ({ client }) => {
-      const [zarubaResponse, menyalaResponse] = await Promise.all([
-        previousDashboard && family === "brigade" ? null : client.zaruba.wellState(requestOptions),
-        previousDashboard && family === "zaruba" ? null : client.menyala.state(requestOptions).catch(() => null),
-      ]);
+      // The combined shop currently returns both families. Older game versions
+      // and the small post-action refresh still need the separate well route.
+      const menyalaResponse = (previousDashboard && family === "zaruba") || !client.menyala?.state
+        ? null : await client.menyala.state(requestOptions).catch(() => null);
+      const combined = isSuccessfulResponse(menyalaResponse) && unwrapResponse(menyalaResponse)?.families?.zaruba;
+      const haveWell = combined && pickNumber(combined.balances?.signet, combined.balances?.signets) !== null
+        && ZARUBA_BAG_GROUPS.some(group => Array.isArray(combined[group.sourceKey]) && combined[group.sourceKey].length > 0);
+      const zarubaResponse = previousDashboard && family === "brigade" ? null
+        : haveWell ? { ok: true, data: combined } : await client.zaruba.wellState(requestOptions);
       if (!(previousDashboard && family === "brigade") && !isSuccessfulResponse(zarubaResponse)) {
-        throw new Error(`Не удалось получить зарубские сумки (HTTP ${zarubaResponse.status || "?"}).`);
+        throw new Error(`Не удалось получить зарубские сумки (HTTP ${zarubaResponse?.status || "?"}).`);
       }
       const dashboard = normalizeBagsDashboard(
         zarubaResponse,
@@ -1763,11 +1875,13 @@ function createProPrisonFeatureService(dependencies) {
       if (family !== "zaruba") {
         throw new Error("Руда переплавляется только в разделе зарубских сумок.");
       }
+      const { orePerSignet } = dashboard.exchange;
+      if (!orePerSignet) throw new Error("Игра не подтвердила курс переплавки.");
       if (!dashboard.exchange.canExchange) {
-        throw new Error(`Для переплавки нужно ${BAG_ORE_PER_SIGNET} руды.`);
+        throw new Error(`Для переплавки нужно ${orePerSignet} руды.`);
       }
       return withContext(sessionPath, async ({ client }) => {
-        const actualCost = { ore_signet: BAG_ORE_PER_SIGNET };
+        const actualCost = { ore_signet: orePerSignet };
         const mutation = await coordinator.run("bags:exchange-ore", {
           expectedCost: actualCost,
           dailyLimits: {},
@@ -1798,8 +1912,9 @@ function createProPrisonFeatureService(dependencies) {
       : dashboard.brigade.bags;
     const bag = bags.find((entry) => entry.bagId === bagId && (family !== "zaruba" || entry.mode === mode));
     if (!bag) throw new Error("Сумка отсутствует в свежем ответе игры.");
-    if (!bag.unlocked) throw new Error("Эта сумка ещё закрыта.");
+    if (!bag.unlocked) throw new Error(bag.lockReason || "Эта сумка ещё закрыта.");
     if (bag.completed) throw new Error("Все вещи из этой сумки уже собраны.");
+    if (!bag.cost) throw new Error("Игра не вернула цену открытия сумки.");
     if (bag.balance < bag.cost) {
       throw new Error(`Не хватает валюты: нужно ${bag.cost}, доступно ${bag.balance}.`);
     }
@@ -1817,7 +1932,7 @@ function createProPrisonFeatureService(dependencies) {
           throw new Error(`Игровой сервер отклонил открытие сумки (HTTP ${response.status || "?"}).`);
         }
         return {
-          response: sanitizeSensitive(unwrapResponse(response)),
+          response: await bagRewardDetails(response),
           actualCost,
         };
       });
@@ -1832,48 +1947,53 @@ function createProPrisonFeatureService(dependencies) {
     });
   }
 
-  async function getZarubaDashboard(sessionPath) {
-    return withContext(sessionPath, async ({ client }) => {
+  async function getZarubaDashboard(sessionPath, { preview = false } = {}) {
+    return withContext(sessionPath, async ({ client, selfUserId }) => {
       const response = await client.zaruba.state();
-      if (!isSuccessfulResponse(response)) {
-        throw new Error(`Не удалось получить состояние Зарубы (HTTP ${response.status || "?"}).`);
+      if (!isZarubaStateResponse(response)) {
+        throw new Error(`Не удалось получить состояние Зарубы (HTTP ${response?.status || "?"}).`);
       }
       const game = normalizeZarubaState(response);
       const automation = await zarubaStore.load();
       const runKey = zarubaRunKey(game.active);
       const spending = automation.rublesByRun[runKey];
-      const plannedTasks = await buildZarubaTaskExecutionPlans(
-        client,
-        normalizeZarubaTasks(game.active),
-        automation,
-      );
+      const currentTasks = normalizeZarubaTasks(game.active, game.skipSoapCost);
+      const round = describeZarubaRound(game, currentTasks);
+      const stateVersion = stableVersion({
+        modes: game.modes, progress: game.progress, balances: game.balances, active: game.active,
+        pendingReward: game.pendingReward, skipSoapCost: game.skipSoapCost, expired: round.expired,
+      });
+      if (preview) return { ...game, selfUserId, stateVersion, round, tasks: currentTasks };
+      const plannedTasks = round.active
+        ? await buildZarubaTaskExecutionPlans(client, currentTasks, automation) : currentTasks;
+      const questBosses = automation.queueBosses && plannedTasks.some((task) => task.kind === "boss" && !task.completed)
+        ? await loadFallbackCatalog() : undefined;
       const tasks = plannedTasks.map((task) => {
-        const retryAt = automation.deferredTasks[String(task.taskId)];
-        const policy = retryAt
-          ? { allowed: false, reason: "Ожидание повторной попытки; остальные задания продолжаются", retryAt }
-          : zarubaTaskPolicy(task, automation);
+        const key = zarubaAttemptKey(game.active, task.taskId);
+        const retryAt = automation.deferredTasks[key];
+        const skipPending = !task.completed && zarubaSkipPending(automation.skipAttempts, game.active, task.taskId);
+        const policy = skipPending ? { allowed: false, reason: "Ждём подтверждения пропуска" } : retryAt
+          ? { allowed: false, reason: "Ждём повторной попытки", retryAt }
+          : zarubaTaskPolicy(task, automation, questBosses);
         return {
           ...task,
+          skipPending,
           automationPolicy: policy,
           knowledge: buildZarubaTaskKnowledge(task),
         };
       });
       const taskCatalog = await observeZarubaTasks(tasks);
-      const task = tasks.find((entry) => !entry.completed) || null;
+      const task = round.active ? tasks.find((entry) => !entry.completed) || null : null;
       return {
         ...game,
+        selfUserId,
         runKey,
+        round,
         spending: { spent: spending?.spent || 0, reserved: spending?.reserved || 0, since: spending?.since || null },
         tasks,
         task,
         taskCatalog,
-        stateVersion: stableVersion({
-          modes: game.modes,
-          progress: game.progress,
-          balances: game.balances,
-          active: game.active,
-          pendingReward: game.pendingReward,
-        }),
+        stateVersion,
         automation,
       };
     });
@@ -1913,8 +2033,9 @@ function createProPrisonFeatureService(dependencies) {
     if (runKey === undefined) {
       runKey = await withContext(dependencies.sessionPath, async ({ client }) => {
         const response = await client.zaruba.state();
-        if (!isSuccessfulResponse(response)) return null;
-        return zarubaRunKey(normalizeZarubaState(response).active);
+        if (!isZarubaStateResponse(response)) return null;
+        const game = normalizeZarubaState(response);
+        return describeZarubaRound(game).active ? zarubaRunKey(game.active) : null;
       });
     }
     if (!runKey) return { allowed: false, reason: "zaruba_state_unavailable" };
@@ -1968,7 +2089,7 @@ function createProPrisonFeatureService(dependencies) {
     if (!ZARUBA_ACTIONS.has(action)) {
       throw new Error(`Недопустимое действие Зарубы: ${action || "не указано"}.`);
     }
-    const dashboard = await getZarubaDashboard(sessionPath);
+    const dashboard = await getZarubaDashboard(sessionPath, { preview: true });
     if (options.expectedStateVersion && options.expectedStateVersion !== dashboard.stateVersion) {
       const error = new Error("Состояние Зарубы изменилось. Обновите экран перед действием.");
       error.code = "state_version_mismatch";
@@ -1977,11 +2098,11 @@ function createProPrisonFeatureService(dependencies) {
     const mode = pickString(options.mode);
     const skipTask = action === "skip"
       ? dashboard.tasks.find((task) => String(task.taskId) === String(options.taskId)) : null;
-    if (action === "skip" && (!skipTask || skipTask.completed || !dashboard.active
-      || dashboard.active.finishedSuccess || dashboard.active.finishedFail)) {
+    if (action === "skip" && (!skipTask || skipTask.completed || !dashboard.round.active)) {
       throw new Error("Задание уже завершено или недоступно для пропуска.");
     }
-    const amount = action === "exchangeOre" ? null : asInt(options.amount, 0, 0, 1_000_000);
+    if (action === "skip" && !(skipTask.skipCostSoap > 0)) throw new Error("Игра не вернула цену пропуска за мыло.");
+    if (action === "claim" && !dashboard.round.claimReady) throw new Error("Награда Зарубы ещё не готова.");
     const selectedMode = action === "start"
       ? dashboard.modes.find((entry) => String(entry.id) === String(mode))
       : null;
@@ -1989,9 +2110,7 @@ function createProPrisonFeatureService(dependencies) {
       dashboard.pendingReward && dashboard.pendingReward.cost,
     );
     const expectedCost = action === "skip" ? { soap: skipTask.skipCostSoap }
-      : ["claim", "openBag"].includes(action)
-        ? pendingCost
-        : {};
+      : action === "claim" ? pendingCost : {};
     const plan = {
       action,
       mode: action === "start" ? mode : null,
@@ -2007,9 +2126,13 @@ function createProPrisonFeatureService(dependencies) {
     if (action === "start" && !selectedMode.unlocked) {
       throw new Error(selectedMode.lockReason || "Выбранный режим Зарубы заблокирован.");
     }
+    if (action === "start" && selectedMode.exhausted) {
+      throw new Error("В этом режиме закончились попытки на сегодня. Выберите другой режим.");
+    }
     if (action === "start" && dashboard.active) {
       throw new Error("Заруба уже активна. Дождитесь её завершения или заберите награду.");
     }
+    if (action === "start" && dashboard.pendingReward) throw new Error("Сначала заберите награду прошлой Зарубы.");
     if (options.dryRun !== false) {
       return { dryRun: true, executed: false, plan, dashboard };
     }
@@ -2020,11 +2143,8 @@ function createProPrisonFeatureService(dependencies) {
       || Number(options.maxSoap) !== expectedCost.soap || expectedCost.soap <= 0)) {
       throw new Error("Подтвердите свежую цену пропуска за мыло.");
     }
-    if (
-      ["claim", "openBag"].includes(action)
-      && Object.values(expectedCost).some((value) => value > 0)
-    ) {
-      throw new Error("Платная награда или мешок заблокированы: для этого действия нет отдельного подтверждённого лимита.");
+    if (action === "claim" && !dashboard.round.canClaim) {
+      throw new Error("Игра не подтвердила бесплатное получение награды. Проверьте её в игре.");
     }
 
     return withContext(sessionPath, async ({ client }) => {
@@ -2038,18 +2158,19 @@ function createProPrisonFeatureService(dependencies) {
         if (action === "skip") {
           // Persist before the POST, including uncertain network outcomes. A
           // second click or a process restart must not charge the same task twice.
+          const attemptKey = zarubaAttemptKey(dashboard.active, skipTask.taskId);
           await zarubaStore.save((current) => {
-            if (current.skipAttempts[skipTask.taskId]) {
-              throw new Error("Пропуск этого задания уже отправлен. Обновите состояние игры; повторное списание заблокировано.");
+            if (zarubaSkipPending(current.skipAttempts, dashboard.active, skipTask.taskId)) {
+              throw new Error("Пропуск этого задания уже отправлен. Повторное списание заблокировано.");
             }
-            return { skipAttempts: { ...current.skipAttempts, [skipTask.taskId]: Date.now() } };
+            return { skipAttempts: { ...current.skipAttempts, [attemptKey]: Date.now() } };
           });
           response = await client.zaruba.skip(skipTask.taskId);
           const rejected = unwrapResponse(response);
           if (rejected?.error === "not_enough_soap" || rejected?.reason === "not_enough_soap") {
             await zarubaStore.save((current) => {
               const skipAttempts = { ...current.skipAttempts };
-              delete skipAttempts[skipTask.taskId];
+              delete skipAttempts[attemptKey];
               return { skipAttempts };
             });
             throw new Error("Недостаточно мыла для пропуска задания.");
@@ -2061,8 +2182,6 @@ function createProPrisonFeatureService(dependencies) {
           response = await client.zaruba.start({ Mode: gameMode });
         }
         if (action === "claim") response = await client.zaruba.claim();
-        if (action === "openBag") response = await client.zaruba.openBag();
-        if (action === "exchangeOre") response = await client.zaruba.exchangeOre();
         if (!isSuccessfulMutationResponse(response)) {
           throw new Error(`Игровой сервер отклонил действие ${action} (HTTP ${response.status || "?"}).`);
         }
@@ -2071,7 +2190,8 @@ function createProPrisonFeatureService(dependencies) {
           actualCost: expectedCost,
         };
       });
-      await appendZarubaEvent({ ...await zarubaStore.load(), lastError: null }, action, { mode, amount, taskId: skipTask?.taskId, ok: true });
+      await appendZarubaEvent({ ...await zarubaStore.load(), lastError: null }, action, { mode, taskId: skipTask?.taskId,
+        ...(skipTask ? { label: skipTask.label, soap: skipTask.skipCostSoap } : {}), ok: true });
       return {
         dryRun: false,
         executed: true,
@@ -2091,18 +2211,22 @@ function createProPrisonFeatureService(dependencies) {
     }
     try {
       const dashboard = await getZarubaDashboard(sessionPath);
-      const tasks = (Array.isArray(dashboard.tasks) ? dashboard.tasks : [])
+      const tasks = (dashboard.round.active ? dashboard.tasks : [])
         .filter((task) => !task.completed);
-      const completionClaimReady = isZarubaCompletionClaimReady(dashboard, dashboard.tasks);
-      const claimReady = completionClaimReady || Boolean(!dashboard.active && dashboard.pendingReward);
+      const { completionReady: completionClaimReady, claimReady } = dashboard.round;
       const automationWorkEnabled = automation.enabled || options.force === true;
-      const queueReconciliation = options.dryRun === false && (automationWorkEnabled || claimReady)
+      const missingTasks = dashboard.round.active && !dashboard.tasks.length;
+      const queueReconciliation = options.dryRun === false && !missingTasks && (automationWorkEnabled || claimReady)
         ? await reconcileZarubaQueues(tasks, { sessionPath })
         : null;
       let action = { type: "noop", reason: "nothing_to_do" };
       const levelReached = automation.maxLevel !== null && dashboard.progress.level >= automation.maxLevel;
-      if (claimReady && automation.autoClaimFree && automation.claimRewards) {
-        const free = isZarubaClaimCostVerifiedFree(dashboard, completionClaimReady);
+      if (missingTasks) {
+        action = { type: "wait", reason: "tasks_unavailable" };
+      } else if (dashboard.round.expired) {
+        action = { type: "wait", reason: "round_settling" };
+      } else if (claimReady && automation.autoClaimFree && automation.claimRewards) {
+        const free = dashboard.round.canClaim;
         if (!free) {
           action = { type: "wait", reason: "claim_cost_unverified" };
         } else if (options.dryRun !== false) {
@@ -2123,6 +2247,7 @@ function createProPrisonFeatureService(dependencies) {
             && afterClaim
             && !afterClaim.active
             && !afterClaim.pendingReward
+            && !zarubaStartBlock(afterClaim, automation.selectedMode)
             && (automation.maxLevel === null || afterClaim.progress.level < automation.maxLevel)
           ) {
             await runZarubaAction({
@@ -2152,7 +2277,10 @@ function createProPrisonFeatureService(dependencies) {
       } else if (levelReached && !dashboard.active) {
         action = { type: "wait", reason: "max_level_reached", maxLevel: automation.maxLevel };
       } else if (!dashboard.active && automation.autoStart && automation.selectedMode) {
-        if (options.dryRun !== false) {
+        const block = zarubaStartBlock(dashboard, automation.selectedMode);
+        if (block) {
+          action = { type: "wait", reason: block, mode: automation.selectedMode };
+        } else if (options.dryRun !== false) {
           action = { type: "start", mode: automation.selectedMode, dryRun: true };
         } else {
           await runZarubaAction({
@@ -2219,13 +2347,13 @@ function createProPrisonFeatureService(dependencies) {
             });
           } catch (error) {
             await zarubaStore.save((current) => ({
-              deferredTasks: { ...current.deferredTasks, [String(task.taskId)]: Date.now() + 60_000 },
+              deferredTasks: { ...current.deferredTasks, [zarubaAttemptKey(dashboard.active, task.taskId)]: Date.now() + 60_000 },
             }));
             throw error;
           }
           if (result && (result.executed === false || result.ok === false)) {
             await zarubaStore.save((current) => ({
-              deferredTasks: { ...current.deferredTasks, [String(task.taskId)]: Date.now() + 60_000 },
+              deferredTasks: { ...current.deferredTasks, [zarubaAttemptKey(dashboard.active, task.taskId)]: Date.now() + 60_000 },
             }));
           }
           action = {
@@ -2430,7 +2558,7 @@ function createProPrisonFeatureService(dependencies) {
       }, async () => {
         const response = await client.bosses.buyWeapon(
           { weaponType, count },
-          { rateLimitRetries: 0 },
+          { rateLimitRetries: 0, retryOnRateLimit: false, retryOnAuth: false },
         );
         if (!isSuccessfulMutationResponse(response)) {
           throw new Error(`Покупка отклонена (HTTP ${response.status || "?"}).`);
@@ -2534,57 +2662,84 @@ function createProPrisonFeatureService(dependencies) {
   }
 
   async function updateBaulAutomation(options = {}) {
-    const current = await baulStore.load();
-    if (options.expectedVersion !== undefined && Number(options.expectedVersion) !== current.version) {
-      throw new Error("Настройки баула изменились в другой вкладке.");
-    }
-    return baulStore.save({
-      ...current,
-      ...options,
-      allowSoap: options.allowSoap === true && asInt(options.soapDailyLimit, 0) > 0,
+    return baulStore.save(current => {
+      if (options.expectedVersion !== undefined && Number(options.expectedVersion) !== current.version) {
+        throw new Error("Настройки баула изменились в другой вкладке. Обновите содержимое.");
+      }
+      const soapDailyLimit = asInt(options.soapDailyLimit, current.soapDailyLimit);
+      const allowSoap = (options.allowSoap ?? current.allowSoap) === true && soapDailyLimit > 0;
+      const followMax = options.followMax ?? (options.minLevel == null ? current.followMax : false);
+      const minLevel = asInt(options.minLevel, current.minLevel, 1);
+      return {
+        enabled: options.enabled ?? current.enabled, followMax, minLevel,
+        requireWearable: options.requireWearable ?? current.requireWearable,
+        allowSoap, soapDailyLimit, lastError: null, lastAction: null,
+      };
     });
   }
 
+  let baulTickRunning = false;
   async function runBaulAutomationTick(options = {}, sessionPath) {
-    let state = await baulStore.load();
+    if (baulTickRunning) return { skipped: true, reason: "busy" };
+    baulTickRunning = true;
+    try {
+      return await runBaulAutomationTickOnce(options, sessionPath);
+    } finally {
+      baulTickRunning = false;
+    }
+  }
+
+  async function runBaulAutomationTickOnce(options, sessionPath) {
+    const state = await baulStore.load();
     if (!state.enabled && options.force !== true) return { skipped: true, reason: "disabled", automation: state };
+    const dryRun = options.dryRun !== false;
+    const unchanged = async () => (await baulStore.load()).version === state.version;
     try {
       const dashboard = await getLootContainersDashboard({ rebuild: false }, sessionPath);
       const baul = dashboard.baul || {};
-      const hasWearable = Boolean(baul.pending && (baul.pending.hasTattoo || baul.pending.hasClothing));
-      let action = { type: "wait", reason: "threshold_not_reached" };
-      if (!baul.active) action = { type: "wait", reason: "baul_not_active" };
-      else if (Number(baul.level || 0) < state.minLevel) action = { type: "wait", reason: "min_level" };
-      else if (state.requireWearable && !hasWearable) action = { type: "wait", reason: "wearable_not_present" };
-      else if (!state.allowSoap) action = { type: "wait", reason: "soap_disabled" };
-      else if (state.soapSpentToday + Number(baul.cost?.amount || 20) > state.soapDailyLimit) {
-        action = { type: "wait", reason: "soap_daily_limit" };
-      } else if (options.dryRun !== false) {
-        action = { type: "open", dryRun: true, cost: baul.cost };
-      } else {
-        const result = await coordinator.run("baul:open", {
-          expectedCost: { soap: Number(baul.cost?.amount || 20) },
-          dailyLimits: { soap: state.soapDailyLimit },
-        }, async () => ({
-          response: await openLootContainer({
-            kind: "baul",
-            dryRun: false,
-            confirmed: true,
-            allowBelowMax: Number(baul.level || 0) < Number(baul.maxLevel || 25),
-          }, sessionPath),
-          actualCost: { soap: Number(baul.cost?.amount || 20) },
-        }));
-        state = await baulStore.save({
-          ...state,
-          soapSpentToday: state.soapSpentToday + Number(baul.cost?.amount || 20),
+      const cost = Number(baul.cost?.amount);
+      const hasWearable = baul.pending?.hasTattoo || baul.pending?.hasClothing;
+      const reason = !baul.ok ? "baul_status_unavailable"
+        : !baul.active ? "baul_not_active"
+        : state.followMax ? (!baul.isMaxLevel ? "min_level" : null)
+        : baul.level < state.minLevel ? "min_level" : null;
+      const wait = reason || (!baul.pending?.items?.length ? "baul_no_pending_rewards"
+        : state.requireWearable && !hasWearable ? "wearable_not_present"
+        : !state.allowSoap ? "soap_disabled"
+        : !Number.isSafeInteger(cost) || cost <= 0 || !baul.previewKey ? "baul_status_unavailable"
+        : baul.canAfford == null ? "soap_balance_unavailable"
+        : !baul.canAfford ? "not_enough_soap"
+        : state.soapSpentToday + cost > state.soapDailyLimit ? "soap_daily_limit" : null);
+      let action = wait ? { type: "wait", reason: wait } : { type: "open", cost: baul.cost, dryRun };
+      if (dryRun) return { skipped: false, action, automation: state };
+      if (!wait) {
+        const mutation = await coordinator.run("baul:open", {
+          expectedCost: { soap: cost }, dailyLimits: { soap: state.soapDailyLimit },
+        }, async () => {
+          const response = await openLootContainer({
+            kind: "baul", dryRun: false, confirmed: true, expectedAccountId: dashboard.selfUserId,
+            expectedPreview: baul.previewKey, allowBelowMax: !state.followMax && baul.belowMaxLevel,
+            stillAuthorized: unchanged,
+          }, sessionPath);
+          return { response, actualCost: { soap: response.opened ? cost : 0 } };
         });
-        action = { type: "open", dryRun: false, result: sanitizeSensitive(result.result.response) };
+        const response = mutation.result.response;
+        if (!response.opened) {
+          if (response.result) throw new Error("Игра не подтвердила выдачу баула. Проверьте содержимое и баланс.");
+          action = { type: "wait", reason: response.reason };
+        }
       }
-      state = await baulStore.save({ ...state, lastAction: { at: new Date().toISOString(), ...action }, lastError: null });
-      return { skipped: false, action, automation: state };
+      const automation = await baulStore.save(current => ({
+        soapSpentToday: current.soapSpentToday + (action.type === "open" ? cost : 0),
+        ...(current.version === state.version ? { lastAction: { at: new Date().toISOString(), ...action }, lastError: null } : {}),
+      }), { keepVersion: true });
+      return { skipped: false, action, automation };
     } catch (error) {
-      state = await baulStore.save({ ...state, enabled: false, lastError: error.message || String(error) });
-      return { skipped: false, ok: false, error: state.lastError, automation: state };
+      const message = error.message || String(error);
+      if (dryRun) return { skipped: false, ok: false, error: message, automation: state };
+      const automation = await baulStore.save(current =>
+        current.version === state.version ? { enabled: false, lastError: message } : {}, { keepVersion: true });
+      return { skipped: false, ok: false, error: message, automation };
     }
   }
 
@@ -2602,7 +2757,7 @@ function createProPrisonFeatureService(dependencies) {
     const dryRun = options.dryRun !== false;
     const actions = [];
     try {
-      if (state.autoAccept) {
+      if (state.autoAccept && state.pendingLimit > 0) {
         const accepted = await acceptFriendRequests({ max: state.pendingLimit, dryRun, delayMs: 300 }, sessionPath);
         actions.push({ type: "accept", selected: accepted.selectedTotal, ok: accepted.okCount });
       }
@@ -2618,7 +2773,7 @@ function createProPrisonFeatureService(dependencies) {
             delayMs: 500,
             excludeIds: state.processedIds,
           }, sessionPath);
-          const processed = (invited.targets || []).map((target) => String(target.userId)).filter(Boolean);
+          const processed = dryRun ? [] : (invited.results || []).filter((row) => row.ok).map((target) => String(target.userId)).filter(Boolean);
           const count = dryRun ? 0 : Number(invited.okCount || 0);
           state = await friendsStore.save({
             ...state,
@@ -2685,6 +2840,8 @@ module.exports = {
   normalizeGuildDashboard,
   normalizeZarubaAutomation,
   normalizeZarubaState,
+  isZarubaStateResponse,
+  describeZarubaRound,
   zarubaRunKey,
   normalizeZarubaTaskCatalog,
   normalizeZarubaTasks,

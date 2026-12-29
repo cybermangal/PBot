@@ -23,7 +23,7 @@ function fixture() {
 test("buys one missed day with the game's DayId contract", async () => {
   const { client, calls, options } = fixture();
   assert.deepEqual(await purchaseMonthlyDay(client, options), { ok: true, dayId: 1, priceSoap: 10 });
-  assert.deepEqual(calls, [["/api/monthly/buy-day", { json: { DayId: 1 } }]]);
+  assert.deepEqual(calls, [["/api/monthly/buy-day", { json: { DayId: 1 }, retryOnAuth: false, retryOnRateLimit: false }]]);
 });
 
 for (const [name, mutate] of Object.entries({
@@ -67,7 +67,7 @@ test("calendar offers priced purchases only for missed days and locks buttons wh
       if (!elements.has(id)) elements.set(id, {});
       return elements.get(id);
     },
-    renderStatGrid() {}, formatNumber: String, escapeHtml: String,
+    renderStatGrid() {}, syncObjectiveFilter() {}, formatNumber: String, escapeHtml: String,
     monthlyActionTitle: () => "Задание", monthlyPurchasePending: false,
   };
   vm.createContext(context);

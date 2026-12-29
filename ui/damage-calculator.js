@@ -40,6 +40,16 @@
     return Math.round(hp * multiplier);
   }
 
+  function personalDamageGoals(tiers, personalDamage, remainingHp) {
+    if (!Array.isArray(tiers) || !Number.isFinite(personalDamage) || personalDamage < 0
+      || !Number.isFinite(remainingHp) || remainingHp <= 0) return [];
+    return tiers.filter(tier => Number.isSafeInteger(tier?.personalDamage) && tier.personalDamage > 0)
+      .map(tier => {
+        const left = Math.max(0, Math.ceil(tier.personalDamage - personalDamage));
+        return { ...tier, left, reached: left === 0, exceedsHp: left > remainingHp };
+      });
+  }
+
   function calculateDamagePlan(input = {}) {
     const baseDamage = Math.max(0, Math.round(toFiniteNumber(input.baseDamage, 0)));
     const actionPercent = normalizeActionPercent(input.actionPercent);
@@ -90,6 +100,7 @@
   return Object.freeze({
     BOSS_MODE_HP_MULTIPLIERS,
     calculateDamagePlan,
+    personalDamageGoals,
     normalizeActionPercent,
     normalizeCritBonusPoints,
     normalizeCritChance,

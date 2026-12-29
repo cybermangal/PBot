@@ -1,10 +1,14 @@
 const fs = require("node:fs/promises");
 const path = require("node:path");
+const { gameAssetUrl } = require("./game-assets");
+const { writeJson } = require("./local-store");
+const { normalizeSources, bossDropIndex, collectionSource, cameraCollection } = require("./collection-sources");
 
 const { ARTIFACTS_DIR } = require("./pbot");
 
 const WEARABLE_CATALOG_CACHE_PATH = path.join(ARTIFACTS_DIR, "wearable-catalog-latest.json");
 const WEARABLE_CATALOG_CACHE_MAX_AGE_MS = 7 * 24 * 60 * 60_000;
+const WEARABLE_CATALOG_VERSION = 2;
 const CLOTHING_ZONE_COUNT = 8;
 const TATTOO_ZONE_COUNT = 42;
 const WEARABLE_ZONE_COUNT = Math.max(CLOTHING_ZONE_COUNT, TATTOO_ZONE_COUNT);
@@ -81,7 +85,7 @@ const WEARABLE_SOURCE_CATEGORIES = Object.freeze([
   Object.freeze({
     id: "gambling",
     title: "Азартные активности",
-    description: "Покер, Катала, Фартовый и Колесо фортуны.",
+    description: "Покер, Катала, Кости, Фартовый и Колесо фортуны.",
   }),
   Object.freeze({
     id: "zaruba",
@@ -191,6 +195,8 @@ function getDamageBonusTotal(value) {
 }
 
 function normalizeWearableItem(item, type) {
+  const original = gameAssetUrl(item?.imageUrl);
+  const image = gameAssetUrl(item?.cardPreviewUrl) || original;
   return {
     type,
     id: Number(item && item.id) || 0,
@@ -200,9 +206,10 @@ function normalizeWearableItem(item, type) {
     setDescription: item && item.setDescription ? String(item.setDescription) : "",
     description: item && item.description ? String(item.description) : "",
     sourceDescription: item && item.sourceDescription ? String(item.sourceDescription) : "",
-    imageUrl: item && (item.cardPreviewUrl || item.imageUrl)
-      ? String(item.cardPreviewUrl || item.imageUrl)
-      : null,
+    imageUrl: image,
+    ...(original && original !== image && !original.endsWith("/") ? { alternateImageUrl: original } : {}),
+    sources: normalizeSources(item?.sources),
+    combatBonusRequiresFullSet: item?.combatBonusRequiresFullSet === true,
     price: Number.isFinite(Number(item && item.price)) ? Number(item.price) : null,
     currency: item && item.currency ? String(item.currency) : null,
     canBeBought: typeof item?.canBeBought === "boolean" ? item.canBeBought : null,
@@ -350,6 +357,7 @@ function normalizeWearableCatalog(items, options = {}) {
   }
 
   const catalog = {
+    version: WEARABLE_CATALOG_VERSION,
     generatedAt: new Date().toISOString(),
     zoneCount: WEARABLE_ZONE_COUNT,
     items: [...unique.values()],
@@ -371,6 +379,12 @@ async function readWearableCatalogCache(options = {}) {
     if (!options.allowStale && ageMs > WEARABLE_CATALOG_CACHE_MAX_AGE_MS) {
       return null;
     }
+    // Older catalogs have relative paths for every zone. Repair in memory,
+    // without fetching all 50 clothing/tattoo pages again.
+    for (const item of parsed.items) {
+      item.imageUrl = gameAssetUrl(item.cardPreviewUrl) || gameAssetUrl(item.imageUrl);
+      if (item.alternateImageUrl) item.alternateImageUrl = gameAssetUrl(item.alternateImageUrl);
+    }
     return parsed;
   } catch (error) {
     if (error && error.code === "ENOENT") {
@@ -382,56 +396,32 @@ async function readWearableCatalogCache(options = {}) {
 
 async function fetchWearableCatalog(client, options = {}) {
   const items = [];
-
+  const zones = [];
   for (let zone = 1; zone <= WEARABLE_ZONE_COUNT; zone += 1) {
-    const [clothingResponse, tattooResponse] = await Promise.all([
-      zone <= CLOTHING_ZONE_COUNT
-        ? client.get("/api/clothing/by-zone", { query: { zone } })
-        : null,
-      zone <= TATTOO_ZONE_COUNT
-        ? client.get("/api/tattoo/by-zone", { query: { zone } })
-        : null,
-    ]);
-    const clothing = clothingResponse && clothingResponse.data && clothingResponse.data.clothing;
-    const tattoos = tattooResponse && tattooResponse.data && tattooResponse.data.tattoos;
-    if (
-      zone <= CLOTHING_ZONE_COUNT
-      && (
-        !clothingResponse
-        || clothingResponse.ok === false
-        || clothingResponse.data && clothingResponse.data.success === false
-        || !Array.isArray(clothing)
-      )
-    ) {
-      throw new Error(`Clothing catalog zone ${zone} could not be loaded.`);
+    if (zone <= CLOTHING_ZONE_COUNT) zones.push(["clothing", zone]);
+    if (zone <= TATTOO_ZONE_COUNT) zones.push(["tattoo", zone]);
+  }
+  async function loadZone([type, zone]) {
+    const response = await client.get("/api/" + type + "/by-zone", { query: { zone } });
+    const data = response?.data;
+    const rows = type === "tattoo" ? data?.tattoos : data?.clothing;
+    if (response?.ok === false || data?.success === false || !Array.isArray(rows)) {
+      throw new Error("Не удалось загрузить " + (type === "tattoo" ? "наколки" : "одежду") + " из зоны " + zone + ".");
     }
-    if (
-      zone <= TATTOO_ZONE_COUNT
-      && (
-        !tattooResponse
-        || tattooResponse.ok === false
-        || tattooResponse.data && tattooResponse.data.success === false
-        || !Array.isArray(tattoos)
-      )
-    ) {
-      throw new Error(`Tattoo catalog zone ${zone} could not be loaded.`);
-    }
-    items.push(
-      ...(Array.isArray(clothing)
-        ? clothing.map((item) => normalizeWearableItem(item, "clothing"))
-        : []),
-      ...(Array.isArray(tattoos)
-        ? tattoos.map((item) => normalizeWearableItem(item, "tattoo"))
-        : []),
-    );
+    return rows.map(item => normalizeWearableItem(item, type));
+  }
+  // Keep the existing limit of two parallel requests even after the last
+  // clothing zone. Publish the cache only after all pages are complete.
+  for (let i = 0; i < zones.length; i += 2) {
+    const pages = await Promise.all(zones.slice(i, i + 2).map(loadZone));
+    for (const page of pages) items.push(...page);
   }
 
   const catalog = normalizeWearableCatalog(items, {
     bossIds: options.bossIds,
   });
   if (options.writeCache !== false) {
-    await fs.mkdir(path.dirname(WEARABLE_CATALOG_CACHE_PATH), { recursive: true });
-    await fs.writeFile(WEARABLE_CATALOG_CACHE_PATH, `${JSON.stringify(catalog, null, 2)}\n`, "utf8");
+    await writeJson(WEARABLE_CATALOG_CACHE_PATH, catalog);
   }
   return catalog;
 }
@@ -444,7 +434,9 @@ async function loadWearableCatalog(client, options = {}) {
   const unobservedBossIds = currentBossIds === null
     ? []
     : findUnobservedBossIds(cached, currentBossIds);
-  if (cached && !options.forceRefresh && unobservedBossIds.length === 0) {
+  const needsUpdate = options.refreshOld && cached && (cached.version !== WEARABLE_CATALOG_VERSION
+    || Date.now() - (Date.parse(cached.generatedAt) || 0) >= WEARABLE_CATALOG_CACHE_MAX_AGE_MS);
+  if (cached && !options.forceRefresh && !needsUpdate && unobservedBossIds.length === 0) {
     return cached;
   }
 
@@ -454,7 +446,7 @@ async function loadWearableCatalog(client, options = {}) {
       refreshed = await wearableCatalogRefreshPromise;
     } catch (error) {
       if (cached && options.allowStale && !options.forceRefresh) {
-        return cached;
+        return { ...cached, outdated: true };
       }
       throw error;
     }
@@ -477,7 +469,7 @@ async function loadWearableCatalog(client, options = {}) {
     return await wearableCatalogRefreshPromise;
   } catch (error) {
     if (cached && options.allowStale && !options.forceRefresh) {
-      return cached;
+      return { ...cached, outdated: true };
     }
     throw error;
   }
@@ -521,11 +513,12 @@ function buildSourceWearableView(items, sourceType, sourceId, owned) {
 
   const sets = [...groups.values()].map((group) => {
     const collected = group.items.filter((item) => item.owned);
+    const complete = collected.length === group.items.length && group.items.length > 0;
     const potentialBonuses = {};
     const collectedBonuses = {};
     for (const item of group.items) {
       addBonusMaps(potentialBonuses, item.combatStatsBonus);
-      if (item.owned) {
+      if (item.owned && (!item.combatBonusRequiresFullSet || complete)) {
         addBonusMaps(collectedBonuses, item.combatStatsBonus);
       }
     }
@@ -533,7 +526,7 @@ function buildSourceWearableView(items, sourceType, sourceId, owned) {
       ...group,
       collected: collected.length,
       total: group.items.length,
-      complete: collected.length === group.items.length && group.items.length > 0,
+      complete,
       missing: group.items.filter((item) => !item.owned),
       collectedBonuses,
       potentialBonuses,
@@ -614,9 +607,11 @@ function buildCollectionGroup(group) {
     (left, right) => Number(left.zone) - Number(right.zone) || String(left.name).localeCompare(String(right.name), "ru"),
   );
 
+  const requiresFullSet = sortedItems.some(item => item.combatBonusRequiresFullSet);
+  const complete = sortedItems.length > 0 && sortedItems.every(item => item.owned);
   for (const item of sortedItems) {
     addBonusMaps(potentialBonuses, item.combatStatsBonus);
-    if (item.owned) {
+    if (item.owned && (!item.combatBonusRequiresFullSet || complete)) {
       addBonusMaps(collectedBonuses, item.combatStatsBonus);
     }
   }
@@ -633,6 +628,11 @@ function buildCollectionGroup(group) {
   const sourceLabels = [...new Set(
     sortedItems.map((item) => String(item.collectionSourceLabel || "").trim()).filter(Boolean),
   )].sort((left, right) => left.localeCompare(right, "ru"));
+  const firstTarget = sortedItems[0]?.target;
+  const commonTarget = firstTarget && sortedItems.every(item =>
+    item.target?.tab === firstTarget.tab && item.target?.mode === firstTarget.mode
+    && item.target?.id === firstTarget.id && item.target?.battleMode === firstTarget.battleMode
+    && item.target?.isDay === firstTarget.isDay) ? firstTarget : null;
 
   return {
     key: group.key,
@@ -640,12 +640,14 @@ function buildCollectionGroup(group) {
     type: group.type,
     name: group.name,
     description: pickMostFrequent(sortedItems.map((item) => item.setDescription), ""),
-    sourceLabel,
+    sourceLabel: sourceLabels.length > 1 && !commonTarget ? "Источники указаны у отдельных вещей" : sourceLabel,
     sourceLabels,
+    target: commonTarget,
+    requiresFullSet,
     imageUrl: sortedItems.find((item) => item.imageUrl)?.imageUrl || null,
     collected,
     total: sortedItems.length,
-    complete: collected === sortedItems.length && sortedItems.length > 0,
+    complete,
     collectedBonuses,
     potentialBonuses,
     visualOnly: !hasBonuses(potentialBonuses),
@@ -658,6 +660,9 @@ function buildCollectionGroup(group) {
       name: item.name,
       description: item.description || "",
       imageUrl: item.imageUrl,
+      alternateImageUrl: item.alternateImageUrl,
+      ...(!commonTarget && sourceLabels.length > 1 ? { sourceLabel: item.collectionSourceLabel } : {}),
+      ...(!commonTarget && item.target ? { target: item.target } : {}),
       combatStatsBonus: item.combatStatsBonus,
       owned: item.owned,
     })),
@@ -701,6 +706,7 @@ function buildCollectionCategory(category, groups) {
 
 function buildWearableCollectionDashboard(catalog, inventory, options = {}) {
   const owned = createOwnedWearableSets(inventory || {});
+  const dropIndex = bossDropIndex(options.bossCatalog);
   const grouped = new Map();
   const genericSetNames = new Set([
     "без комплекта",
@@ -711,12 +717,14 @@ function buildWearableCollectionDashboard(catalog, inventory, options = {}) {
   ]);
 
   for (const sourceItem of catalog && Array.isArray(catalog.items) ? catalog.items : []) {
-    const source = inferWearableCollectionSource(sourceItem);
+    const source = collectionSource(sourceItem, inferWearableCollectionSource(sourceItem), dropIndex);
     const item = {
       ...sourceItem,
       combatStatsBonus: normalizeBonusMap(sourceItem.combatStatsBonus),
       owned: Boolean(owned[sourceItem.type] && owned[sourceItem.type].has(Number(sourceItem.id))),
       collectionSourceLabel: source.sourceLabel,
+      target: source.target,
+      ...(source.hideDescription ? { description: "" } : {}),
     };
     const normalizedSetName = normalizeSearchText(item.setName);
     const groupIdentity = genericSetNames.has(normalizedSetName)
@@ -779,6 +787,8 @@ function buildWearableCollectionDashboard(catalog, inventory, options = {}) {
   return {
     generatedAt: new Date().toISOString(),
     catalogGeneratedAt: catalog && catalog.generatedAt ? catalog.generatedAt : null,
+    outdated: Boolean(catalog?.outdated),
+    cameras: cameraCollection(options.cameras, inventory, dropIndex),
     zoneCount: catalog && catalog.zoneCount ? Number(catalog.zoneCount) : WEARABLE_ZONE_COUNT,
     totals,
     specials: [
@@ -796,7 +806,7 @@ function buildWearableCollectionDashboard(catalog, inventory, options = {}) {
         name: "Связка ключей",
         sourceLabel: "Редкий приз покера",
         effect: "Позволяет нападать на большинство боссов без обычных ключей.",
-        owned: keychainBossIds.length > 0,
+        owned: options.bossPlayerStats === null ? null : keychainBossIds.length > 0,
         affectedBossCount: keychainBossIds.length,
         imageUrl: KEYCHAIN_IMAGE_URL,
         categoryId: "gambling",

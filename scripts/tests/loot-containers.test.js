@@ -174,3 +174,24 @@ test("wearable catalog adds exact clothing and tattoo names and preview images",
   }, catalog);
   assert.equal(entry.tattooSets[0].image, "https://example.test/tattoo-2944.webp");
 });
+
+test("unknown balances and failed game status cannot authorize a container opening", () => {
+  const full = { stats: { active: true, level: 25, pendingRewards: [{ type: "tattoo", id: "x", amount: 1 }] } };
+  const missing = buildLootContainersDashboard({ baulStatus: full, playerInit: { currencies: { soap: null } } });
+  assert.equal(missing.baul.soapBalance, null);
+  assert.equal(missing.baul.canAfford, null);
+  assert.equal(missing.baul.canOpen, false);
+  assert.equal(missing.parcel.ok, false);
+  assert.equal(missing.parcel.stewBalance, null);
+  assert.equal(missing.parcel.progress.remaining, null);
+  const inactive = buildLootContainersDashboard({
+    baulStatus: { ...full, success: false }, playerInit: { currencies: { soap: 200 } },
+    parcelStatus: { success: false, stewBalance: 55, progress: { current: 38, step: 50 } },
+  });
+  assert.equal(inactive.baul.canOpen, false);
+  assert.equal(inactive.parcel.canOpen, false);
+  assert.equal(inactive.parcel.progress.remaining, 12);
+  const zero = buildLootContainersDashboard({ parcelStatus: { stewBalance: 0 }, playerInit: { currencies: { soap: 0 } } });
+  assert.equal(zero.parcel.ok, true);
+  assert.equal(zero.baul.canAfford, false);
+});

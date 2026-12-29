@@ -1,0 +1,125 @@
+.beard-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 11px 14px;
+  border: 1px solid var(--line);
+  background: rgba(255,255,255,.025);
+  border-radius: 12px;
+  margin-bottom: 12px;
+}
+.beard-row strong, .beard-row .muted-copy { display: block; }
+.beard-row strong { margin-bottom: 3px; font-size: 15px; }
+.beard-row .muted-copy { font-size: 13px; line-height: 1.4; }
+#beard-dialog .solo-queue-warning-card { width: min(440px, calc(100vw - 24px)); color: var(--text); }
+#beard-dialog .button-row { margin-top: 18px; justify-content: flex-end; }
+#beard-feedback { color: var(--accent); font-size: 14px; line-height: 1.5; margin: 12px 0 0; }
+#beard-feedback.is-error { color: var(--warning); }
+@media (max-width: 580px) {
+  .beard-row { grid-template-columns: auto minmax(0, 1fr); gap: 8px; }
+  .beard-row button { grid-column: 1 / -1; }
+  #beard-dialog .button-row button { flex: 1 1 auto; }
+}
+
+.vorkuta-inline, .vorkuta-balance, .vorkuta-controls, #vorkuta-progress {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.vorkuta-inline, .vorkuta-balance {
+  border: 1px solid var(--line);
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: rgba(255,255,255,.025);
+  margin: 12px 0;
+  font-size: 15px;
+}
+.vorkuta-inline { flex-wrap: wrap; }
+[data-vorkuta-source] { display: block; font-size: 13px; margin-top: 4px; line-height: 1.4; }
+[data-vorkuta-source] .objective-link {
+  color: var(--accent);
+  font: inherit;
+  min-height: 24px;
+  padding: 2px 0;
+  white-space: normal;
+  text-align: left;
+}
+[data-vorkuta-source] .objective-link:disabled { opacity: .6; }
+#vorkuta-dialog {
+  color: var(--text); background: var(--panel); border: 1px solid var(--line-strong); border-radius: 14px;
+  width: min(520px, calc(100vw - 28px)); max-width: 98vw; max-height: 90dvh; padding: 20px; box-shadow: var(--shadow);
+}
+#vorkuta-dialog::backdrop { background: rgb(0 0 0 / .74); }
+#vorkuta-dialog .card-head { display: flex; flex-flow: row nowrap; align-items: flex-start; justify-content: space-between; gap: 10px; }
+#vorkuta-dialog .card-head > div { min-width: 0; }
+#vorkuta-close { flex-shrink: 0; }
+#vorkuta-dialog h2 { font-size: 19px; margin: 0; }
+#vorkuta-dialog h3 { font-size: 15px; margin: 16px 0 10px; }
+.vorkuta-controls { justify-content: flex-start; flex-wrap: wrap; }
+.vorkuta-controls label { font-size: 14px; color: var(--text-soft); }
+.vorkuta-controls input { width: 90px; min-height: 36px; text-align: center; }
+.vorkuta-controls input:invalid { border-color: var(--danger); }
+#vorkuta-open { margin-left: auto; min-width: 134px; }
+#vorkuta-message { margin: 12px 0 0; line-height: 1.45; font-size: 13px; }
+#vorkuta-message:empty { display: none; }
+#vorkuta-message.is-error { color: var(--warning); }
+#vorkuta-bar { min-width: 0; flex: 1; accent-color: var(--accent); }
+#vorkuta-rewards .loot-reward-chip { flex: 1 1 145px; min-width: 0; }
+#vorkuta-rewards .loot-reward-chip:not(:has(img)) { grid-template-columns: 1fr; }
+#vorkuta-rewards .loot-reward-chip strong { white-space: normal; overflow-wrap: anywhere; }
+#vorkuta-rewards .loot-reward-chip small { color: var(--accent); font-size: 14px; }
+@media (max-width: 560px) {
+  #vorkuta-dialog { padding: 14px; }
+  .vorkuta-controls { gap: 8px; }
+  .vorkuta-controls input { width: 74px; }
+  .vorkuta-controls label { flex: 1; }
+  #vorkuta-open, .vorkuta-inline > button { width: 100%; }
+  .vorkuta-balance { padding: 8px 10px; }
+}
+
+.camera-toolbar, .wearable-group-tools, .camera-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.camera-toolbar input[type="search"] { flex: 1 1 240px; min-width: 0; }
+.camera-gallery {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(224px, 100%), 1fr));
+  gap: 12px;
+}
+.camera-option {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  min-width: 0;
+  gap: 7px;
+  padding: 9px;
+  border: 1px solid var(--line);
+  background: rgba(0,0,0,.12);
+  border-radius: 12px;
+}
+.camera-option .objective-link { margin-top: auto; align-self: flex-start; }
+.camera-option small { color: var(--text-muted); overflow-wrap: anywhere; }
+.camera-heading strong { color: var(--text); font-size: 13px; }
+.camera-art {
+  aspect-ratio: 58 / 43;
+  width: 100%;
+  border-radius: 7px;
+  overflow: hidden;
+  background: rgba(0,0,0,.18);
+  display: grid;
+  place-items: center;
+}
+.camera-art img { width: 100%; height: 100%; min-height: 0; object-fit: contain; }
+.wearable-group-tools { margin: 6px 0 10px; }
+.wearable-locked { flex-basis: 100%; color: #e6ba5f; font-size: 12px; }
+.wearable-piece-grid .wearable-piece[hidden] { display: none; }
+.wearable-set-detail .wearable-piece .objective-link { margin: 0; font-size: 11px; white-space: normal; }
+.wearable-set-detail .wearable-piece > small { overflow-wrap: anywhere; white-space: normal; }
+.wearable-set-detail.only-missing .wearable-piece.is-missing { opacity: 1; }
+.wearable-set-detail .wearable-group-tools .toggle { min-width: 0; }

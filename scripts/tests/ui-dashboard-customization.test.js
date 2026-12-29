@@ -63,6 +63,9 @@ test("resource catalog uses native icons and excludes event resources", () => {
   assert.match(appSource, /\^eventtoken_/);
   const dashboardKeys = appSource.match(/const DASHBOARD_CURRENCY_KEYS = Object\.freeze\(\[([\s\S]*?)\]\);/);
   assert.ok(dashboardKeys);
+  assert.match(dashboardKeys[1], /"black_matches"/);
+  assert.match(appSource, /black_matches: "Чёрные спички"/);
+  assert.match(appSource, /black_matches: "\/assets\/resources\/black-matches\.svg"/);
   assert.doesNotMatch(dashboardKeys[1], /"ep"|"eventtoken_13"/);
 });
 
@@ -83,10 +86,10 @@ test("dashboard labels and counters match the requested wording", () => {
   assert.match(appSource, /label: "ЗШ"/);
   assert.match(appSource, /value: formatNumber\(achievements\.unlockedReward \|\| 0\)/);
   assert.match(appSource, /value: formatNumber\(total\)/);
-  for (const expected of ["Мой урон", "Общий урон", "Урон друзей", "Бригадный урон"]) {
+  for (const expected of ["Мой урон", "Урон по боссам", "Урон топ-100 за неделю"]) {
     assert.match(appSource, new RegExp(expected));
   }
-  for (const expected of ["за час", "за день", "за неделю"]) {
+  for (const expected of ["за час", "за 24 ч", "за 7 дней"]) {
     assert.match(appSource, new RegExp(expected));
   }
 });

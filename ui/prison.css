@@ -1,0 +1,56 @@
+.prison-parts { min-width: 0; }
+.prison-parts summary {
+  display: flex;
+  align-items: center;
+  gap: 8px 18px;
+  min-height: 28px;
+  cursor: pointer;
+  font-size: 16px;
+  font-weight: 700;
+  list-style: none;
+}
+.prison-parts summary::-webkit-details-marker { display: none; }
+.prison-parts summary::after { content: "+"; color: var(--accent); margin-left: auto; }
+.prison-parts[open] summary::after { content: "−"; }
+.prison-parts #prison-parts-count { white-space: pre-wrap; font-size: 13px; font-weight: 500; }
+.prison-parts-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 10px 0; }
+.prison-parts-head p { flex: 1 1 360px; }
+.prison-parts .muted-copy { line-height: 1.5; margin: 0; }
+#prison-parts-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
+#prison-parts-list[inert] { opacity: .68; }
+#prison-parts-list section { min-width: 0; }
+#prison-parts-list h3 { margin: 4px 0 10px; font-size: 15px; }
+#prison-parts-list h3 span { margin-left: 8px; color: var(--accent); font-size: 13px; }
+#prison-parts-list ul { display: grid; gap: 3px; margin: 0 0 8px; padding: 0; list-style: none; }
+#prison-parts-list .is-collected, #prison-parts-list .prison-part-goal {
+  display: flex;
+  width: 100%;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 6px 10px;
+  background: var(--panel-3);
+  border: 1px solid transparent;
+  border-radius: 6px;
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  overflow-wrap: anywhere;
+  color: var(--text);
+  cursor: pointer;
+}
+#prison-parts-list b { color: var(--accent); white-space: nowrap; }
+#prison-parts-list .is-collected { background: transparent; color: var(--text-soft); cursor: default; }
+#prison-parts-list .is-collected b { color: var(--text-soft); }
+#prison-parts-list button:enabled:hover { border-color: var(--accent); }
+#prison-parts-list button:disabled { cursor: default; opacity: .6; }
+#prison-parts-list [data-assemble] { margin-top: 10px; }
+#prison-parts-message { color: var(--success); margin: 10px 0 0; }
+#prison-parts-message.is-error { color: #ffc595; }
+@media (max-width: 740px) {
+  #prison-parts-list { grid-template-columns: minmax(0, 1fr); }
+  .prison-parts summary { flex-wrap: wrap; }
+  .prison-parts #prison-parts-count { order: 2; flex: 1 0 100%; }
+  #prison-parts-list [data-assemble] { width: 100%; white-space: normal; }
+}

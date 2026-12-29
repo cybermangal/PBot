@@ -1,11 +1,18 @@
 const fs = require("node:fs/promises");
 const path = require("node:path");
-const { createHash } = require("node:crypto");
+const { createHash, randomUUID } = require("node:crypto");
+const { AsyncLocalStorage } = require("node:async_hooks");
+const { setTimeout: waitForFriends } = require("node:timers/promises");
 const { loadComboWeaponPool } = require("./boss-combo-value");
-const { purchaseMonthlyDay } = require("./monthly-purchase");
+const comboDirectory = require("./combo-directory");
+const { purchaseMonthlyDay, claimMonthlyReward } = require("./monthly-purchase");
+const { inspectStashes, checkTransfer, changeStashWish } = require("./stash-tools");
 const { createDailyToiletPaperCollector } = require("./daily-toilet-paper");
 const dailyToiletPaperCollector = createDailyToiletPaperCollector({ withContext });
-const { normalizeMonthlyPolicy, monthlyTaskEnabled, applyMonthlyTargets } = require("./quest-policy");
+const { normalizeMonthlyPolicy, monthlyTaskEnabled, applyMonthlyTargets, bossQuestIssue } = require("./quest-policy");
+const miniGameRules = require("../../ui/mini-games");
+const { sources: gameBagSources, matchBalance, gameBagGroup, isGameBagReceipt, gameBagOutcome } = require("./game-bags");
+const { sanitizeSensitive } = require("./automation-state");
 
 const {
   DEFAULT_BASE_URL,
@@ -13,7 +20,28 @@ const {
   loadSessionSnapshot,
   resolveSessionPath,
 } = require("./api-client");
-const { collectLeaderboardIds } = require("./id-collector");
+const { collectLeaderboardIds, normalizeUserId } = require("./id-collector");
+const { DIRECTORY_PATH, emptyDirectory, saveObservations, asCollected, collectPlayerDirectory, friendListSources, createDirectoryBrowser, overlayDirectoryPlayer,
+  openPersonalFiles, refreshPlayerFiles, readProfileBatch, rememberRosterTalents, parseDirectoryIds } = require("./player-directory");
+const { listOrThrow, loadFriendIds, readFriendRequests, readRelationships, relationshipFilters,
+  summarizeRoster, rankedFriendTotals, createRosterReader } = require("./friend-roster");
+const { readShodnyak, actShodnyak } = require("./shodnyak");
+const { readPobeg, readPobegTop, readPobegPlan, actPobeg } = require("./pobeg");
+const { readSeason, seasonOffers, readBoardBonuses } = require("./season");
+const { readEventOffer, buyEventOffer } = require("./event-offers");
+const { readMerchant, actMerchant } = require("./friday-merchant");
+const { readFriendHeat, handleFriendHeat, withHeatLock, loadHeat, confirmedHeatResponse } = require("./friend-heat");
+const readDirectoryView = createDirectoryBrowser();
+const rosterReader = createRosterReader(30_000, path.dirname(DIRECTORY_PATH),
+  (roster, at) => rememberRosterTalents(roster, at, readDirectoryView));
+const { readJson: readLocalJson, writeJson: writeLocalJson, locked: withLocalFileLock } = require("./local-store");
+const { readBossHistory, readBossDamageWindows, readBattleContributions } = require("./boss-history");
+const { getTree, investPoint } = require("./talent-tree");
+const { normalizeBeard, applyBeardAction } = require("./beard");
+const { openBox, isNoVorkutaBoxesResponse } = require("./vorkuta-box");
+const { gameAssetUrl } = require("./game-assets");
+const { loadInviteLedger, runInviteBatch, inviteFromList } = require("./friend-invites");
+const { createFriendDiscovery } = require("./friend-discovery");
 const {
   createDamageIntel,
   createDamageReport,
@@ -24,13 +52,15 @@ const {
   attachWeeklyDamage,
   evaluateFriendCriteria,
   extractListPayload,
+  friendCounter,
   loadWeeklyDamageMap,
+  normalizeWeeklyDamageRows,
   normalizeCriteriaOptions: normalizeFriendCriteriaOptions,
   normalizeFriendCandidateRecord,
   normalizeIncomingFriendRequestRecords,
   serializeCriteria: serializeFriendCriteria,
 } = require("./friends-maintenance");
-const { buildBossCatalog, buildBossLimitsView } = require("./boss-catalog");
+const { buildBossCatalog, buildBossLimitsView, loadFallbackCatalog, normalizeDamageScaling } = require("./boss-catalog");
 const {
   ACTION_DEFINITIONS,
   buildBossActionCatalog,
@@ -52,9 +82,13 @@ const {
 const {
   normalizeBusinessDashboard,
   normalizeMasterEnterResponse,
+  loadMasterPreviews,
   normalizePodogrevDashboard,
+  selectPodogrevTokensUpToCount,
   normalizePrisonAutomationState,
 } = require("./prison-dashboard");
+const { applyPrisonQueueEdit, mergePrisonEnergyPolicy, getRecoveryDecision, energyRules, freeEnergyBudget, prisonStepProgress } = require("./prison-controls");
+const { getPrisonPartsWithClient, assemblePrisonPartsWithClient } = require("./prison-parts");
 const {
   addAmounts,
   calculatePlayerResourceDelta,
@@ -72,14 +106,18 @@ const {
   normalizeBaulOpenResult,
   normalizeParcelOpenResult,
 } = require("./loot-containers");
+const { buildLootContainerStats, readLootHistory, recordLootReceipt } = require("./loot-history");
 const {
   buildWearableCollectionDashboard,
   buildWearableDashboard,
   loadWearableCatalog,
-  normalizeSearchText,
   readWearableCatalogCache,
 } = require("./wearable-catalog");
 const { canBuyKeysForBoss } = require("./boss-keys");
+const {
+  bossVictoryLoot, buildBossRewardComboModes, enrichBossRewardItems, buildBossRewards, resolveCameraOwnership,
+} = require("./boss-rewards");
+const { displayBossReward, bossClaimSucceeded } = require("./boss-claim");
 const {
   getLetsCookAutomationState,
   getLetsCookDashboard,
@@ -88,12 +126,15 @@ const {
   updateLetsCookAutomation,
 } = require("./lets-cook");
 const { ARTIFACTS_DIR } = require("./pbot");
-const { getSupportersDirectory: loadSupportersDirectory } = require("./supporters-directory");
-const { VERBOSE_LOGGING, logEvent } = require("./logger");
+const { getSupportersDirectory: loadSupportersDirectory, profileNickname, supporterNames } = require("./supporters-directory");
+const { logEvent } = require("./logger");
 const {
   createProPrisonFeatureService,
+  stableVersion,
   normalizeZarubaWeaponStats,
   normalizeZarubaState,
+  isZarubaStateResponse,
+  describeZarubaRound,
   normalizeZarubaTasks,
   selectZarubaDamageWeapon,
 } = require("./pro-prison-features");
@@ -146,6 +187,7 @@ const BOSS_REWARD_SETTLE_RETRY_DELAYS_MS = Object.freeze([0]);
 const BOSS_REWARD_BACKGROUND_RETRY_DELAYS_MS = Object.freeze([
   100, 250, 500, 1_000, 2_000, 4_000, 8_000, 15_000, 30_000, 30_000,
 ]);
+const BOSS_REWARD_TASK_TIMEOUT_MS = 5 * 60_000;
 const ALWAYS_AUTO_BUY_START_BOSS_IDS = new Set([3]);
 const BOSS_KEY_PRICES_LATEST_PATH = path.join(ARTIFACTS_DIR, "boss-key-prices-latest.json");
 const BOSS_AUTOMATION_LATEST_PATH = path.join(ARTIFACTS_DIR, "boss-automation-latest.json");
@@ -157,12 +199,10 @@ const PRISON_AUTOMATION_ACCOUNT_MIGRATION_PATH = path.join(
 );
 const PRISON_ENERGY_COSTS_LATEST_PATH = path.join(ARTIFACTS_DIR, "prison-energy-costs-latest.json");
 const MISC_AUTOMATION_LATEST_PATH = path.join(ARTIFACTS_DIR, "misc-automation-latest.json");
-const MISC_VPARIT_LATEST_PATH = path.join(ARTIFACTS_DIR, "misc-vparit-latest.json");
+const MISC_VPARIT_RESULTS_DIR = path.join(ARTIFACTS_DIR, "misc-vparit");
 const MISC_MINIGAME_HISTORY_PATH = path.join(ARTIFACTS_DIR, "misc-minigame-history.json");
 const MISC_MINIGAME_AUTOMATION_LATEST_PATH = path.join(ARTIFACTS_DIR, "misc-minigame-automation-latest.json");
 const FARTOVY_AUTOSPIN_SETTINGS_PATH = path.join(ARTIFACTS_DIR, "fartovy-autospin-settings.json");
-const LOOT_CONTAINERS_HISTORY_PATH = path.join(ARTIFACTS_DIR, "loot-containers-history.json");
-const LOOT_CONTAINERS_STATS_PATH = path.join(ARTIFACTS_DIR, "loot-container-stats.json");
 const SPONSOR_PROFILE_CACHE_TTL_MS = 24 * 60 * 60_000;
 const SPONSOR_PROFILE_CONCURRENCY = 4;
 const SLOTS_AUTOSPIN_POLL_INTERVAL_MS = 5_000;
@@ -184,7 +224,6 @@ const VPI_AUTO_CLAIM_MAX_DELAY_MS = 2_147_000_000;
 // button. Wait only when the server explicitly reports a rate limit.
 const VPARIT_RATE_LIMIT_RETRIES = 2;
 let prisonAutomationStateWriteSequence = 0;
-const BOSS_COMBO_REWARDS_URL = "https://oldprison-prod.luckygem.online/assets/PrisonV3/bosses/JSON/boss_combo_rewards_v5.json";
 const MAX_BOSS_AUTOMATION_EVENTS = 800;
 const MAX_BOSS_AUTOMATION_ROUTINE_EVENTS = 100;
 const MAX_BOSS_RECENT_ACTIVITY = 60;
@@ -241,10 +280,12 @@ const DATE_KEY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 const DAMAGE_HISTORY_CAPTURE_INTERVAL_MS = 15 * 60_000;
 const friendsInviteProgressByKey = new Map();
 const sponsorProfileCache = new Map();
+let sponsorsChecked = false;
 const bossAutomationRuntime = {
   initialized: false,
   state: null,
   accountId: null,
+  sessionPath: null,
   statePath: null,
   eventsPath: null,
   timerId: null,
@@ -289,7 +330,11 @@ const miscAutomationRuntime = {
   tickCount: 0,
 };
 const miscVparitRuntime = {
+  defaultIntervalMs: 1150,
+  accountId: null,
   running: false,
+  cancelRequested: false,
+  intervalMs: 1150,
   phase: "idle",
   startedAt: null,
   finishedAt: null,
@@ -326,20 +371,15 @@ const friendsBatchRuntime = {
 let miscAutomationSerializedOperation = Promise.resolve();
 let friendsActionSerializedOperation = Promise.resolve();
 let miscVparitPromise = null;
-let miscMiniGameHistoryCache = null;
 let miscMiniGameWearableCatalogCache;
-let miscMiniGameAutomationPromise = null;
 const miniGameSerializedOperations = new Map();
 let fartovyAutoSpinSettingsCache = null;
 let fartovyAutoSpinSettingsAccountId = null;
 let fartovyAutoSpinSupervisorTimerId = null;
 let fartovyAutoSpinSupervisorRunning = false;
-let lootContainerHistoryCache = null;
-let lootContainerStatsCache = null;
 let lootContainerWearableCatalogCache;
-let lootContainerSerializedOperation = Promise.resolve();
-let miscDashboardCache = null;
-let miscDashboardInflight = null;
+const miscDashboardCache = new Map();
+const miscDashboardInflight = new Map();
 let prisonEnergyCostsCache = null;
 let prisonEnergyCostsInflight = null;
 let economyHistoryCache = null;
@@ -356,10 +396,11 @@ const vpiAutoClaimRuntime = {
   sessionPath: null,
   nextCheckAt: null,
 };
-const miscMiniGameAutomationRuntime = {
+function createMiniGameAutomationRuntime(kind = null) {
+  return {
   running: false,
   stopRequested: false,
-  kind: null,
+  kind,
   startedAt: null,
   finishedAt: null,
   settings: null,
@@ -373,9 +414,48 @@ const miscMiniGameAutomationRuntime = {
   lastError: null,
   reason: null,
   lastResult: null,
-};
-let lowestAuthorityTargetsCache = { loadedAt: 0, items: [] };
-let bossComboRewardsCache = { loadedAt: 0, data: null };
+  };
+}
+const miniGameAutomationRuntimes = new Map();
+const miniGameAutomationContext = new AsyncLocalStorage();
+const idleMiniGameAutomationRuntime = createMiniGameAutomationRuntime();
+
+function getMiniGameAutomationRuntime(kind) {
+  if (kind) {
+    if (!miniGameAutomationRuntimes.has(kind)) miniGameAutomationRuntimes.set(kind, createMiniGameAutomationRuntime(kind));
+    return miniGameAutomationRuntimes.get(kind);
+  }
+  return miniGameAutomationContext.getStore() || idleMiniGameAutomationRuntime;
+}
+let lowestAuthorityTargetsCache = { accountId: null, loadedAt: 0, items: [] };
+
+function invalidateFriendRoster() {
+  rosterReader.clear();
+  lowestAuthorityTargetsCache = { accountId: null, loadedAt: 0, items: [] };
+}
+
+function resetFriendAccount() {
+  friendsBatchRuntime.revision = (friendsBatchRuntime.revision || 0) + 1;
+  invalidateFriendRoster();
+  if (friendsBatchRuntime.active) cancelFriendsBatch(friendsBatchRuntime.active.id);
+  friendsBatchRuntime.last = null;
+}
+
+function resetMiscAccount() {
+  if (miscVparitRuntime.running) miscVparitRuntime.cancelRequested = true;
+  for (const runtime of miniGameAutomationRuntimes.values()) {
+    runtime.stopRequested = true;
+    runtime.endPause?.();
+  }
+  miniGameAutomationRuntimes.clear();
+  invalidateMiscDashboardCache();
+}
+
+function checkGameAccount(accountId, expectedAccountId) {
+  if (expectedAccountId != null && String(accountId) !== String(expectedAccountId)) {
+    throw Object.assign(new Error("Аккаунт изменился. Обновите вкладку."), { code: "AUTH_SESSION_CHANGED" });
+  }
+}
 let monthlyEnergySourcesCache = { loadedAt: 0, key: "", sources: { masters: {}, prisons: {} } };
 
 const BOSS_WEAPON_COUNT_FIELDS = Object.freeze({
@@ -459,10 +539,9 @@ function hasCompletedInteraction(progress, type, userId) {
   if (!ONE_PER_DAY_INTERACTION_TYPES.has(type)) {
     return false;
   }
-  const values = progress && progress.completedByType && Array.isArray(progress.completedByType[type])
-    ? progress.completedByType[type]
-    : [];
-  return values.includes(String(userId));
+  // The game uses one harknutOrDrojUsed flag for both actions on this target.
+  const types = type === "Harknut" || type === "TossDroj" ? ["Harknut", "TossDroj"] : [type];
+  return types.some((key) => progress?.completedByType?.[key]?.includes(String(userId)));
 }
 
 function markCompletedInteraction(progress, type, userId) {
@@ -484,7 +563,11 @@ function markCompletedInteraction(progress, type, userId) {
 }
 
 function runFriendsActionSerialized(operation) {
-  const run = friendsActionSerializedOperation.catch(() => undefined).then(operation);
+  const revision = friendsBatchRuntime.revision;
+  const run = friendsActionSerializedOperation.catch(() => undefined).then(() => {
+    if (revision !== friendsBatchRuntime.revision) throw new Error("Сменился аккаунт. Действие отменено.");
+    return operation();
+  });
   friendsActionSerializedOperation = run.catch(() => undefined);
   return run;
 }
@@ -538,8 +621,11 @@ function getFriendsBatchProgressView(batch) {
     displayTotal,
     displayCompleted,
     okCount: Math.max(0, Number(batch.okCount) || 0),
+    skippedCount: Math.max(0, Number(batch.skippedCount) || 0),
     failCount: Math.max(0, Number(batch.failCount) || 0),
     currentTarget: batch.currentTarget || null,
+    currentSource: batch.currentSource || null,
+    listGroup: batch.listGroup || null,
     friendsTotal: batch.friendsTotal ?? null,
     authorityProfilesTotal: batch.authorityProfilesTotal ?? null,
     profilePagesLoaded: batch.profilePagesLoaded ?? null,
@@ -549,8 +635,13 @@ function getFriendsBatchProgressView(batch) {
     requestPagesLoaded: batch.requestPagesLoaded ?? null,
     incomingRequestsLoaded: batch.incomingRequestsLoaded ?? null,
     talentTotalsLoaded: batch.talentTotalsLoaded ?? null,
+    talentTotalsCached: batch.talentTotalsCached ?? 0,
     talentTotalsTotal,
     talentTotalsUnavailable: batch.talentTotalsUnavailable ?? null,
+    achievements: Boolean(batch.achievements),
+    achievementsRead: batch.achievementsRead ?? 0,
+    intervalMs: batch.intervalMs ?? null,
+    retryAfterMs: batch.retryAfterMs ?? null,
     startedAt: new Date(startedAtMs).toISOString(),
     updatedAt: batch.updatedAt,
     finishedAt: batch.finishedAt || null,
@@ -594,9 +685,8 @@ function startFriendsBatch(kind) {
     finishedAt: null,
     error: null,
   };
-  let resolveCancellation;
-  const cancellation = new Promise((resolve) => { resolveCancellation = resolve; });
-  batch.resolveCancellation = resolveCancellation;
+  const cancellation = new AbortController();
+  batch.resolveCancellation = () => cancellation.abort();
   friendsBatchRuntime.nextId += 1;
   friendsBatchRuntime.active = batch;
 
@@ -609,7 +699,11 @@ function startFriendsBatch(kind) {
   return {
     update,
     isCancelled() { return batch.cancelRequested; },
-    wait(delayMs) { return Promise.race([sleep(delayMs), cancellation]); },
+    async wait(delayMs) {
+      // Remove each listener when its timer finishes, even during a long scan.
+      try { await waitForFriends(delayMs, undefined, { signal: cancellation.signal }); }
+      catch (error) { if (error.name !== "AbortError") throw error; }
+    },
     setPlan(total, patch = {}) {
       return update({
         total: Math.max(0, Number(total) || 0),
@@ -621,7 +715,8 @@ function startFriendsBatch(kind) {
       return update({
         completed: batch.completed + 1,
         okCount: batch.okCount + (ok ? 1 : 0),
-        failCount: batch.failCount + (ok ? 0 : 1),
+        failCount: batch.failCount + (ok === false ? 1 : 0),
+        skippedCount: (batch.skippedCount || 0) + (ok === null ? 1 : 0),
         currentTarget: target ? String(target) : null,
       });
     },
@@ -629,37 +724,49 @@ function startFriendsBatch(kind) {
 }
 
 function runFriendsBatchSerialized(kind, operation) {
+  // Give an explicit action priority over periodic discovery. Its in-flight
+  // page finishes and new players are saved before the next operation starts.
+  if (friendsBatchRuntime.active?.discovery) cancelFriendsBatch(friendsBatchRuntime.active.id);
   return runFriendsActionSerialized(async () => {
     const progress = startFriendsBatch(kind);
     const batch = friendsBatchRuntime.active;
+    const revision = friendsBatchRuntime.revision;
     try {
       const result = await operation(progress);
       const cancelled = batch.cancelRequested;
-      const stoppedStatus = result.results?.find((row) => [401, 403, 429].includes(row.status))?.status ?? null;
-      const failed = result.notAttemptedTotal > 0 || stoppedStatus !== null;
+      const stoppedStatus = result.stoppedStatus ?? result.results?.find((row) => [401, 403, 429].includes(row.status) || row.status >= 500)?.status ?? null;
+      const failed = result.notAttemptedTotal > 0 || result.failCount > 0 || stoppedStatus !== null;
       progress.update({
         status: cancelled ? "cancelled" : failed ? "failed" : "completed",
         stage: cancelled ? "Cancelled" : failed ? "Failed" : "Completed",
         error: cancelled ? null : stoppedStatus === 429
           ? "Игра ограничила частоту запросов (HTTP 429). Часть действий не выполнена; подождите перед повторным запуском."
-          : failed ? "Операция остановлена после ошибки API. Проверьте результат перед повторным запуском." : null,
+          : failed ? result.stoppedError || "Часть действий не выполнена. Проверьте результат перед повторным запуском." : null,
         currentTarget: null,
+        currentSource: null,
         finishedAtMs: Date.now(),
         finishedAt: new Date().toISOString(),
       });
+      if (!result.dryRun && ["accept", "cleanup", "invites"].includes(kind) && result.results?.length) {
+        rosterReader.clear();
+      }
       return { ...result, stoppedStatus, cancelled };
     } catch (error) {
       progress.update({
         status: "failed",
         stage: "Failed",
         currentTarget: null,
+        retryAfterMs: error?.retryAfterMs ?? null,
         error: error && error.message ? error.message : String(error),
         finishedAtMs: Date.now(),
         finishedAt: new Date().toISOString(),
       });
       throw error;
     } finally {
-      friendsBatchRuntime.last = batch;
+      if (["invites", "accept", "cleanup"].includes(kind) || (kind === "collect" && !batch.listGroup && !batch.discovery)) {
+        invalidateFriendRoster();
+      }
+      if (revision === friendsBatchRuntime.revision) friendsBatchRuntime.last = batch;
       if (friendsBatchRuntime.active === batch) {
         friendsBatchRuntime.active = null;
       }
@@ -1151,6 +1258,12 @@ function sanitizeAuthAccount(entry, activeAccountId) {
   };
 }
 
+function savedLoginFingerprint(account) {
+  return createHash("sha256")
+    .update(`${account.accessToken || ""}|${account.refreshToken || ""}|${account.initData || ""}`)
+    .digest("hex");
+}
+
 async function getSavedAuthAccounts(sessionPath) {
   const registry = await loadAuthAccountRegistry(sessionPath);
   const { session } = await loadSessionSnapshotSafe(registry.resolvedSessionPath);
@@ -1158,7 +1271,15 @@ async function getSavedAuthAccounts(sessionPath) {
   return {
     activeAccountId,
     count: registry.accounts.length,
-    accounts: registry.accounts.map((entry) => sanitizeAuthAccount(entry, activeAccountId)),
+    accounts: registry.accounts.map((entry) => {
+      const saved = sanitizeAuthAccount(entry, activeAccountId);
+      const key = `${registry.resolvedSessionPath}|${entry.accountId}`;
+      if (!entry.refreshToken && !entry.initData) saved.renewal = "manual";
+      else if (!saved.active && authAccountKeepAliveRejections.get(key) === savedLoginFingerprint(entry)) {
+        saved.renewal = "rejected";
+      }
+      return saved;
+    }),
   };
 }
 
@@ -1279,9 +1400,7 @@ async function keepAliveSavedAuthAccountsUnlocked(sessionPath) {
       skippedActive += 1;
       continue;
     }
-    const credentialFingerprint = createHash("sha256")
-      .update(`${account.accessToken || ""}|${account.refreshToken || ""}|${account.initData || ""}`)
-      .digest("hex");
+    const credentialFingerprint = savedLoginFingerprint(account);
     const rejectionKey = `${registry.resolvedSessionPath}|${account.accountId}`;
     if (authAccountKeepAliveRejections.get(rejectionKey) === credentialFingerprint) {
       updatedAccounts.push(account);
@@ -1540,7 +1659,11 @@ async function loginByInitDataUnlocked(options = {}, sessionPath) {
   const sameAccount = previousAuth.selfUserId && nextUserId
     ? previousAuth.selfUserId === nextUserId
     : Boolean(storedInitData && storedInitData === initData);
-  const accountChanged = Boolean(storedInitData && !sameAccount);
+  const accountChanged = Boolean((previousAuth.selfUserId || storedInitData) && !sameAccount);
+  if (accountChanged) {
+    resetFriendAccount();
+    resetMiscAccount();
+  }
   session.generatedAt = new Date().toISOString();
   session.frameUrl = session.frameUrl || `${baseUrl}/game`;
   session.telegram = {
@@ -1677,6 +1800,10 @@ async function loginByTokensUnlocked(options = {}, sessionPath) {
   const sameAccount = Boolean(previousAuth.selfUserId)
     && previousAuth.selfUserId === selfUserId;
   const accountChanged = Boolean(previousAuth.selfUserId) && !sameAccount;
+  if (accountChanged) {
+    resetFriendAccount();
+    resetMiscAccount();
+  }
   const nickname = extractPlayerNickname(validationPayload, selfUserId);
   const previousTelegram = session.telegram && typeof session.telegram === "object"
     ? session.telegram
@@ -2543,6 +2670,7 @@ function normalizeBossAutomationQueueEntry(rawEntry) {
     // it must not turn an explicitly selected solo fight into "Автоматически".
     mode: mode || null,
     comboMode,
+    ...(comboMode && ["daily", "manual"].includes(rawEntry.comboSource) ? { comboSource: rawEntry.comboSource } : {}),
     label: label || `#${bossId}`,
     ...(queueItemId ? { queueItemId } : {}),
     ...(hitTypes.length > 0 ? { hitTypes } : {}),
@@ -2598,49 +2726,51 @@ function clearBossAutomationQueueItemCombo(item) {
   return normalizeBossAutomationQueueEntry(next);
 }
 
-function removeUnavailableBossAutomationQueueCombos(queue, catalog) {
-  const bossById = new Map(
-    (Array.isArray(catalog && catalog.bosses) ? catalog.bosses : [])
-      .filter((boss) => boss && Number.isFinite(Number(boss.id)))
-      .map((boss) => [Number(boss.id), boss]),
-  );
-  const removed = [];
-  const normalizedQueue = normalizeBossAutomationQueue(queue).map((item) => {
-    const comboMode = normalizeBossAutomationComboMode(item.comboMode);
-    const boss = bossById.get(Number(item.bossId));
-    // An absent combo list can only occur in a legacy or incomplete catalog.
-    // Do not alter the queue until the game has supplied an authoritative list.
-    if (!comboMode || !boss || !Array.isArray(boss.comboModeKeys)) {
-      return item;
-    }
-    const availableModes = new Set(
-      boss.comboModeKeys.map(normalizeBossAutomationComboMode).filter(Boolean),
-    );
-    if (availableModes.has(comboMode)) {
-      return item;
-    }
-    const cleaned = clearBossAutomationQueueItemCombo(item);
-    removed.push({ from: item, item: cleaned });
-    return cleaned;
-  });
-  return { queue: normalizedQueue, removed };
+// A selected mode, the sequence for today and the fight difficulty are
+// independent. Do not send an old sequence after a retraction or rule change.
+function refreshBossQueueCombo(item, boss, library) {
+  const mode = normalizeBossAutomationComboMode(item.comboMode);
+  const modes = boss?.comboModeKeys ?? boss?.availableComboModes;
+  if (!mode || !Array.isArray(modes)) return item;
+  if (!modes.some((key) => normalizeBossAutomationComboMode(key) === mode)) {
+    return clearBossAutomationQueueItemCombo(item);
+  }
+  if (item.skipCombo) return item;
+  let hits = item.hitTypes;
+  if (item.comboSource === "daily" && library) {
+    const current = library.mskDate === getMoscowDateKey() && library.combos?.find((combo) =>
+      combo.bossId === Number(item.bossId) && combo.comboMode === mode);
+    hits = current?.sequence;
+  }
+  if (hits?.length && !comboDirectory.isComboSequenceAllowed(boss, mode, hits)) hits = undefined;
+  if (JSON.stringify(item.hitTypes || []) === JSON.stringify(hits || [])) return item;
+  return normalizeBossAutomationQueueEntry({ ...item, hitTypes: hits || [], finishWithNeedle: false });
 }
 
-async function reconcileBossAutomationQueueComboAvailability(catalog) {
-  const current = await ensureBossAutomationLoaded();
-  const cleanup = removeUnavailableBossAutomationQueueCombos(current.queue, catalog);
-  if (cleanup.removed.length === 0) {
-    return current;
-  }
-  const result = await applyAndSaveBossAutomationQueueOperations(
-    cleanup.removed.map(({ from, item }) => ({ type: "replace", from, item })),
-  );
-  if (result.applied.length > 0) {
-    await appendBossAutomationEvent("queue_combo_modes_removed", {
-      removed: result.applied.map((operation) => summarizeBossAutomationItem(operation.item)),
+function removeUnavailableBossAutomationQueueCombos(queue, catalog, library = null) {
+  const bossById = new Map((catalog?.bosses || []).map((boss) => [Number(boss.id), boss]));
+  const removed = [];
+  const updated = [];
+  const normalizedQueue = normalizeBossAutomationQueue(queue).map((item) => {
+    const next = refreshBossQueueCombo(item, bossById.get(item.bossId), library);
+    if (item !== next) (next.comboMode ? updated : removed).push({ from: item, item: next });
+    return next;
+  });
+  return { queue: normalizedQueue, removed, updated };
+}
+
+async function reconcileBossAutomationQueueComboAvailability(catalog, sessionPath, expectedAccountId, library) {
+  return runBossAutomationStateSerialized(async () => {
+    const current = await ensureBossAutomationLoadedUnlocked(sessionPath, expectedAccountId);
+    const cleanup = removeUnavailableBossAutomationQueueCombos(current.queue, catalog, library);
+    if (!cleanup.removed.length && !cleanup.updated.length) return current;
+    const saved = await saveBossAutomationStateUnlocked({ ...current, queue: cleanup.queue });
+    await appendBossAutomationEvent("queue_combos_refreshed", {
+      removed: cleanup.removed.map((operation) => summarizeBossAutomationItem(operation.item)),
+      updated: cleanup.updated.length,
     });
-  }
-  return result.saved;
+    return saved;
+  });
 }
 
 function areBossAutomationQueuesEqual(left, right) {
@@ -2731,6 +2861,7 @@ function areBossAutomationQueueItemsAddressableEqual(left, right) {
     )
     && normalizedLeft.mode === normalizedRight.mode
     && normalizedLeft.comboMode === normalizedRight.comboMode
+    && normalizedLeft.comboSource === normalizedRight.comboSource
     && normalizedLeft.label === normalizedRight.label
     && JSON.stringify(normalizedLeft.hitTypes || []) === JSON.stringify(normalizedRight.hitTypes || [])
     && normalizedLeft.finishWithNeedle === normalizedRight.finishWithNeedle
@@ -2813,6 +2944,7 @@ function applyBossAutomationQueueOperations(queue, rawOperations) {
         skipCombo: operation.item.skipCombo === true,
         finishWithNeedle: operation.item.finishWithNeedle === true,
         hitTypes: operation.item.hitTypes || [],
+        comboSource: operation.item.comboSource,
       });
       nextQueue[index] = item;
       applied.push({ type: operation.type, from: previous, item });
@@ -2942,9 +3074,9 @@ async function saveBossAutomationStateUnlocked(state) {
   return normalized;
 }
 
-async function applyAndSaveBossAutomationQueueOperations(rawOperations) {
+async function applyAndSaveBossAutomationQueueOperations(rawOperations, sessionPath, expectedAccountId) {
   return runBossAutomationStateSerialized(async () => {
-    const current = await ensureBossAutomationLoaded();
+    const current = await ensureBossAutomationLoadedUnlocked(sessionPath, expectedAccountId);
     const queueOperations = applyBossAutomationQueueOperations(current.queue, rawOperations);
     const saved = queueOperations.applied.length > 0
       ? await saveBossAutomationStateUnlocked({
@@ -3052,9 +3184,10 @@ function clearBossAutomationFollowupTimer() {
 function scheduleBossAutomationFollowupTick(reason, delayMs) {
   const safeDelayMs = Math.max(500, Number(delayMs || 0) || BOSS_AUTOMATION_ACTIVE_POLL_MS);
   clearBossAutomationFollowupTimer();
+  const tick = createBossTickCallback(reason);
   bossAutomationRuntime.followupTimerId = setTimeout(() => {
     bossAutomationRuntime.followupTimerId = null;
-    void runBossAutomationTick({ reason });
+    tick();
   }, safeDelayMs);
 }
 
@@ -3332,7 +3465,7 @@ function buildBossAutomationClaimActivity(claimResponse, options = {}) {
   const item = findBossAutomationTrackedItem(bossId, fallbackItem)
     || (bossId !== null ? { bossId, label: `#${bossId}` } : null);
   const claimOk = options.claimOk === undefined
-    ? Boolean(response && response.ok)
+    ? bossClaimSucceeded(claimResponse)
     : Boolean(options.claimOk);
 
   return {
@@ -3352,6 +3485,9 @@ function buildBossAutomationClaimActivity(claimResponse, options = {}) {
 }
 
 async function recordBossAutomationClaimActivity(claimResponse, options = {}) {
+  const status = claimResponse?.data?.status ?? claimResponse?.data?.data?.status;
+  // The pending list can change while a second window is claiming the reward.
+  if (!options.claimOk && ["busy", "not_ready", "no_reward", "changed"].includes(status)) return null;
   const activity = buildBossAutomationClaimActivity(claimResponse, options);
   const queueItemId = String(activity.item && activity.item.queueItemId || "").trim();
   const sessionId = String(activity.sessionId || "").trim();
@@ -3461,23 +3597,42 @@ function applyBossAutomationTimer(state) {
   }
 
   const intervalSec = clampBossAutomationIntervalSec(state.intervalSec);
-  bossAutomationRuntime.timerId = setInterval(() => {
-    void runBossAutomationTick({ reason: "interval" });
-  }, intervalSec * 1000);
+  bossAutomationRuntime.timerId = setInterval(createBossTickCallback("interval"), intervalSec * 1000);
+}
+
+function createBossTickCallback(reason) {
+  const { sessionPath, accountId } = bossAutomationRuntime;
+  return () => {
+    if (accountId !== bossAutomationRuntime.accountId || sessionPath !== bossAutomationRuntime.sessionPath) return;
+    void runBossAutomationTick({ reason, expectedAccountId: accountId }, sessionPath)
+      .catch((error) => logEvent("boss.automation.tick_error", { error }));
+  };
 }
 
 function scheduleBossAutomationImmediateTick(reason = "state_update") {
-  setTimeout(() => {
-    void runBossAutomationTick({ reason });
-  }, 0);
+  setTimeout(createBossTickCallback(reason), 0);
 }
 
-async function ensureBossAutomationLoaded(sessionPath) {
+function assertBossAccount(accountId, expectedAccountId) {
+  if (expectedAccountId != null && String(accountId) !== String(expectedAccountId)) {
+    throw Object.assign(new Error("Аккаунт изменился. Обновите список боссов."), { code: "AUTH_SESSION_CHANGED" });
+  }
+}
+
+// Account activation and queue edits must share a lock. Otherwise an older
+// dashboard response can apply its combo rules to the new account's queue.
+function ensureBossAutomationLoaded(sessionPath, expectedAccountId) {
+  return runBossAutomationStateSerialized(() => ensureBossAutomationLoadedUnlocked(sessionPath, expectedAccountId));
+}
+
+async function ensureBossAutomationLoadedUnlocked(sessionPath, expectedAccountId) {
   const context = await resolvePrisonAutomationAccountContext(sessionPath);
+  assertBossAccount(context.accountId, expectedAccountId);
   if (
     bossAutomationRuntime.initialized
     && bossAutomationRuntime.state
     && bossAutomationRuntime.accountId === context.accountId
+    && bossAutomationRuntime.sessionPath === context.sessionPath
   ) {
     const normalized = normalizeBossAutomationState(bossAutomationRuntime.state);
     const previousQueue = Array.isArray(bossAutomationRuntime.state.queue)
@@ -3495,7 +3650,14 @@ async function ensureBossAutomationLoaded(sessionPath) {
 
   clearBossAutomationTimer();
   clearBossAutomationFollowupTimer();
+  for (const task of bossRewardSettlementTasks.values()) clearBossRewardSettlementTask(task);
+  bossAutomationRuntime.pendingReward = null;
   bossAutomationRuntime.accountId = context.accountId;
+  bossAutomationRuntime.sessionPath = context.sessionPath;
+  bossAutomationRuntime.lastAction = null;
+  bossAutomationRuntime.lastError = null;
+  bossAutomationRuntime.snoozedUntil = null;
+  bossAutomationRuntime.snoozeReason = null;
   bossAutomationRuntime.statePath = path.join(path.dirname(context.statePath), "boss-automation-latest.json");
   bossAutomationRuntime.eventsPath = path.join(path.dirname(context.statePath), "boss-automation-events-latest.json");
   bossAutomationRuntime.events = [];
@@ -3700,13 +3862,57 @@ async function reconcileBossAutomationStartConfirmation(item, startResult, optio
   }
 }
 
+async function claimPendingBossReward(client, options) {
+  const snapshot = await client.bosses.bootstrap({ rateLimitRetries: 0 });
+  if (!isSuccessfulGameResponse(snapshot)) throw new Error("Не удалось проверить награду за бой. Обновите состояние.");
+  const data = snapshot.data?.data || snapshot.data;
+  const reward = displayBossReward(data);
+  if (!reward) throw new Error("Награда уже получена или недоступна.");
+  if (!reward.ready) throw new Error("Игра ещё начисляет награду.");
+  if (!reward.key || reward.key !== options.claimKey) throw new Error("Награда изменилась. Обновите состояние боя.");
+  if (options.dryRun === true) return { dryRun: true, reward };
+  const response = await client.bosses.claim(undefined, { expectedKey: reward.key });
+  if (!bossClaimSucceeded(response)) {
+    const status = response?.data?.status || response?.data?.data?.status;
+    if (status === "not_ready") throw new Error("Игра ещё начисляет награду.");
+    if (status === "no_reward") throw new Error("Награда уже получена или недоступна.");
+    throw new Error(getGameResponseMessage(response) || "Игра не подтвердила получение награды.");
+  }
+  const rewards = summarizeBossClaimRewards(response) || summarizeBossClaimRewards(data.reward);
+  // Only the activity recorder needs the fight ID. Neither raw game responses
+  // nor participant profiles belong in the UI result.
+  const sessionId = data.reward?.sessionId || response.data?.rewards?.sessionId || null;
+  return { reward, rewards, sessionId, response };
+}
+
+async function claimBossReward(options = {}, sessionPath) {
+  return runBossAutomationSerialized(() => withContext(sessionPath, async ({ client, selfUserId }) => {
+    if (!selfUserId || !options.expectedAccountId) throw new Error("Обновите аккаунт и список наград.");
+    assertBossAccount(selfUserId, options.expectedAccountId);
+    await ensureBossAutomationLoaded(sessionPath, selfUserId);
+    const result = await claimPendingBossReward(client, options);
+    if (result.dryRun) return result;
+    const { reward, rewards, sessionId, response } = result;
+    const bossId = reward.bossId || rewards?.bossId;
+    if (String(bossAutomationRuntime.accountId) === String(selfUserId) && bossId) {
+      const match = sessionId && bossAutomationRuntime.recentActivity?.find(entry =>
+        entry.sessionId === sessionId && Number(entry.item?.bossId) === Number(bossId));
+      const item = match?.item || { bossId, mode: reward.mode, label: reward.title || "#" + bossId,
+        queueItemId: "manual-reward-" + reward.key };
+      await recordBossAutomationClaimActivity(response, { claimOk: true, bossId, item, sessionId });
+    }
+    headerExtrasCache.delete(String(selfUserId));
+    return { selfUserId, claimed: true, bossId, title: reward.title, mode: reward.mode, rewards };
+  }));
+}
+
 async function claimBossRewardForAutomation(sessionPath, trigger = "automation") {
   await appendBossAutomationEvent("reward_claim_begin", { trigger });
   const result = await withContext(sessionPath, async ({ client }) => {
     const response = await client.bosses.claim();
     const snapshot = await loadBossRuntimeSnapshot(client, null);
     return {
-      ok: isSuccessfulGameResponse(response),
+      ok: bossClaimSucceeded(response),
       response,
       snapshot,
     };
@@ -4041,8 +4247,8 @@ function isQueuedZarubaDamageTask(item) {
   );
 }
 
-async function clearQueuedZarubaDamageTasks() {
-  const current = await ensureBossAutomationLoaded();
+async function clearQueuedZarubaDamageTasks(sessionPath, expectedAccountId) {
+  const current = await ensureBossAutomationLoaded(sessionPath, expectedAccountId);
   const queued = normalizeBossAutomationQueue(current.queue).filter(isQueuedZarubaDamageTask);
   if (queued.length === 0) {
     return { saved: current, removed: 0 };
@@ -4069,7 +4275,7 @@ async function clearQueuedZarubaDamageTasks() {
     }
     return { type: "replace", from: item, item: restored };
   });
-  const mutation = await applyAndSaveBossAutomationQueueOperations(operations);
+  const mutation = await applyAndSaveBossAutomationQueueOperations(operations, sessionPath, expectedAccountId);
   return { saved: mutation.saved, removed: queued.length };
 }
 
@@ -4180,6 +4386,7 @@ async function runBossAutomationAutoHit(startedItem, options = {}, sessionPath) 
   const comboStartedAt = new Date(comboStartedAtMs).toISOString();
   try {
     const request = {
+      expectedAccountId: options.expectedAccountId,
       bossId: startedItem.bossId,
       mode: startedItem.mode || undefined,
       comboMode: startedItem.skipCombo === true ? undefined : startedItem.comboMode || undefined,
@@ -4234,6 +4441,7 @@ async function runBossAutomationAutoHit(startedItem, options = {}, sessionPath) 
             };
           } else {
             const fallbackResult = await hitBoss({
+              expectedAccountId: options.expectedAccountId,
               bossId: startedItem.bossId,
               mode: startedItem.mode || undefined,
               types: fallbackPlan.hitTypes.join(","),
@@ -4398,8 +4606,8 @@ function getBossAutomationRunStatus(settle = {}, autoHit = {}) {
   return "started";
 }
 
-function shouldBossAutomationChainAfterSettle(settle = {}, queue = [], chainDepth = 0) {
-  if (!Array.isArray(queue) || queue.length === 0) {
+function shouldBossAutomationChainAfterSettle(settle = {}, queue = [], chainDepth = 0, autoStartNext = true) {
+  if (!autoStartNext || !Array.isArray(queue) || queue.length === 0) {
     return false;
   }
   if (Number(chainDepth || 0) >= BOSS_AUTOMATION_MAX_CHAIN_STARTS) {
@@ -4479,7 +4687,7 @@ async function settleBossAutomationStartedItem(startedItem, autoHit, startResult
   let backgroundSettlement = autoHit && autoHit.result && autoHit.result.rewardSettlement
     ? autoHit.result.rewardSettlement.background || null
     : null;
-  if (!rewardClaimed && summary && (summary.hasReward || summary.rewardReady)) {
+  if (!rewardClaimed && summary && summary.rewardStatus !== "not_ready" && (summary.hasReward || summary.rewardReady)) {
     claim = await claimBossRewardForAutomation(sessionPath, "started_item_settle");
     if (claim && claim.response) {
       await recordBossAutomationClaimActivity(claim.response, {
@@ -4552,12 +4760,36 @@ async function settleBossAutomationStartedItem(startedItem, autoHit, startResult
   };
 }
 
+function pauseForProcessingReward(summary, state) {
+  bossAutomationRuntime.lastError = null;
+  bossAutomationRuntime.lastAction = { type: "noop", reason: "reward_pending", at: new Date().toISOString() };
+  if (state.enabled && state.autoStartNext) {
+    scheduleBossAutomationFollowupTick("reward_pending", Math.min(30000, summary.rewardRetryAfterMs || 2500));
+  }
+  return { ok: true, started: false, reason: "reward_pending", automation: buildBossAutomationView(state) };
+}
+
 async function startNextBossFromAutomationQueueInternal(options = {}, sessionPath) {
-  let automationState = await ensureBossAutomationLoaded();
+  let automationState = await ensureBossAutomationLoaded(sessionPath, options.expectedAccountId);
+  const expectedAccountId = bossAutomationRuntime.accountId;
+  options = { ...options, expectedAccountId };
   let queue = normalizeBossAutomationQueue(automationState.queue);
   const skipped = [];
   const autoBuyKeysIfProfitable = toBool(options.autoBuyKeysIfProfitable, false);
   const chainDepth = Math.max(0, Number(options.chainDepth || 0) || 0);
+  const manualHead = chainDepth === 0 && options.requestedHead;
+  const automatic = chainDepth > 0 || options.automatic === true;
+  const stop = (reason, state) => ({
+    ok: true, started: false, reason, skipped, automation: buildBossAutomationView(state),
+  });
+  if (automatic && !automationState.autoStartNext) return stop("auto_start_disabled", automationState);
+  // A queued click may arrive after an automatic win or another window's edit.
+  // Do not turn that click into an attack on a different boss.
+  if (manualHead && (!queue.length || Number(manualHead.bossId) !== queue[0].bossId
+    || Number(manualHead.revision) !== Number(automationState.queueRevision)
+    || (manualHead.queueItemId && manualHead.queueItemId !== queue[0].queueItemId))) {
+    return stop("queue_head_changed", automationState);
+  }
   await appendBossAutomationEvent("start_next_begin", {
     options: {
       reason: options.reason || null,
@@ -4567,7 +4799,7 @@ async function startNextBossFromAutomationQueueInternal(options = {}, sessionPat
     queueLength: queue.length,
     queueHead: summarizeBossAutomationItem(queue[0]),
   });
-  if (bossAutomationRuntime.pendingReward) {
+  if (reconcileBossRewardSettlementPending()) {
     bossAutomationRuntime.lastAction = {
       type: "noop",
       at: new Date().toISOString(),
@@ -4585,7 +4817,7 @@ async function startNextBossFromAutomationQueueInternal(options = {}, sessionPat
       automation: buildBossAutomationView(automationState),
     };
   }
-  let snapshot = await getBossState({}, sessionPath);
+  let snapshot = await getBossState({ expectedAccountId }, sessionPath);
   let summary = snapshot && snapshot.snapshot && snapshot.snapshot.summary
     ? snapshot.snapshot.summary
     : null;
@@ -4594,7 +4826,7 @@ async function startNextBossFromAutomationQueueInternal(options = {}, sessionPat
   });
 
   if (summary && summary.hasSession) {
-    if (isSoloBossAutomationMode(summary.mode) && Number(summary.bossId || 0) > 0) {
+    if (!manualHead && isSoloBossAutomationMode(summary.mode) && Number(summary.bossId || 0) > 0) {
       const rememberedItem = bossAutomationRuntime.lastStarted
         && bossAutomationRuntime.lastStarted.item
         && Number(bossAutomationRuntime.lastStarted.item.bossId || 0) === Number(summary.bossId)
@@ -4679,7 +4911,7 @@ async function startNextBossFromAutomationQueueInternal(options = {}, sessionPat
         comboEconomy: autoHitSummary ? autoHitSummary.comboEconomy : null,
       });
       await appendBossAutomationEvent("active_session_auto_hit", bossAutomationRuntime.lastAction);
-      if (shouldBossAutomationChainAfterSettle(settle, queue, chainDepth)) {
+      if (shouldBossAutomationChainAfterSettle(settle, queue, chainDepth, Boolean(bossAutomationRuntime.state?.autoStartNext))) {
         await appendBossAutomationEvent("active_session_quick_chain", {
           item: summarizeBossAutomationItem(activeItem),
           status,
@@ -4742,6 +4974,9 @@ async function startNextBossFromAutomationQueueInternal(options = {}, sessionPat
     };
   }
 
+  if (summary?.rewardStatus === "not_ready") {
+    return { ...pauseForProcessingReward(summary, automationState), snapshot, skipped };
+  }
   if (summary && (summary.hasReward || summary.rewardReady)) {
     const lastStartedItem = bossAutomationRuntime.lastStarted
       && bossAutomationRuntime.lastStarted.item;
@@ -4799,12 +5034,12 @@ async function startNextBossFromAutomationQueueInternal(options = {}, sessionPat
     }
   }
 
-  // `/api/boss/check-session` and `/api/boss/rewards` are not an atomic pair.
+  // `/api/boss/check-session` and `/api/boss/bootstrap` are not an atomic pair.
   // During a fast team kill they can briefly report neither an active fight nor
   // a ready reward. Starting the next fight in that gap makes the game consume
   // the previous reward, so its exact contents can no longer be written to the
   // journal. Treat an active -> no-session edge as authoritative and claim once
-  // before touching the next queue item, even when `/rewards` is still stale.
+  // before touching the next queue item, even when `/bootstrap` is still stale.
   const sessionLossReward = getBossAutomationSessionLossRewardContext(
     bossAutomationRuntime.lastStarted,
     summary,
@@ -4869,7 +5104,7 @@ async function startNextBossFromAutomationQueueInternal(options = {}, sessionPat
     }
   }
 
-  let attemptsRemaining = queue.length;
+  let attemptsRemaining = manualHead ? Math.min(1, queue.length) : queue.length;
 
   while (queue.length > 0 && attemptsRemaining > 0) {
     attemptsRemaining -= 1;
@@ -4882,6 +5117,7 @@ async function startNextBossFromAutomationQueueInternal(options = {}, sessionPat
 
     try {
       preview = await startBoss({
+        expectedAccountId,
         ...buildBossAutomationStartPayload(item, { autoBuyKeysIfProfitable }),
         dryRun: true,
       }, sessionPath);
@@ -4904,7 +5140,7 @@ async function startNextBossFromAutomationQueueInternal(options = {}, sessionPat
           type: "replace",
           from: item,
           item: cleanedItem,
-        }]);
+        }], sessionPath, expectedAccountId);
         automationState = queueMutation.saved;
         queue = normalizeBossAutomationQueue(automationState.queue);
         const updatedItem = queueMutation.applied[0] && queueMutation.applied[0].item || cleanedItem;
@@ -4948,7 +5184,7 @@ async function startNextBossFromAutomationQueueInternal(options = {}, sessionPat
         item: queue[0],
         reason,
         at: deferred.item && deferred.item.lastDeferredAt,
-      }]);
+      }], sessionPath, expectedAccountId);
       automationState = queueMutation.saved;
       queue = normalizeBossAutomationQueue(automationState.queue);
       deferred.item = queueMutation.applied[0] && queueMutation.applied[0].item || deferred.item;
@@ -4982,7 +5218,7 @@ async function startNextBossFromAutomationQueueInternal(options = {}, sessionPat
         item: queue[0],
         reason,
         at: deferred.item && deferred.item.lastDeferredAt,
-      }]);
+      }], sessionPath, expectedAccountId);
       automationState = queueMutation.saved;
       queue = normalizeBossAutomationQueue(automationState.queue);
       deferred.item = queueMutation.applied[0] && queueMutation.applied[0].item || deferred.item;
@@ -5005,6 +5241,12 @@ async function startNextBossFromAutomationQueueInternal(options = {}, sessionPat
       continue;
     }
 
+    // The background runner also works with no browser tab open. Resolve the
+    // latest sequence against the actual start preview before rechecking the
+    // queue head. Never replace a live manual edit with the preview.
+    const daily = item.comboSource === "daily" && item.comboMode && !item.skipCombo
+      ? await comboDirectory.getComboDirectory() : null;
+    const preparedItem = refreshBossQueueCombo(item, previewBoss, daily);
     let startResult;
     let startAttemptStartedAtMs = null;
     try {
@@ -5012,8 +5254,12 @@ async function startNextBossFromAutomationQueueInternal(options = {}, sessionPat
         item: summarizeBossAutomationItem(item),
         payload: preview && preview.plan ? preview.plan.payload : buildBossAutomationStartPayload(item, { autoBuyKeysIfProfitable }),
       });
-      const latestState = await ensureBossAutomationLoaded();
+      const latestState = await ensureBossAutomationLoaded(sessionPath, expectedAccountId);
       const latestQueue = normalizeBossAutomationQueue(latestState.queue);
+      if (automatic && !latestState.autoStartNext) return stop("auto_start_disabled", latestState);
+      if (manualHead && Number(manualHead.revision) !== Number(latestState.queueRevision)) {
+        return stop("queue_head_changed", latestState);
+      }
       if (
         latestQueue.length === 0
         || !areBossAutomationQueueItemsAddressableEqual(latestQueue[0], item)
@@ -5032,6 +5278,7 @@ async function startNextBossFromAutomationQueueInternal(options = {}, sessionPat
         buildBossAutomationStartPayload(item, { autoBuyKeysIfProfitable }),
         sessionPath,
         {
+          expectedAccountId,
           preparedPlan: preview && preview.plan ? preview.plan : null,
           liteSnapshot: true,
         },
@@ -5108,11 +5355,11 @@ async function startNextBossFromAutomationQueueInternal(options = {}, sessionPat
     }
 
     if (started) {
-      const startedItem = queue[0];
+      const startedItem = preparedItem;
       const queueMutation = await applyAndSaveBossAutomationQueueOperations([{
         type: "remove",
-        item: startedItem,
-      }]);
+        item,
+      }], sessionPath, expectedAccountId);
       automationState = queueMutation.saved;
       queue = normalizeBossAutomationQueue(automationState.queue);
       const bossStartedAt = new Date(startConfirmedAtMs).toISOString();
@@ -5146,7 +5393,7 @@ async function startNextBossFromAutomationQueueInternal(options = {}, sessionPat
       });
       const autoHit = await runBossAutomationAutoHit(startedItem, options, sessionPath);
       if (isQueuedZarubaDamageTask(startedItem) && autoHit.attempted && !autoHit.error) {
-        const cleanup = await clearQueuedZarubaDamageTasks();
+        const cleanup = await clearQueuedZarubaDamageTasks(sessionPath, expectedAccountId);
         automationState = cleanup.saved;
         queue = normalizeBossAutomationQueue(automationState.queue);
         if (cleanup.removed > 0) {
@@ -5253,7 +5500,7 @@ async function startNextBossFromAutomationQueueInternal(options = {}, sessionPat
         comboEconomy: autoHitSummary ? autoHitSummary.comboEconomy : null,
       });
       await appendBossAutomationEvent("queue_item_started", bossAutomationRuntime.lastAction);
-      if (shouldBossAutomationChainAfterSettle(settle, queue, chainDepth)) {
+      if (shouldBossAutomationChainAfterSettle(settle, queue, chainDepth, Boolean(bossAutomationRuntime.state?.autoStartNext))) {
         await appendBossAutomationEvent("queue_item_quick_chain", {
           item: summarizeBossAutomationItem(startedItem),
           status,
@@ -5317,7 +5564,7 @@ async function startNextBossFromAutomationQueueInternal(options = {}, sessionPat
         item: queue[0],
         reason,
         at: deferred.item && deferred.item.lastDeferredAt,
-      }]);
+      }], sessionPath, expectedAccountId);
       automationState = queueMutation.saved;
       queue = normalizeBossAutomationQueue(automationState.queue);
       deferred.item = queueMutation.applied[0] && queueMutation.applied[0].item || deferred.item;
@@ -5404,14 +5651,14 @@ async function initializeBossAutomation(sessionPath) {
   return buildBossAutomationView(state);
 }
 
-async function getBossAutomationState(sessionPath) {
-  const state = await ensureBossAutomationLoaded(sessionPath);
+async function getBossAutomationState(sessionPath, expectedAccountId) {
+  const state = await ensureBossAutomationLoaded(sessionPath, expectedAccountId);
   return buildBossAutomationView(state);
 }
 
 async function updateBossAutomation(options = {}, sessionPath) {
   const update = await runBossAutomationStateSerialized(async () => {
-    const current = await ensureBossAutomationLoaded(sessionPath);
+    const current = await ensureBossAutomationLoadedUnlocked(sessionPath, options.expectedAccountId);
     const queueUpdate = getBossAutomationQueueUpdateDecision(current, options);
     const queueOperations = applyBossAutomationQueueOperations(current.queue, options.queueOperations);
     const nextQueue = queueOperations.applied.length > 0
@@ -5473,20 +5720,20 @@ async function startNextBossFromAutomationQueue(options = {}, sessionPath) {
 
 async function runBossAutomationTick(options = {}, sessionPath) {
   return runBossAutomationSerialized(async () => {
-    const state = await ensureBossAutomationLoaded();
+    const state = await ensureBossAutomationLoaded(sessionPath, options.expectedAccountId);
+    options = { ...options, automatic: true, expectedAccountId: bossAutomationRuntime.accountId };
     bossAutomationRuntime.running = true;
     bossAutomationRuntime.lastTickStartedAt = new Date().toISOString();
     bossAutomationRuntime.tickCount += 1;
-    await appendBossAutomationEvent("tick_begin", {
-      reason: options.reason || null,
-      tickCount: bossAutomationRuntime.tickCount,
-      enabled: state.enabled,
-      autoStartNext: state.autoStartNext,
-      queueLength: Array.isArray(state.queue) ? state.queue.length : 0,
-      queueHead: summarizeBossAutomationItem(Array.isArray(state.queue) ? state.queue[0] : null),
-    });
-
     try {
+      await appendBossAutomationEvent("tick_begin", {
+        reason: options.reason || null,
+        tickCount: bossAutomationRuntime.tickCount,
+        enabled: state.enabled,
+        autoStartNext: state.autoStartNext,
+        queueLength: Array.isArray(state.queue) ? state.queue.length : 0,
+        queueHead: summarizeBossAutomationItem(Array.isArray(state.queue) ? state.queue[0] : null),
+      });
       if (!state.autoStartNext) {
         clearBossAutomationFollowupTimer();
         bossAutomationRuntime.lastAction = {
@@ -5503,7 +5750,7 @@ async function runBossAutomationTick(options = {}, sessionPath) {
         };
       }
 
-      if (bossAutomationRuntime.pendingReward) {
+      if (reconcileBossRewardSettlementPending()) {
         bossAutomationRuntime.lastAction = {
           type: "noop",
           at: new Date().toISOString(),
@@ -5542,7 +5789,7 @@ async function runBossAutomationTick(options = {}, sessionPath) {
         };
       }
 
-      const snapshot = await getBossState({}, sessionPath);
+      const snapshot = await getBossState({ expectedAccountId: options.expectedAccountId }, sessionPath);
       const summary = snapshot && snapshot.snapshot && snapshot.snapshot.summary
         ? snapshot.snapshot.summary
         : null;
@@ -5607,6 +5854,7 @@ async function runBossAutomationTick(options = {}, sessionPath) {
         };
       }
 
+      if (summary.rewardStatus === "not_ready") return pauseForProcessingReward(summary, state);
       if (summary.hasReward || summary.rewardReady) {
         const lastStartedItem = bossAutomationRuntime.lastStarted
           && bossAutomationRuntime.lastStarted.item;
@@ -5796,7 +6044,9 @@ function buildBossKeyPriceView(catalog, cache) {
       });
     }
 
-    sources.get(sourceBossId).targets.push({
+    const entry = sources.get(sourceBossId);
+    if (boss.keyPrice && Number(boss.keyPrice.amount) > 0) entry.offer = boss.keyPrice;
+    entry.targets.push({
       bossId: Number.isFinite(targetBossId) ? targetBossId : null,
       title: targetBossTitle,
       requiredKeys,
@@ -5810,12 +6060,10 @@ function buildBossKeyPriceView(catalog, cache) {
       const inferredCurrency = sourceCategoryByBossId.get(Number(entry.sourceBossId)) === "guards"
         ? "paper"
         : "rubles";
-      const currency = observedCurrency || inferredCurrency;
-      const currencySource = observedCurrency ? "observed" : "inferred";
-      const priceRubles = observedPriceRubles !== null
-        ? observedPriceRubles
-        : DEFAULT_KEY_PRICE_RUBLES;
-      const priceSource = observedPriceRubles !== null ? "observed" : "default";
+      const currency = entry.offer?.currency || observedCurrency || inferredCurrency;
+      const currencySource = entry.offer ? "game" : observedCurrency ? "observed" : "inferred";
+      const priceRubles = entry.offer?.amount ?? observedPriceRubles ?? DEFAULT_KEY_PRICE_RUBLES;
+      const priceSource = entry.offer ? "game" : observedPriceRubles !== null ? "observed" : "default";
 
       return {
         sourceBossId: entry.sourceBossId,
@@ -5853,6 +6101,7 @@ function buildBossKeyPriceProbeTargets(catalog, options = {}) {
       !Number.isFinite(sourceBossId)
       || sourceBossId <= 0
       || requiredKeys <= 0
+      || boss?.keyPrice === null
       || !canBuyKeysForBoss(Number(boss && boss.id))
     ) {
       continue;
@@ -6106,7 +6355,7 @@ function isSuccessfulGameResponse(response) {
   }
 
   const payload = response.data;
-  if (payload && typeof payload === "object" && payload.success === false) {
+  if (payload && typeof payload === "object" && (payload.success === false || payload.data?.success === false)) {
     return false;
   }
 
@@ -6139,7 +6388,12 @@ async function loadWearableInventory(client, options = {}) {
     let emptyInventory = null;
     let lastResponse = null;
     for (let attempt = 1; attempt <= 2; attempt += 1) {
-      lastResponse = await client.get("/api/clothing/inventory");
+      try {
+        lastResponse = await client.get("/api/clothing/inventory");
+      } catch (error) {
+        if (error?.code === "AUTH_SESSION_CHANGED") throw error;
+        lastResponse = null;
+      }
       const inventory = normalizeWearableInventoryResponse(lastResponse);
       if (inventory) {
         if (inventory.ownedClothing.length > 0 || inventory.ownedTattoos.length > 0) {
@@ -6159,7 +6413,7 @@ async function loadWearableInventory(client, options = {}) {
         status: lastResponse ? lastResponse.status : null,
         reason: emptyInventory ? "unexpected_empty_inventory" : "invalid_response",
       });
-      return cached;
+      return { ...cached, outdated: true };
     }
     if (emptyInventory) {
       return emptyInventory;
@@ -6189,7 +6443,7 @@ function isPendingBossRewardResponse(response) {
     .trim()
     .toLowerCase();
 
-  return code === "PENDING_REWARD"
+  return code === "PENDING_REWARD" || message === "pending_reward" || payload.status === "pending_reward"
     || message.includes("reward not claimed")
     || /награда.{0,40}не (?:получена|забрана|собрана)/i.test(message);
 }
@@ -6203,7 +6457,7 @@ async function retryBossStartAfterPendingReward(client, payload, response) {
   }
 
   const claimResponse = await client.bosses.claim();
-  const claimOk = isSuccessfulGameResponse(claimResponse);
+  const claimOk = bossClaimSucceeded(claimResponse);
   let retryResponse = null;
 
   if (claimOk) {
@@ -6287,7 +6541,8 @@ function evaluateAutoBuyKeyForBoss(
   );
   const missingKeys = Math.max(0, requiredKeys - availableKeys);
   const manualPriceRubles = asNumber(keyPriceRubles, null);
-  const observedPrice = asNumber(observedKeyPriceRubles, null);
+  const offer = boss?.keyPrice ?? selectedBoss?.keyPrice;
+  const observedPrice = asNumber(offer?.amount ?? observedKeyPriceRubles, null);
   const keyPriceRublesFinal = manualPriceRubles !== null && manualPriceRubles > 0
     ? Math.max(0, manualPriceRubles)
     : observedPrice !== null && observedPrice > 0
@@ -6296,7 +6551,7 @@ function evaluateAutoBuyKeyForBoss(
   const keyPriceSource = manualPriceRubles !== null && manualPriceRubles > 0
     ? "manual"
     : observedPrice !== null && observedPrice > 0
-      ? "observed"
+      ? (offer ? "game" : "observed")
       : "default";
   const sourceBossId = selectedBoss && selectedBoss.keySourceBossId !== undefined
     ? selectedBoss.keySourceBossId
@@ -6309,7 +6564,7 @@ function evaluateAutoBuyKeyForBoss(
   const inferredCurrency = sourceBoss && sourceBoss.categoryKey === "guards"
     ? "paper"
     : "rubles";
-  const keyCurrency = normalizeCurrencyCode(observedKeyCurrency) || inferredCurrency;
+  const keyCurrency = normalizeCurrencyCode(offer?.currency || observedKeyCurrency) || inferredCurrency;
   const rewardAmount = extractBossCurrencyReward(boss, keyCurrency);
   const buyCostRubles = missingKeys * keyPriceRublesFinal;
   const netAmount = rewardAmount - buyCostRubles;
@@ -6329,6 +6584,8 @@ function evaluateAutoBuyKeyForBoss(
     : Boolean(boss && boss.keys && boss.keys.bypassedForAttack);
   const canBuy = !keyBypassed
     && requiredKeys > 0
+    && boss?.keyPrice !== null && selectedBoss?.keyPrice !== null
+    && ["rubles", "paper"].includes(keyCurrency)
     && canBuyKeysForBoss(selectedBossId)
     && sourceBossId !== null
     && sourceBossId !== undefined
@@ -6667,6 +6924,7 @@ function summarizeBossCheckSession(response) {
     baseHp: session ? pickNumeric(session.baseHp) : null,
     maxHp: session ? pickNumeric(session.maxHp, session.baseHp) : null,
     personalDamage: session ? pickNumeric(session.personalDamage, session.personalRawDamage) : null,
+    damageScaling: session ? normalizeDamageScaling(session.damageScaling ?? payload.damageScaling) : null,
     isCompleted,
     rewardClaimed: session ? Boolean(session.rewardClaimed) : false,
     endsAt: session ? session.endsAt ?? null : null,
@@ -7406,53 +7664,6 @@ function toRestoreFreeHitWeaponType(value) {
   }
 }
 
-function buildRestoreFreeHitPayloadCandidates(item) {
-  const weapon = item && item.type ? String(item.type).trim() : "";
-  if (!weapon) {
-    return [];
-  }
-
-  const weaponType = toRestoreFreeHitWeaponType(weapon);
-  const count = pickNumeric(item && item.payload ? item.payload.count : null);
-  const variants = [];
-  const add = (payload) => {
-    if (!payload || typeof payload !== "object") {
-      return;
-    }
-    variants.push(payload);
-  };
-
-  if (weaponType) {
-    add({ weaponType });
-  }
-
-  if (count !== null && count > 0) {
-    if (weaponType) {
-      add({ weaponType, count });
-    }
-    add({ weapon, count });
-    add({ type: weapon, count });
-  }
-  if (weaponType) {
-    add({ weaponType: weapon });
-  }
-  add({ weapon });
-  add({ type: weapon });
-
-  const deduped = [];
-  const seen = new Set();
-  for (const payload of variants) {
-    const key = JSON.stringify(payload);
-    if (seen.has(key)) {
-      continue;
-    }
-    seen.add(key);
-    deduped.push(payload);
-  }
-
-  return deduped;
-}
-
 function summarizeRestoreFreeHitAttempt(response, payload) {
   const data = getGameResponsePayload(response);
   const spent = pickNumeric(
@@ -7482,36 +7693,21 @@ function summarizeRestoreFreeHitAttempt(response, payload) {
 }
 
 async function tryRestoreBossMeleeCooldown(client, item, requestOptions = {}) {
-  const payloadCandidates = buildRestoreFreeHitPayloadCandidates(item);
-  const attempts = [];
+  const weaponType = toRestoreFreeHitWeaponType(item?.type);
+  if (!weaponType) throw new Error("Неизвестный рукопашный удар.");
+  const payload = { weaponType };
+  // The game accepts one exact enum. A second payload can charge for the same cooldown twice.
+  const response = await client.bosses.restoreFreeHit(payload, {
+    ...requestOptions, retryOnAuth: false, retryOnRateLimit: false,
+  });
+  const attempt = summarizeRestoreFreeHitAttempt(response, payload);
   const spentByCurrency = {};
-
-  for (const payload of payloadCandidates) {
-    const response = await client.bosses.restoreFreeHit(payload, requestOptions);
-    const attempt = summarizeRestoreFreeHitAttempt(response, payload);
-    attempts.push(attempt);
-
-    if (attempt.spent !== null && Number.isFinite(attempt.spent) && attempt.spent > 0) {
-      const currency = attempt.currency || "rubles";
-      spentByCurrency[currency] = (spentByCurrency[currency] || 0) + attempt.spent;
-    }
-
-    if (attempt.ok) {
-      break;
-    }
-    if (isBossRateLimitedResponse(response)) {
-      break;
-    }
-  }
-
-  const selectedAttempt = attempts.length > 0 ? attempts[attempts.length - 1] : null;
-  const ok = Boolean(selectedAttempt && selectedAttempt.ok);
-
+  if (attempt.ok && attempt.spent > 0) spentByCurrency[attempt.currency || "rubles"] = attempt.spent;
   return {
-    ok,
-    attempts,
-    selectedAttempt,
-    message: selectedAttempt ? selectedAttempt.message : null,
+    ok: attempt.ok,
+    attempts: [attempt],
+    selectedAttempt: attempt,
+    message: attempt.message,
     spentByCurrency,
     spentTotal: Object.values(spentByCurrency).reduce((sum, value) => sum + Number(value || 0), 0),
   };
@@ -7560,11 +7756,8 @@ async function loadBossRuntimeSnapshot(client, bossId) {
   const friendDamageResponse = session.hasSession || bossId !== null && bossId !== undefined
     ? await client.bosses.friendDamage(query)
     : null;
-  const rewardsResponse = await client.bosses.rewards();
   const friendDamage = summarizeBossFriendDamage(friendDamageResponse);
-  const rewards = summarizeBossRewards(rewardsResponse);
   const friendDamageReliable = Boolean(friendDamageResponse) && friendDamage.ok;
-  const rewardsReliable = Boolean(rewardsResponse) && rewards.ok;
   const currentHp = pickNumeric(
     session.currentHp,
     friendDamageReliable ? friendDamage.currentHp : null,
@@ -7573,12 +7766,19 @@ async function loadBossRuntimeSnapshot(client, bossId) {
     || (friendDamageReliable && friendDamage.isOver === true)
     || (currentHp !== null && currentHp === 0);
   const hasActiveSession = Boolean(session.hasSession && !isCompleted);
+  const rewardsResponse = hasActiveSession && !session.hasReward ? null : await client.bosses.rewards();
+  const rewards = summarizeBossRewards(rewardsResponse);
+  const rewardsReliable = Boolean(rewardsResponse) && rewards.ok;
   const sessionRewardReady = Boolean(
     session.hasReward
     || (session.hasSession && isCompleted && !session.rewardClaimed)
   );
-  const rewardReady = sessionRewardReady || (!hasActiveSession && rewardsReliable && rewards.ready);
-  const rewardSource = sessionRewardReady
+  const processing = !hasActiveSession && rewardsReliable && rewards.status === "not_ready";
+  const rewardReady = !processing && (sessionRewardReady || (!hasActiveSession && rewardsReliable && rewards.ready));
+  const unknownRewards = !hasActiveSession && !sessionRewardReady && !rewardsReliable;
+  const rewardSource = processing || (!hasActiveSession && rewardsReliable && rewards.ready && rewards.bossId)
+    ? rewards
+    : sessionRewardReady
     ? {
         status: "ready",
         bossId: session.bossId ?? bossId ?? null,
@@ -7595,16 +7795,15 @@ async function loadBossRuntimeSnapshot(client, bossId) {
     friendDamageResponse,
     rewardsResponse,
     summary: {
-      ok: true,
-      stateReliable: true,
-      stateUnknown: false,
-      unknownReason: null,
+      ok: !unknownRewards,
+      stateReliable: !unknownRewards,
+      stateUnknown: unknownRewards,
+      unknownReason: unknownRewards ? buildBossRuntimeFailureReason(rewardsResponse, "reward_check_failed") : null,
       bossId: session.bossId ?? bossId ?? null,
       sessionId: session.sessionId,
       hasSession: hasActiveSession,
-      // `/api/boss/rewards` is global and may contain a claimed/ready reward from another boss.
-      // When an active session exists, trust `/api/boss/check-session` for reward state.
-      hasReward: rewardReady,
+      // Pending rewards from bootstrap are global, never attach them to a different active fight.
+      hasReward: processing || rewardReady,
       rewardReady,
       rewardClaimed: session.rewardClaimed,
       isCompleted,
@@ -7613,6 +7812,7 @@ async function loadBossRuntimeSnapshot(client, bossId) {
       maxHp: session.maxHp,
       mode: session.mode,
       personalDamage: session.personalDamage,
+      damageScaling: session.damageScaling,
       friendDamageItemsCount: friendDamageReliable ? friendDamage.itemsCount : 0,
       rewardStatus: rewardSource ? rewardSource.status : null,
       rewardBossId: rewardSource ? rewardSource.bossId : null,
@@ -7695,6 +7895,7 @@ async function loadBossRuntimeSnapshotLite(client, bossId) {
       maxHp: session.maxHp,
       mode: session.mode,
       personalDamage: session.personalDamage,
+      damageScaling: session.damageScaling,
       friendDamageItemsCount: 0,
       rewardStatus: rewardReady ? "ready" : null,
       rewardBossId: rewardReady ? session.bossId ?? bossId ?? null : null,
@@ -7769,6 +7970,7 @@ async function settleBossRewardClaim(client, bossId, initialSnapshot, options = 
       return { snapshot, claim, completionObserved, pending: false, attempts };
     }
 
+    if (summary.rewardStatus === "not_ready") continue;
     const rewardReady = summary.rewardReady === true || summary.hasReward === true;
     if (!completionObserved && !rewardReady) {
       return { snapshot, claim, completionObserved, pending: false, attempts };
@@ -7780,7 +7982,10 @@ async function settleBossRewardClaim(client, bossId, initialSnapshot, options = 
       continue;
     }
 
-    const response = await client.bosses.claim();
+    const response = await client.bosses.claim(undefined, {
+      expectedBossId: bossId,
+      expectedSessionId: observedSummary?.sessionId || summary.sessionId,
+    });
     attempts += 1;
     if (refreshAfterClaim) {
       const refreshedSnapshot = await loadSnapshot(bossId);
@@ -7789,7 +7994,7 @@ async function settleBossRewardClaim(client, bossId, initialSnapshot, options = 
       }
     }
     claim = {
-      ok: isSuccessfulGameResponse(response),
+      ok: bossClaimSucceeded(response),
       response,
       rewards: summarizeBossClaimRewards(response),
       snapshot: getBossAutomationSummaryFrom(snapshot),
@@ -7837,6 +8042,18 @@ function clearBossRewardSettlementTask(task) {
   return true;
 }
 
+function reconcileBossRewardSettlementPending(runtime = bossAutomationRuntime, tasks = bossRewardSettlementTasks, now = Date.now()) {
+  const pending = runtime.pendingReward;
+  if (!pending) return null;
+  const task = tasks.get(pending.key);
+  if (task && now - Date.parse(task.startedAt) <= BOSS_REWARD_TASK_TIMEOUT_MS) return pending;
+  // A late response from a cancelled task used to restore this flag forever.
+  // Expired workers must also fail the identity check before their next POST.
+  if (task) tasks.delete(pending.key);
+  runtime.pendingReward = null;
+  return null;
+}
+
 function doesBossRewardSettlementTaskMatch(task, bossId, sessionId = null) {
   if (!task) {
     return false;
@@ -7876,10 +8093,13 @@ async function runBossRewardSettlementTask(task) {
     try {
       snapshot = await loadBossRuntimeSnapshot(task.client, task.bossId);
     } catch (error) {
+      if (bossRewardSettlementTasks.get(task.key) !== task) return;
       task.lastError = getErrorMessage(error);
       bossAutomationRuntime.pendingReward = buildBossRewardSettlementTaskView(task);
       continue;
     }
+    // Another request may have claimed the reward while this GET was in flight.
+    if (bossRewardSettlementTasks.get(task.key) !== task) return;
     const summary = getBossAutomationSummaryFrom(snapshot) || {};
     lastSnapshot = snapshot;
     if (summary.rewardClaimed === true) {
@@ -7908,16 +8128,21 @@ async function runBossRewardSettlementTask(task) {
       return;
     }
 
+    if (summary.rewardStatus === "not_ready" || summary.stateUnknown) continue;
     const rewardReady = summary.hasReward === true || summary.rewardReady === true;
     const finalAttempt = index === BOSS_REWARD_BACKGROUND_RETRY_DELAYS_MS.length - 1;
     if (!rewardReady && !finalAttempt) {
       continue;
     }
 
-    lastResponse = await task.client.bosses.claim();
+    lastResponse = await task.client.bosses.claim(undefined, {
+      expectedBossId: task.bossId,
+      expectedSessionId: task.sessionId,
+    });
+    if (bossRewardSettlementTasks.get(task.key) !== task) return;
     task.attempts += 1;
     bossAutomationRuntime.pendingReward = buildBossRewardSettlementTaskView(task);
-    if (isSuccessfulGameResponse(lastResponse)) {
+    if (bossClaimSucceeded(lastResponse)) {
       await recordBossAutomationClaimActivity(lastResponse, {
         claimOk: true,
         bossId: task.bossId,
@@ -7964,12 +8189,16 @@ async function runBossRewardSettlementTask(task) {
 function markBossAutomationRewardSettlementExhausted(started, task, snapshot, response) {
   const summary = getBossAutomationSummaryFrom(snapshot) || {};
   const message = getGameResponseMessage(response) || "";
+  const status = response?.data?.status ?? response?.data?.data?.status;
+  const confirmedEmpty = status === "no_reward"
+    && (Number(response.status) === 409 || (response.ok && Number(response.status) === 200));
+  const legacyEmpty = response?.ok && Number(response.status) === 200
+    && !isSuccessfulGameResponse(response)
+    && /Награда ещё не готова|reward[_ ]not[_ ]ready/i.test(message);
   if (!started || !task || summary.stateReliable !== true
     || summary.stateUnknown === true || summary.hasSession !== false
-    || summary.hasReward !== false || summary.rewardReady !== false
-    || !response || response.ok !== true || Number(response.status) !== 200
-    || isSuccessfulGameResponse(response)
-    || !/Награда ещё не готова|reward[_ ]not[_ ]ready/i.test(message)) {
+    || summary.hasReward !== false || summary.rewardReady !== false || summary.rewardStatus === "not_ready"
+    || !(confirmedEmpty || legacyEmpty)) {
     return false;
   }
   const sessionId = pickString(started.settle && started.settle.sessionId,
@@ -8022,6 +8251,7 @@ function scheduleBossRewardSettlement(client, bossId, initialSnapshot, options =
   bossRewardSettlementTasks.set(key, task);
   bossAutomationRuntime.pendingReward = buildBossRewardSettlementTaskView(task);
   void runBossRewardSettlementTask(task).catch((error) => {
+    if (bossRewardSettlementTasks.get(task.key) !== task) return;
     task.lastError = getErrorMessage(error);
     clearBossRewardSettlementTask(task);
     void appendBossAutomationEvent("reward_settlement_error", {
@@ -8765,10 +8995,10 @@ async function executeBossRunnerLoop(client, plan, options = {}) {
   return finishResult();
 }
 
-async function withContext(sessionPath, callback) {
+async function withContext(sessionPath, callback, { retryOnRateLimit = true } = {}) {
   const resolvedSessionPath = resolveSessionPath(sessionPath);
   const session = await loadSessionSnapshot(resolvedSessionPath);
-  const client = await createApiClient({ sessionPath: resolvedSessionPath, session });
+  const client = await createApiClient({ sessionPath: resolvedSessionPath, session, trackBossHistory: true, retryOnRateLimit });
   const selfUserId = String(
     session.telegram && session.telegram.initDataUnsafe && session.telegram.initDataUnsafe.user
       ? session.telegram.initDataUnsafe.user.id
@@ -8783,37 +9013,72 @@ async function withContext(sessionPath, callback) {
   });
 }
 
-function isNoVorkutaBoxesResponse(response, payload = getGamePayload(response) || {}) {
-  if (isSuccessfulGameResponse(response)) return false;
-  const message = String(getGameResponseMessage(response) || payload.reason || payload.code || "").toLowerCase();
-  const explicitlyEmpty = Number(payload.vboxLeft) === 0
-    || Number(payload.newBalances && payload.newBalances.vbox) === 0;
-  return /(?:not[_\s-]*enough|insufficient|no[_\s-]*vbox|vbox[_\s-]*empty|нет|законч).*?(?:vbox|ящик|воркут)|(?:vbox|ящик|воркут).*?(?:not[_\s-]*enough|insufficient|empty|нет|законч)/i.test(message)
-    || (payload.success === false && explicitlyEmpty);
+function getPobegDashboard(options = {}, sessionPath) {
+  return withContext(sessionPath, async ({ client, selfUserId }) => {
+    if (options.section === "top") return readPobegTop(client, selfUserId);
+    if (options.section === "plan") {
+      const costs = await readPrisonEnergyCostsCache(sessionPath, String(selfUserId));
+      return readPobegPlan(client, selfUserId, costs);
+    }
+    return readPobeg(client, selfUserId, options);
+  });
 }
 
-async function openVorkutaBox(sessionPath) {
-  return withContext(sessionPath, async ({ client }) => {
-    const response = await client.vbox.open();
-    const payload = getGamePayload(response) || {};
-    if (!isSuccessfulGameResponse(response)) {
-      if (isNoVorkutaBoxesResponse(response, payload)) {
-        return {
-          ...sanitizeBossAutomationValue(payload),
-          success: false,
-          opened: false,
-          reason: "no_vbox",
-          vboxLeft: 0,
-        };
+function runPobegAction(options = {}, sessionPath) {
+  return withContext(sessionPath, ({ client, selfUserId }) => actPobeg(client, selfUserId, options));
+}
+
+function getSeasonDashboard(sessionPath) {
+  return withContext(sessionPath, async ({ client, selfUserId }) => ({ selfUserId, ...await readSeason(client) }));
+}
+
+function getEventOffer(type, sessionPath) {
+  return withContext(sessionPath, ({ client, selfUserId }) => readEventOffer(client, selfUserId, type));
+}
+
+function getMerchantDashboard(sessionPath) {
+  return withContext(sessionPath, ({ client, selfUserId }) => readMerchant(client, selfUserId));
+}
+
+function runEventTransaction(action, options, sessionPath) {
+  return withContext(sessionPath, async ({ client, selfUserId, sessionPath: activePath }) => {
+    const checkAccount = async () => {
+      const latest = await loadSessionSnapshot(activePath);
+      checkGameAccount(getSessionSelfUserId(latest), selfUserId);
+      if (latest?.game?.accessToken !== client.accessToken) {
+        throw Object.assign(new Error("Сессия изменилась. Обновите предложения."), { code: "AUTH_SESSION_CHANGED" });
       }
-      const reason = getGameResponseMessage(response)
-        || `Игровой сервер отклонил открытие ящика Воркуты (HTTP ${response.status || "?"}).`;
-      throw new Error(reason);
-    }
-    return {
-      ...sanitizeBossAutomationValue(payload),
-      opened: true,
     };
+    try { return await action(client, selfUserId, options, { checkAccount }); }
+    finally { if (options.dryRun === false) economyStatusCache.delete(String(selfUserId)); }
+  });
+}
+
+function purchaseEventOffer(options = {}, sessionPath) {
+  return runEventTransaction(buyEventOffer, options, sessionPath);
+}
+
+function runMerchantAction(options = {}, sessionPath) {
+  return runEventTransaction(actMerchant, options, sessionPath);
+}
+
+function getShodnyakBonuses(sessionPath) {
+  return withContext(sessionPath, async ({ client, selfUserId }) => ({ selfUserId, ...await readBoardBonuses(client) }));
+}
+
+function getShodnyakDashboard(options = {}, sessionPath) {
+  return withContext(sessionPath, ({ client, selfUserId }) => readShodnyak(client, selfUserId, options));
+}
+
+function runShodnyakAction(options = {}, sessionPath) {
+  return withContext(sessionPath, ({ client, selfUserId }) => actShodnyak(client, selfUserId, options));
+}
+
+async function openVorkutaBox(sessionPath, expectedAccountId, options = {}) {
+  return withContext(sessionPath, async ({ client, selfUserId }) => {
+    assertBossAccount(selfUserId, expectedAccountId);
+    try { return await openBox(client, selfUserId, { ...options, expectedAccountId }); }
+    finally { if (options.dryRun === false) economyStatusCache.delete(String(selfUserId)); }
   });
 }
 
@@ -8940,7 +9205,26 @@ function selectCollectedInteractionTargets(collected, options, selfUserId, type,
 
 function isInteractionResponseSuccessful(response) {
   const payload = getGamePayload(response);
-  return isSuccessfulGameResponse(response) && !(payload && typeof payload === "object" && payload.success === false);
+  return isSuccessfulGameResponse(response) && (payload?.success === true || payload?.data?.success === true);
+}
+
+function isUnconfirmedInteraction(response) {
+  const data = getGamePayload(response);
+  return response?.ok && typeof data?.success !== "boolean" && typeof data?.data?.success !== "boolean";
+}
+
+async function friendFightBudget(client, selfUserId) {
+  // The game charges this amount even when a completed interaction loses.
+  const price = 100;
+  const response = await client.players.init({ rateLimitRetries: 0 });
+  const player = response?.data?.data || response?.data;
+  const balance = player?.currencies?.cigarettes;
+  if (!isSuccessfulGameResponse(response) || balance == null || balance === ""
+    || !Number.isSafeInteger(Number(balance)) || Number(balance) < 0) {
+    throw new Error("Не удалось проверить баланс папирос. Попробуйте обновить данные.");
+  }
+  if (player.userId != null && String(player.userId) !== String(selfUserId)) throw new Error("Аккаунт изменился.");
+  return { price, balance: Number(balance), affordable: Math.floor(Number(balance) / price) };
 }
 
 function isAlreadyPerformedInteractionResponse(response) {
@@ -8958,6 +9242,13 @@ function buildFriendsInviteProgressKey(collected, options, selfUserId) {
     selfUserId: selfUserId ? String(selfUserId) : null,
     excludeSelf: toBool(options.excludeSelf, true),
     limit: asPositiveInt(options.limit, 100) ?? 100,
+    minAuthority: options.minAuthority ?? null,
+    minTalents: options.minTalents ?? null,
+    search: options.search ?? null,
+    sort: options.sort ?? null,
+    subset: options.subset ?? null,
+    order: options.order ?? null,
+    maxAgeDays: options.maxAgeDays ?? null,
     requestedSources: Array.isArray(options && options.sources)
       ? options.sources.map((value) => String(value).trim().toLowerCase()).filter(Boolean)
       : Array.isArray(collected && collected.requestedSources)
@@ -9020,16 +9311,6 @@ function ensureFriendsInviteProgressState(key, meta, reset) {
   return state;
 }
 
-async function loadFriendIds(client) {
-  const response = await client.friends.list();
-  if (!response || !response.ok) {
-    return new Set();
-  }
-
-  const ids = collectFriendIdsFromPayload(response.data);
-  return new Set(ids.map((id) => String(id)));
-}
-
 function normalizeFriendProfileRecords(payload, friendIds, selfUserId) {
   const values = Array.isArray(payload) ? payload : [];
   const allowedIds = friendIds instanceof Set && friendIds.size > 0 ? friendIds : null;
@@ -9068,45 +9349,45 @@ function normalizeFriendProfileRecords(payload, friendIds, selfUserId) {
   return profiles;
 }
 
-async function loadFriendAuthorityProfiles(client, selfUserId, progress) {
+async function loadFriendAuthorityProfiles(client, selfUserId, progress, options = {}) {
   const profilesById = new Map();
-  let effectivePageSize = null;
-
-  for (let page = 0; page < MAX_FRIEND_PROFILE_PAGES; page += 1) {
-    const response = await client.friends.profiles(page, { pageSize: FRIEND_PROFILE_PAGE_SIZE });
-    if (!response || !response.ok) {
-      throw new Error(`Could not load friend profiles page ${page + 1}: HTTP ${response ? response.status : "unknown"}`);
-    }
-    const pageItems = Array.isArray(response.data) ? response.data : [];
-    // The game itself fills its Friends screen from this endpoint.  Do not filter
-    // it through /friendship/list: that endpoint has previously changed shape and
-    // can otherwise discard every valid profile before an action is sent.
-    const pageProfiles = normalizeFriendProfileRecords(pageItems, null, selfUserId);
-    const profilesBeforePage = profilesById.size;
-    for (const profile of pageProfiles) {
+  const candidates = options.candidateIds === undefined ? null : new Set(
+    Array.isArray(options.candidateIds) ? options.candidateIds.map(String) : [],
+  );
+  if (candidates?.size === 0) return [];
+  const seenPages = new Set();
+  const max = asPositiveInt(options.max, null);
+  const fromEnd = LOWEST_AUTHORITY_INTERACTION_TYPES.has(options.type);
+  const pager = fromEnd ? await openFriendCleanupProfilePages(client, progress, FRIEND_PROFILE_PAGE_SIZE, selfUserId) : null;
+  let pageSize = null;
+  let eligible = 0;
+  let pages = 0;
+  const first = fromEnd ? pager.lastPage : 0;
+  for (let page = first; page >= 0 && page < MAX_FRIEND_PROFILE_PAGES && !progress.isCancelled?.(); page += fromEnd ? -1 : 1) {
+    const rows = pager ? await pager.readPage(page)
+      : listOrThrow(await client.friends.profiles(page, { pageSize: FRIEND_PROFILE_PAGE_SIZE }), "профили друзей");
+    if (progress.isCancelled?.()) break;
+    pages++;
+    const signature = rows.map((row) => row?.userId ?? row?.id ?? row?.user?.userId).join(",");
+    if (signature.replaceAll(",", "") && seenPages.has(signature)) break;
+    seenPages.add(signature);
+    const before = profilesById.size;
+    for (const profile of normalizeFriendProfileRecords(rows, pager?.friendIds, selfUserId)) {
+      if (candidates && !candidates.has(profile.userId)) continue;
+      if (!profilesById.has(profile.userId) && !hasCompletedInteraction(options.progress, options.type, profile.userId)) eligible++;
       profilesById.set(profile.userId, profile);
     }
-    if (effectivePageSize === null && pageItems.length > 0) {
-      // Some game versions ignore pageSize and return their own fixed page size.
-      // Use the first non-empty page as the stop threshold in either case.
-      effectivePageSize = Math.min(FRIEND_PROFILE_PAGE_SIZE, pageItems.length);
-    }
+    pageSize ??= rows.length;
     progress.update({
-      friendsTotal: profilesById.size,
-      stage: "Loading friends profiles",
+      friendsTotal: pager?.friendsTotal ?? null,
+      stage: fromEnd ? "Checking friends from last page" : "Loading friends profiles",
       authorityProfilesTotal: profilesById.size,
-      profilePagesLoaded: page + 1,
-      profilePagesTotal: null,
+      profileScanPage: fromEnd ? page : null, profileLastPage: pager?.lastPage ?? null,
+      ...(!pager ? { profilePagesLoaded: pages } : {}),
     });
-    if (
-      pageItems.length === 0
-      || (effectivePageSize !== null && pageItems.length < effectivePageSize)
-      || (page > 0 && pageItems.length > 0 && profilesById.size === profilesBeforePage)
-    ) {
-      break;
-    }
+    if (!rows.length || (max && eligible >= max) || candidates?.size === profilesById.size || (!fromEnd && rows.length < pageSize)
+      || (page !== first && profilesById.size === before && rows.every((row) => profilesById.has(String(row.userId))))) break;
   }
-
   return [...profilesById.values()];
 }
 
@@ -9165,6 +9446,8 @@ function selectFriendInteractionTargets(profiles, options, selfUserId, type, pro
     ...item,
     authorityRank: index + 1,
   }));
+  selection.source = "friend_profiles";
+  selection.shortfall = max === null ? 0 : Math.max(0, max - ordered.length);
   return {
     targets: max === null ? ordered : ordered.slice(0, max),
     selection,
@@ -9172,17 +9455,10 @@ function selectFriendInteractionTargets(profiles, options, selfUserId, type, pro
 }
 
 async function getFriendsSummary(options = {}, sessionPath) {
-  void options;
-  return withContext(sessionPath, async ({ client }) => {
-    const response = await client.friends.list();
-    if (!response || !response.ok) {
-      throw new Error(`Could not load friends list: HTTP ${response ? response.status : "unknown"}`);
-    }
-    return {
-      friendsTotal: new Set(collectFriendIdsFromPayload(response.data).map((id) => String(id))).size,
-      refreshedAt: new Date().toISOString(),
-    };
-  });
+  return withContext(sessionPath, async ({ client, selfUserId }) => {
+    const roster = await rosterReader.read(client, selfUserId, toBool(options.refresh));
+    return summarizeRoster(roster, roster.weekly, await loadInviteLedger(selfUserId));
+  }, { retryOnRateLimit: false });
 }
 
 function normalizeFriendStatusRequestedIds(value) {
@@ -9190,368 +9466,378 @@ function normalizeFriendStatusRequestedIds(value) {
   return [...new Set(values.map((item) => String(item).trim()).filter((item) => /^\d+$/.test(item)))].slice(0, 500);
 }
 
-function extractFriendStatusRequestRecords(payload) {
-  if (Array.isArray(payload)) {
-    return payload;
-  }
-  if (!payload || typeof payload !== "object") {
-    return [];
-  }
-  if (Array.isArray(payload.data)) {
-    return payload.data;
-  }
-  if (payload.data && Array.isArray(payload.data.data)) {
-    return payload.data.data;
-  }
-  for (const key of ["requests", "items", "list", "rows", "values"]) {
-    if (Array.isArray(payload[key])) {
-      return payload[key];
-    }
-  }
-  return [];
-}
-
-function friendRequestStatusTarget(record, selfUserId) {
-  const item = record && typeof record === "object" ? record : {};
-  const selfId = selfUserId ? String(selfUserId) : null;
-  const fromUserId = isNumericId(item.fromUserId) ? normalizeId(item.fromUserId) : null;
-  const toUserId = isNumericId(item.toUserId) ? normalizeId(item.toUserId) : null;
-  if (selfId && fromUserId === selfId && toUserId) {
-    return { userId: toUserId, status: "requested" };
-  }
-  if (selfId && toUserId === selfId && fromUserId) {
-    return { userId: fromUserId, status: "incoming" };
-  }
-  const candidate = normalizeFriendCandidateRecord(item);
-  if (!candidate.userId) {
-    return null;
-  }
-  return {
-    userId: candidate.userId,
-    status: candidate.isIncoming === false ? "requested" : "incoming",
-  };
-}
-
 async function getFriendStatuses(options = {}, sessionPath) {
   const requestedIds = normalizeFriendStatusRequestedIds(options.ids ?? options.userIds);
-  if (requestedIds.length === 0) {
-    return { statuses: {}, refreshedAt: new Date().toISOString() };
-  }
+  if (!requestedIds.length) return { statuses: {}, refreshedAt: new Date().toISOString() };
   return withContext(sessionPath, async ({ client, selfUserId }) => {
-    const [friendsResponse, requestsResponse] = await Promise.all([
-      client.friends.list(),
-      client.friends.requests({ page: 0, pageSize: 100 }),
-    ]);
-    if (!friendsResponse || !friendsResponse.ok) {
-      throw new Error(`Could not load friends list: HTTP ${friendsResponse ? friendsResponse.status : "unknown"}`);
+    const roster = await rosterReader.read(client, selfUserId);
+    const { friendIds, incomingIds, sentIds, fullIds } = relationshipFilters(roster, await loadInviteLedger(selfUserId));
+    const statuses = {};
+    for (const id of requestedIds) {
+      statuses[id] = id === selfUserId ? "self" : friendIds.has(id) ? "friend"
+        : incomingIds.has(id) ? "incoming" : sentIds.has(id) ? "requested" : fullIds.has(id) ? "full" : roster.requestsUnavailable ? "unknown" : "available";
     }
-    const friendIds = new Set(collectFriendIdsFromPayload(friendsResponse.data).map((value) => String(value)));
-    const statuses = Object.fromEntries(requestedIds.map((userId) => [
-      userId,
-      String(selfUserId || "") === userId
-        ? "self"
-        : friendIds.has(userId)
-          ? "friend"
-          : "available",
-    ]));
-
-    if (requestsResponse && requestsResponse.ok) {
-      for (const record of extractFriendStatusRequestRecords(requestsResponse.data)) {
-        const pending = friendRequestStatusTarget(record, selfUserId);
-        if (
-          pending
-          && Object.prototype.hasOwnProperty.call(statuses, pending.userId)
-          && !["friend", "self"].includes(statuses[pending.userId])
-        ) {
-          statuses[pending.userId] = pending.status;
-        }
-      }
-    }
-
     return { statuses, refreshedAt: new Date().toISOString() };
-  });
+  }, { retryOnRateLimit: false });
 }
 
-function findSponsorNickname(value, depth = 0) {
-  if (!value || typeof value !== "object" || depth > 4) {
-    return null;
-  }
-  const direct = String(value.nickname ?? value.displayName ?? value.nick ?? value.name ?? "").trim();
-  if (direct) {
-    return direct;
-  }
-  for (const key of ["data", "result", "player", "profile", "user"]) {
-    const nested = findSponsorNickname(value[key], depth + 1);
-    if (nested) {
-      return nested;
+async function resolveSponsorProfileNickname(client, userId, refresh) {
+  const cached = sponsorProfileCache.get(userId);
+  if (!refresh && cached && Date.now() - cached.at < SPONSOR_PROFILE_CACHE_TTL_MS) return cached.nickname;
+  try {
+    const nickname = profileNickname(await client.players.view(userId));
+    if (nickname && !/^ID \d+$/.test(nickname)) {
+      sponsorProfileCache.set(userId, { nickname, at: Date.now() });
+      return nickname;
     }
-  }
+  } catch { /* A temporary game error must not replace the last known nickname on disk. */ }
+  sponsorProfileCache.delete(userId);
   return null;
 }
 
-async function resolveSponsorProfileNickname(client, userId) {
-  const cached = sponsorProfileCache.get(userId);
-  if (cached && cached.expiresAt > Date.now()) {
-    return cached.nickname;
-  }
-  let nickname = null;
-  try {
-    const response = await client.players.view(userId);
-    nickname = findSponsorNickname(response);
-  } catch {
-    nickname = null;
-  }
-  if (nickname) {
-    sponsorProfileCache.set(userId, {
-      nickname,
-      expiresAt: Date.now() + SPONSOR_PROFILE_CACHE_TTL_MS,
-    });
-  } else {
-    sponsorProfileCache.delete(userId);
-  }
-  return nickname;
-}
-
-async function getSponsorsDirectory() {
-  const payload = await loadSupportersDirectory();
+async function getSponsorsDirectory(options = {}) {
+  const payload = options.refresh || !sponsorsChecked
+    ? await loadSupportersDirectory({ forceRefresh: true })
+    : await loadSupportersDirectory();
+  sponsorsChecked = !payload.stale && !payload.unavailable;
+  if (payload.unavailable) throw new Error("Список поддержки временно недоступен.");
   const sponsors = payload.sponsors.map((item) => ({ ...item, nickname: null }));
-  const unresolved = sponsors.filter((item) => !item.nickname);
-  if (unresolved.length > 0) {
+  const active = new Set(sponsors.map(item => item.userId));
+  for (const userId of sponsorProfileCache.keys()) {
+    if (!active.has(userId)) sponsorProfileCache.delete(userId);
+  }
+  if (sponsors.length) {
     try {
       await withContext(undefined, async ({ client }) => {
-        for (let index = 0; index < unresolved.length; index += SPONSOR_PROFILE_CONCURRENCY) {
-          const batch = unresolved.slice(index, index + SPONSOR_PROFILE_CONCURRENCY);
+        for (let index = 0; index < sponsors.length; index += SPONSOR_PROFILE_CONCURRENCY) {
+          const batch = sponsors.slice(index, index + SPONSOR_PROFILE_CONCURRENCY);
           await Promise.all(batch.map(async (item) => {
-            item.nickname = await resolveSponsorProfileNickname(client, item.userId);
+            item.nickname = await resolveSponsorProfileNickname(client, item.userId, options.refresh);
           }));
         }
       });
-    } catch {
-      // The public directory remains usable by ID while the game session is unavailable.
-    }
+    } catch { /* Offline sessions can use saved display names. */ }
   }
+  const names = await supporterNames(sponsors, sponsorProfileCache).catch(() => ({}));
   return {
-    version: Number(payload && payload.version) || 1,
-    updatedAt: payload && payload.updatedAt || null,
-    sponsors: sponsors.map((item) => ({
-      ...item,
-      nickname: item.nickname || `ID ${item.userId}`,
+    version: Number(payload.version) || 1,
+    updatedAt: payload.updatedAt || null,
+    stale: Boolean(payload.stale),
+    sponsors: sponsors.map(({ userId, tier, nickname }) => ({
+      userId, tier,
+      nickname: nickname || names[userId]?.nickname || `ID ${userId}`,
+      nameCached: !nickname && Boolean(names[userId]),
     })),
   };
 }
 
 function buildIdCollectionOptions(options = {}) {
   return {
+    ...options,
     limit: asPositiveInt(options.limit, 100) ?? 100,
     sources: options.sources,
   };
 }
 
-function filterCollectedExistingFriends(collected, existingFriendIds) {
-  const excludedIds = existingFriendIds instanceof Set ? existingFriendIds : new Set();
-  const sourceMap = collected && collected.sources && typeof collected.sources === "object"
-    ? collected.sources
-    : {};
-  const rawUniqueValues = Array.isArray(collected && collected.uniqueIds && collected.uniqueIds.values)
-    ? collected.uniqueIds.values
-    : [];
-  const shouldKeepItem = (item) => {
-    const userId = item && item.userId !== undefined && item.userId !== null
-      ? String(item.userId)
-      : "";
-    return Boolean(userId) && !excludedIds.has(userId);
-  };
-  const uniqueValues = rawUniqueValues.filter(shouldKeepItem);
-  const sources = Object.fromEntries(
-    Object.entries(sourceMap).map(([key, source]) => {
-      const items = Array.isArray(source && source.items)
-        ? source.items.filter(shouldKeepItem)
-        : [];
-      return [
-        key,
-        {
-          ...source,
-          total: items.length,
-          items,
-        },
-      ];
-    }),
-  );
-
+async function collectAvailableFriendIds(client, options = {}) {
+  const { selfUserId, batch } = options;
+  if (options.subset === "battles" || options.sort === "battles") {
+    throw new Error("Урон в ваших боях доступен в списке друзей. Обновите подбор кандидатов.");
+  }
+  const roster = await readRelationships(client, selfUserId, { batch });
+  const ledger = await loadInviteLedger(selfUserId);
+  const filters = relationshipFilters(roster, ledger);
+  let directory = options.refreshDirectory ? emptyDirectory() : await readLocalJson(DIRECTORY_PATH, emptyDirectory());
+  let statuses = {}, changes;
+  if ((options.refreshDirectory || !Object.keys(directory.players).length) && !batch?.isCancelled?.()) {
+    const refreshed = await collectPlayerDirectory(client, buildIdCollectionOptions({ ...options, ...filters, roster }));
+    directory = refreshed.directory;
+    statuses = refreshed.statuses;
+    changes = refreshed.changes;
+  }
+  const weekly = (options.sort === "damage" || ["top", "damage"].includes(options.subset)) && !batch?.isCancelled?.()
+    ? await loadWeeklyDamageMap(client, 100) : null;
+  const collected = asCollected(directory, { ...options, ...filters, scope: "new", weekly,
+    sources: options.summaryOnly ? undefined : options.sources, pageSize: options.summaryOnly ? 1 : null });
   return {
-    ...collected,
-    sources,
-    uniqueIds: {
-      ...(collected && collected.uniqueIds && typeof collected.uniqueIds === "object"
-        ? collected.uniqueIds
-        : {}),
-      total: uniqueValues.length,
-      ids: uniqueValues.map((item) => String(item.userId)),
-      values: uniqueValues,
-    },
-    existingFriendsTotal: excludedIds.size,
-    skippedExisting: Math.max(0, rawUniqueValues.length - uniqueValues.length),
+    collected: { ...collected, changes, collectionStatuses: statuses, existingFriendsTotal: roster.friendIds.size },
+    existingFriendIds: roster.friendIds,
   };
 }
 
-async function collectAvailableFriendIds(client, options = {}) {
-  const [collected, existingFriendIds] = await Promise.all([
-    collectLeaderboardIds(client, buildIdCollectionOptions(options)),
-    loadFriendIds(client),
-  ]);
+function checkFriendAccount(options, selfUserId) {
+  if (!selfUserId || (options.expectedAccountId && String(options.expectedAccountId) !== String(selfUserId))) {
+    throw new Error("Аккаунт изменился. Обновите список и проверьте действие заново.");
+  }
+  if (options.max != null && options.max !== "" && (!Number.isSafeInteger(Number(options.max)) || Number(options.max) < 1)) {
+    throw new Error("Лимит должен быть целым числом больше нуля.");
+  }
+}
 
-  return {
-    collected: filterCollectedExistingFriends(collected, existingFriendIds),
-    existingFriendIds,
-  };
+// A manual search reads public game lists only. The table already knows
+// the current roster, and inviteFromList rechecks it before any invitation.
+async function collectFriendLists({ listGroup, expectedAccountId }, sessionPath) {
+  const sources = friendListSources(listGroup);
+  return runFriendsBatchSerialized("collect", async batch => {
+    const session = await loadSessionSnapshot(sessionPath);
+    const selfUserId = getSessionSelfUserId(session);
+    if (!expectedAccountId) throw new Error("Сначала обновите список игроков.");
+    checkFriendAccount({ expectedAccountId }, selfUserId);
+    batch.update({ listGroup, stage: "Collecting IDs from selected sources" });
+    let halted = false;
+    const client = await createApiClient({
+      sessionPath, session, retryOnRateLimit: false, trackBossHistory: true,
+      isCancelled: () => halted || batch.isCancelled(),
+    });
+    const { statuses, changes, stoppedStatus, retryAfterMs } = await collectPlayerDirectory(client, {
+      listGroup, sources, selfUserId, batch, parallelLists: true, onStop: () => { halted = true; },
+      onWeekly(items, at) {
+        const rows = normalizeWeeklyDamageRows(items);
+        rosterReader.updateWeekly(selfUserId, rows.length ? new Map(rows.map(row => [row.userId, row])) : null, at);
+      },
+    }).catch(error => {
+      if (error.status !== 429 || !error.partial) throw error;
+      return { ...error.partial, stoppedStatus: error.status, retryAfterMs: error.retryAfterMs };
+    });
+    // Do not expose the directory, individual guild IDs or raw game errors.
+    const collectionStatuses = Object.fromEntries(sources.filter(key => statuses[key]).map(key => [key, statuses[key]]));
+    if (stoppedStatus) batch.update({ retryAfterMs });
+    return { selfUserId, listGroup, collected: { changes, collectionStatuses }, stoppedStatus, retryAfterMs };
+  });
 }
 
 async function collectIds(options = {}, sessionPath) {
-  return withContext(sessionPath, async ({ client, selfUserId }) => {
-    const { collected } = await collectAvailableFriendIds(client, options);
+  if (options.listGroup !== undefined) return collectFriendLists(options, sessionPath);
+  return runFriendsBatchSerialized("collect", async (batch) => withContext(sessionPath, async ({ client, selfUserId }) => {
+    checkFriendAccount(options, selfUserId);
+    batch.update({ stage: "Collecting IDs from selected sources" });
+    const { collected } = await collectAvailableFriendIds(client, {
+      ...options, selfUserId, batch, refreshDirectory: true, summaryOnly: true,
+    });
+    // The catalog endpoint returns paginated rows. Do not send the whole archive here.
+    collected.uniqueIds = { total: collected.uniqueIds.total };
+    return { selfUserId, collected };
+  }, { retryOnRateLimit: false }));
+}
 
-    return {
-      selfUserId,
-      collected,
-    };
-  });
+const friendDiscoveries = new Map();
+function friendDiscovery(accountId, sessionPath) {
+  const filePath = getAccountArtifactPath(accountId, "friend-discovery.json");
+  if (!friendDiscoveries.has(filePath)) {
+    friendDiscoveries.set(filePath, createFriendDiscovery({
+      filePath,
+      collect: ({ isCancelled, ...options }) => runFriendsBatchSerialized("collect", async batch => {
+        batch.update({ discovery: true });
+        const session = await loadSessionSnapshot(sessionPath);
+        checkGameAccount(getSessionSelfUserId(session), accountId);
+        const client = await createApiClient({ session, sessionPath, retryOnRateLimit: false });
+        const progress = { ...batch, isCancelled: () => batch.isCancelled() || isCancelled() };
+        const { changes, statuses } = await collectPlayerDirectory(client, {
+          ...options, selfUserId: accountId, batch: progress,
+        });
+        return { changes, statuses };
+      }),
+    }));
+  }
+  return friendDiscoveries.get(filePath);
+}
+
+async function getFriendDiscovery(options = {}, sessionPath) {
+  const selfUserId = getSessionSelfUserId(await loadSessionSnapshot(sessionPath));
+  checkFriendAccount(options, selfUserId);
+  return { selfUserId, ...await friendDiscovery(selfUserId, sessionPath).status() };
+}
+
+async function updateFriendDiscovery(options = {}, sessionPath) {
+  const selfUserId = getSessionSelfUserId(await loadSessionSnapshot(sessionPath));
+  if (!options.expectedAccountId) throw new Error("Сначала обновите список игроков.");
+  checkFriendAccount(options, selfUserId);
+  return { selfUserId, ...await friendDiscovery(selfUserId, sessionPath).update(options) };
+}
+
+async function tickFriendDiscovery(sessionPath) {
+  if (friendsBatchRuntime.active) return;
+  const accountId = getSessionSelfUserId(await loadSessionSnapshot(sessionPath));
+  if (accountId && !friendsBatchRuntime.active) await friendDiscovery(accountId, sessionPath).tick();
+}
+
+async function loadBattleContributions(selfUserId) {
+  try { return await readBattleContributions(selfUserId); }
+  catch (error) {
+    logEvent("friends.battle_data_unavailable", { code: error.code || "read" });
+    return new Map();
+  }
+}
+
+async function browsePlayerDirectory(client, selfUserId, options, profileRead = {}) {
+  const scope = options.scope || "all";
+  // After HTTP 429 the UI may display saved rows using the same account's
+  // recent snapshot. Never let that refresh start another game request.
+  const cachedOnly = toBool(options.cachedOnly) && !profileRead.talentTargets && !profileRead.beardOnly;
+  const cached = cachedOnly && rosterReader.peek(selfUserId);
+  if (cachedOnly && !cached) return { selfUserId, needsRefresh: true };
+  const [directory, roster, ledger, contributions] = await Promise.all([
+    readDirectoryView(),
+    cached || rosterReader.read(client, selfUserId, toBool(options.refresh)),
+    loadInviteLedger(selfUserId),
+    ["friends", "all", "ids"].includes(scope) ? loadBattleContributions(selfUserId) : null,
+  ]);
+  const filters = relationshipFilters(roster, ledger);
+  // Overlay current relationships without storing account-specific flags in
+  // the shared player directory. Keep friends even if their profile is unknown.
+  const now = roster.refreshedAt;
+  if (scope === "friends" || scope === "sent" || scope === "all" || scope === "new") {
+    const ids = scope === "friends" ? filters.friendIds : scope === "sent" ? filters.sentIds
+      : new Set([...filters.friendIds, ...filters.sentIds]);
+    for (const id of ids) {
+      if (!directory.players[id]) directory.players[id] = { userId: id, sources: [], metrics: {}, lastSeenAt: null };
+    }
+  }
+  for (const { player, source } of roster.transitioned || []) overlayDirectoryPlayer(directory, player, source, now);
+  for (const row of roster.profiles?.values() || []) overlayDirectoryPlayer(directory, row, "friend-profiles", now);
+  for (const row of roster.incoming.values()) overlayDirectoryPlayer(directory, row, "incoming-requests", now);
+  for (const row of roster.outgoing.values()) overlayDirectoryPlayer(directory, row, "outgoing-requests", now);
+  const collected = asCollected(directory, {
+    ...options, ...filters, selfUserId, weekly: roster.weekly, contributions, scope, compact: true,
+    // Source selection applies only to collection. Browsing, selecting and
+    // batch-reading talents use the full catalog, even with an older UI.
+    sources: undefined,
+    additions: roster.additions,
+    requestRows: scope === "incoming" ? roster.incoming : null,
+    // "Select first N" uses the exact same ordering and filters as the
+    // visible table. This is a read of the prepared directory, never a new collection.
+    pageSize: scope === "ids" ? 100 : scope === "new" && options.selectFirst
+      ? Math.min(500, asPositiveInt(options.selectFirst, 50)) : 50,
+  }, profileRead);
+  if (profileRead.talentTargets || profileRead.beardOnly) return { directory, ids: collected };
+  const summary = summarizeRoster(roster, roster.weekly, ledger);
+  summary.newFriends = roster.additions ? Object.values(roster.additions).filter(at =>
+    at <= Date.now() && Date.now() - at < 7 * 86_400_000).length : null;
+  if (contributions) {
+    summary.friendsWithContributions = [...roster.friendIds].filter(id => contributions.has(id)).length;
+    summary.friendsWithDamage = [...roster.friendIds].filter(id => contributions.has(id) || roster.weekly?.get(id)?.weeklyDamage != null).length;
+  }
+  const active = friendsBatchRuntime.active;
+  const progress = ["talents", "beard"].includes(active?.kind) && active.accountId === selfUserId
+    ? getFriendsBatchProgressView(active) : null;
+  return { selfUserId, collected, summary, ...(progress ? { [progress.kind === "beard" ? "beardRead" : "talentRead"]: progress } : {}) };
+}
+
+async function getLocalPlayerDirectory(options = {}, sessionPath) {
+  // An optional leaderboard must not keep the entire Friends tab waiting
+  // through repeated Retry-After delays.
+  return withContext(sessionPath, ({ client, selfUserId }) => browsePlayerDirectory(client, selfUserId, options),
+    { retryOnRateLimit: false });
+}
+
+async function refreshDirectoryPlayers(options = {}, sessionPath) {
+  const beardOnly = options.beardOnly === true;
+  if (beardOnly && (options.talentsOnly || options.achievements || options.verifyProfiles)) {
+    throw new Error("Для проверки бороды выберите отдельный запуск.");
+  }
+  const kind = beardOnly ? "beard" : options.talentsOnly === true ? "talents" : "profiles";
+  return runFriendsBatchSerialized(kind, async (batch) => withContext(sessionPath, async ({ client, selfUserId }) => {
+    checkFriendAccount(options, selfUserId);
+    if (kind === "talents" || beardOnly) {
+      const achievements = options.achievements === true;
+      const refreshStale = beardOnly && options.refreshStale === true;
+      batch.update({ accountId: selfUserId, stage: beardOnly ? "Reading beards" : "Reading talents" });
+      let ids, directory;
+      if (options.filters != null) {
+        const { scope } = options.filters;
+        if (!["friends", "new", "incoming", "sent", "ids", "all", "catalog"].includes(scope)
+          || options.ids != null || toBool(options.force)) {
+          throw new Error("Проверьте список игроков для чтения профилей.");
+        }
+        if (scope === "catalog") {
+          // CLI catalog runs need only the local ID list, including for a dry run.
+          directory = await readDirectoryView();
+          ids = Object.keys(directory.players);
+        } else {
+          ({ ids, directory } = await browsePlayerDirectory(client, selfUserId, options.filters,
+            { talentTargets: !beardOnly, achievements, beardOnly, refreshStale }));
+        }
+      } else {
+        ids = parseDirectoryIds(options.ids, 10_000);
+        if (!ids.length) throw new Error("Выберите игроков для чтения профилей.");
+        directory = await readDirectoryView();
+      }
+      const targets = ids.filter(id => id !== String(selfUserId));
+      const stats = await readProfileBatch(client, targets, {
+        batch, directory, force: toBool(options.force), reportTotals: options.filters == null,
+        achievements, beardOnly, refreshStale, intervalMs: options.intervalMs, limit: options.limit,
+        dryRun: toBool(options.dryRun ?? options["dry-run"]),
+      });
+      return { selfUserId, ...stats, skippedSelf: ids.length !== targets.length };
+    }
+    const ids = parseDirectoryIds(options.ids);
+    if (!ids.length || ids.length > 100) throw new Error("Выберите от 1 до 100 игроков.");
+    const directory = await readLocalJson(DIRECTORY_PATH, emptyDirectory());
+    const players = ids.filter((id) => id !== String(selfUserId)).map((id) => directory.players[id] || { userId: id });
+    const { directory: updated, ...stats } = await refreshPlayerFiles(client, players, {
+      batch, directory, force: toBool(options.force), verifyProfiles: options.verifyProfiles === true,
+      profilesOnly: options.verifyProfiles === true,
+    });
+    return { selfUserId, ...stats, total: players.length, skippedSelf: players.length !== ids.length,
+      catalogTotal: Object.keys(updated.players).length };
+  }));
 }
 
 async function inviteCollected(options = {}, sessionPath) {
   return runFriendsBatchSerialized("invites", async (batch) => withContext(sessionPath, async ({ client, selfUserId }) => {
+    checkFriendAccount(options, selfUserId);
     batch.update({ stage: "Collecting IDs from selected sources" });
-    const { collected, existingFriendIds } = await collectAvailableFriendIds(client, options);
-    const batchSize = asPositiveInt(options.max, 50) ?? 50;
+    const { collected, existingFriendIds } = await collectAvailableFriendIds(client, { ...options, selfUserId, batch });
+    const batchSize = Math.min(500, asPositiveInt(options.max, 50) ?? 50);
+    const dryRun = toBool(options.dryRun, false);
     const queueTargets = pickTargets(collected, { ...options, max: null }, selfUserId);
     const progressKey = buildFriendsInviteProgressKey(collected, options, selfUserId);
     const resetProgress = toBool(options.resetProgress, false);
-    const progressState = ensureFriendsInviteProgressState(
-      progressKey,
-      {
-        selfUserId,
-        requestedSources: collected.requestedSources,
-        collectedUniqueTotal: collected.uniqueIds.total,
-        queueTotal: queueTargets.length,
-        batchSize,
-        excludeSelf: toBool(options.excludeSelf, true),
-      },
-      resetProgress,
-    );
-    const unprocessedTargets = queueTargets.filter(
-      (item) => !progressState.processedSet.has(String(item.userId)),
-    );
+    const meta = { selfUserId, requestedSources: collected.requestedSources, queueTotal: queueTargets.length, batchSize };
+    const progressState = dryRun
+      ? (!resetProgress && friendsInviteProgressByKey.get(progressKey)) || createFriendsInviteProgressState(progressKey, meta)
+      : ensureFriendsInviteProgressState(progressKey, meta, resetProgress);
+    const unprocessedTargets = queueTargets.filter((item) => !progressState.processedSet.has(String(item.userId)));
     const selectedTargets = unprocessedTargets.slice(0, batchSize);
     const delayMs = asNonNegativeInt(options.delayMs, 300) ?? 300;
-    const dryRun = toBool(options.dryRun, false);
-    const results = [];
-    const queuePositionByUserId = new Map(
-      queueTargets.map((item, index) => [String(item.userId), index + 1]),
-    );
-    const selectedPositions = selectedTargets
-      .map((item) => queuePositionByUserId.get(String(item.userId)))
-      .filter((value) => Number.isFinite(value));
-    const batchRangeStart = selectedPositions.length > 0 ? Math.min(...selectedPositions) : null;
-    const batchRangeEnd = selectedPositions.length > 0 ? Math.max(...selectedPositions) : null;
-    const runNumber = selectedTargets.length > 0 ? progressState.runs + 1 : progressState.runs;
-
-    batch.setPlan(selectedTargets.length, {
-      stage: dryRun ? "Previewing friend invites" : "Sending friend invites",
-      friendsTotal: existingFriendIds.size,
-    });
-
-    for (const target of selectedTargets) {
-      if (batch.isCancelled?.()) break;
-      const queuePosition = queuePositionByUserId.get(String(target.userId)) || null;
-      if (dryRun) {
-        results.push({
-          userId: target.userId,
-          nickname: target.nickname,
-          dryRun: true,
-          sources: target.sources,
-          queuePosition,
-          runNumber,
-        });
-      } else {
-        const response = await client.friends.sendRequest(target.userId);
-        results.push({
-          userId: target.userId,
-          nickname: target.nickname,
-          ok: response.ok,
-          status: response.status,
-          data: response.data,
-          sources: target.sources,
-          queuePosition,
-          runNumber,
-        });
+    const positions = new Map(queueTargets.map((item, index) => [String(item.userId), index + 1]));
+    batch.setPlan(selectedTargets.length, { stage: dryRun ? "Previewing friend invites" : "Sending friend invites", friendsTotal: existingFriendIds.size });
+    const results = await runInviteBatch(client, selectedTargets, { accountId: selfUserId, dryRun, delayMs, batch });
+    if (!dryRun) {
+      for (const row of results.filter((item) => item.ok)) {
+        const id = String(row.userId);
+        if (!progressState.processedSet.has(id)) { progressState.processedSet.add(id); progressState.processedUserIds.push(id); }
       }
-
-      const row = results[results.length - 1];
-      batch.completeTarget(target.userId, row.ok === undefined || row.ok);
-
-      const userId = String(target.userId);
-      if (!progressState.processedSet.has(userId)) {
-        progressState.processedSet.add(userId);
-        progressState.processedUserIds.push(userId);
-      }
-
-      if (delayMs > 0 && target !== selectedTargets[selectedTargets.length - 1]) {
-        if (batch.wait) await batch.wait(delayMs);
-        else await sleep(delayMs);
-      }
+      if (results.length) progressState.runs++;
+      progressState.updatedAt = new Date().toISOString();
     }
-
-    if (results.length > 0) {
-      progressState.runs += 1;
-    }
-    progressState.updatedAt = new Date().toISOString();
-
     const processedTotal = queueTargets.filter((item) => progressState.processedSet.has(String(item.userId))).length;
-    const remainingTotal = Math.max(0, queueTargets.length - processedTotal);
-    const nextTargets = queueTargets
-      .filter((item) => !progressState.processedSet.has(String(item.userId)))
-      .slice(0, Math.max(1, Math.min(batchSize, 10)));
-
+    const full = new Set(results.filter(item => item.skippedFull).map(item => String(item.userId)));
+    const remainingTotal = queueTargets.length - processedTotal - full.size;
+    const nextTargets = queueTargets.filter((item) => !progressState.processedSet.has(String(item.userId)) && !full.has(String(item.userId))).slice(0, Math.min(batchSize, 10));
+    const failure = results.find((row) => row.ok === false);
     return {
-      selfUserId,
-      requestedSources: collected.requestedSources,
-      collectedUniqueTotal: collected.uniqueIds.total,
-      requestedTotal: queueTargets.length,
-      selectedTotal: selectedTargets.length,
-      notAttemptedTotal: selectedTargets.length - results.length,
-      skippedExisting: collected.skippedExisting ?? 0,
-      skippedProcessed: queueTargets.length - unprocessedTargets.length,
-      existingFriendsTotal: collected.existingFriendsTotal ?? existingFriendIds.size,
-      okCount: dryRun ? results.length : results.filter((item) => item.ok).length,
-      failCount: dryRun ? 0 : results.filter((item) => !item.ok).length,
-      dryRun,
-      delayMs,
-      batchSize,
-      remainingTotal,
-      results,
-      targets: selectedTargets,
+      selfUserId, requestedSources: collected.requestedSources, collectedUniqueTotal: collected.uniqueIds.total,
+      requestedTotal: queueTargets.length, selectedTotal: selectedTargets.length, notAttemptedTotal: selectedTargets.length - results.length,
+      stoppedStatus: failure?.status || null, stoppedError: failure?.error || (failure ? getGameResponseMessage(failure) : null),
+      skippedExisting: collected.skippedExisting || 0, skippedIncoming: collected.skippedIncoming || 0, skippedSent: collected.skippedSent || 0, skippedProcessed: queueTargets.length - unprocessedTargets.length,
+      skippedFull: (collected.skippedFull || 0) + full.size,
+      existingFriendsTotal: existingFriendIds.size, okCount: dryRun ? results.length : results.filter((row) => row.ok && !row.skippedSent).length,
+      failCount: results.filter((row) => row.ok === false).length, dryRun, delayMs, batchSize, remainingTotal, results, targets: selectedTargets,
       progress: {
-        key: progressKey,
-        resetApplied: resetProgress,
-        runNumber: progressState.runs,
-        batchSize,
-        queueTotal: queueTargets.length,
-        queueRangeStart: batchRangeStart,
-        queueRangeEnd: batchRangeEnd,
-        processedTotal,
-        remainingTotal,
-        completed: remainingTotal === 0,
-        skippedExisting: collected.skippedExisting ?? 0,
+        key: progressKey, resetApplied: !dryRun && resetProgress, runNumber: progressState.runs, batchSize, queueTotal: queueTargets.length,
+        queueRangeStart: selectedTargets.length ? positions.get(String(selectedTargets[0].userId)) : null,
+        queueRangeEnd: selectedTargets.length ? positions.get(String(selectedTargets.at(-1).userId)) : null,
+        processedTotal, remainingTotal, completed: remainingTotal === 0, skippedExisting: collected.skippedExisting || 0,
         skippedProcessedBeforeRun: queueTargets.length - unprocessedTargets.length,
-        selectedUserIds: selectedTargets.slice(0, results.length).map((item) => String(item.userId)),
-        nextUserIds: nextTargets.map((item) => String(item.userId)),
-        nextQueuePositions: nextTargets.map((item) => queuePositionByUserId.get(String(item.userId)) || null),
-        processedUserIds: [...progressState.processedUserIds],
-        updatedAt: progressState.updatedAt,
-        createdAt: progressState.createdAt,
+        selectedUserIds: results.map((row) => String(row.userId)), nextUserIds: nextTargets.map((row) => String(row.userId)),
+        nextQueuePositions: nextTargets.map((row) => positions.get(String(row.userId))),
+        processedUserIds: [...progressState.processedUserIds], updatedAt: progressState.updatedAt, createdAt: progressState.createdAt,
       },
     };
   }));
 }
+
 
 function normalizeExplicitInviteTargets(rawTargets) {
   const sourceItems = Array.isArray(rawTargets)
@@ -9566,8 +9852,8 @@ function normalizeExplicitInviteTargets(rawTargets) {
     const rawUserId = item && typeof item === "object"
       ? item.userId ?? item.id ?? null
       : item;
-    const userId = String(rawUserId ?? "").trim();
-    if (!/^\d+$/.test(userId) || seen.has(userId)) {
+    const userId = normalizeUserId(rawUserId);
+    if (!userId || seen.has(userId)) {
       continue;
     }
 
@@ -9605,101 +9891,21 @@ function buildExplicitInviteMessage(target, options = {}) {
 
 async function inviteUsers(options = {}, sessionPath) {
   return runFriendsBatchSerialized("invites", async (batch) => withContext(sessionPath, async ({ client, selfUserId }) => {
+    checkFriendAccount(options, selfUserId);
     const requestedTargets = normalizeExplicitInviteTargets(options.targets ?? options.ids ?? options.userIds);
-    if (requestedTargets.length === 0) {
-      throw new Error("No valid friend targets provided.");
-    }
-
-    const existingFriendIds = await loadFriendIds(client);
-    const excludeSelf = toBool(options.excludeSelf, true);
-    const batchSize = asPositiveInt(options.max, 10) ?? 10;
-    const delayMs = asNonNegativeInt(options.delayMs, 300) ?? 300;
-    const dryRun = toBool(options.dryRun, false);
-    const selfId = selfUserId ? String(selfUserId) : null;
-    const eligibleTargets = [];
-    let skippedExisting = 0;
-    let skippedSelf = 0;
-
-    for (const target of requestedTargets) {
-      const userId = String(target.userId);
-      if (excludeSelf && selfId && userId === selfId) {
-        skippedSelf += 1;
-        continue;
-      }
-      if (existingFriendIds.has(userId)) {
-        skippedExisting += 1;
-        continue;
-      }
-      eligibleTargets.push(target);
-    }
-
-    const selectedTargets = eligibleTargets.slice(0, batchSize);
-    const skippedOverflow = Math.max(0, eligibleTargets.length - selectedTargets.length);
-    const results = [];
-    batch.setPlan(selectedTargets.length, {
-      stage: dryRun ? "Previewing friend invites" : "Sending friend invites",
-      friendsTotal: existingFriendIds.size,
+    if (!requestedTargets.length) throw new Error("Не выбраны игроки для приглашения.");
+    const result = await inviteFromList(client, requestedTargets, {
+      accountId: selfUserId, batch, max: Math.min(500, asPositiveInt(options.max, 50) ?? 50),
+      delayMs: asNonNegativeInt(options.delayMs, 300) ?? 300, dryRun: toBool(options.dryRun, false),
     });
-
-    for (const target of selectedTargets) {
-      if (batch.isCancelled?.()) break;
-      const queuePosition = results.length + 1;
-      const message = buildExplicitInviteMessage(target, options);
-      if (dryRun) {
-        results.push({
-          userId: target.userId,
-          nickname: target.nickname,
-          rank: target.rank,
-          metricValue: target.metricValue,
-          dryRun: true,
-          queuePosition,
-          message,
-        });
-      } else {
-        const response = await client.friends.sendRequest(target.userId);
-        results.push({
-          userId: target.userId,
-          nickname: target.nickname,
-          rank: target.rank,
-          metricValue: target.metricValue,
-          ok: response.ok,
-          status: response.status,
-          data: response.data,
-          queuePosition,
-          message,
-        });
-      }
-
-      const row = results[results.length - 1];
-      batch.completeTarget(target.userId, row.ok === undefined || row.ok);
-
-      if (delayMs > 0 && target !== selectedTargets[selectedTargets.length - 1]) {
-        if (batch.wait) await batch.wait(delayMs);
-        else await sleep(delayMs);
-      }
-    }
-
+    const failure = result.results.find((row) => row.ok === false);
     return {
-      selfUserId,
-      source: options.source || "explicit_targets",
-      period: options.period || null,
-      requestedTotal: requestedTargets.length,
-      selectedTotal: selectedTargets.length,
-      notAttemptedTotal: selectedTargets.length - results.length,
-      skippedExisting,
-      skippedSelf,
-      skippedOverflow,
-      existingFriendsTotal: existingFriendIds.size,
-      okCount: dryRun ? results.length : results.filter((item) => item.ok).length,
-      failCount: dryRun ? 0 : results.filter((item) => !item.ok).length,
-      dryRun,
-      delayMs,
-      batchSize,
-      results,
-      targets: selectedTargets,
+      selfUserId, source: options.source || "explicit_targets", ...result,
+      stoppedStatus: failure?.status || null, stoppedError: failure?.error || (failure ? getGameResponseMessage(failure) : null),
     };
   }));
 }
+
 
 function buildFriendCriteriaRecord(candidate, evaluation = null) {
   const item = candidate && typeof candidate === "object" ? candidate : {};
@@ -9708,7 +9914,8 @@ function buildFriendCriteriaRecord(candidate, evaluation = null) {
     userId: item.userId ? String(item.userId) : null,
     nickname: item.nickname || null,
     talentsCount: item.talentsCount ?? null,
-    talentPointsTotal: item.talentPointsTotal ?? null,
+    talentPointsTotal: item.talentPointsTotal ?? item.talentsCount ?? null,
+    authority: item.authority ?? null,
     weeklyDamage: item.weeklyDamage ?? null,
     weeklyRank: item.weeklyRank ?? null,
     weeklyDamageListed: item.weeklyDamageListed ?? null,
@@ -9718,50 +9925,14 @@ function buildFriendCriteriaRecord(candidate, evaluation = null) {
   };
 }
 
-async function loadIncomingFriendRequestCandidates(client, options, selfUserId, batch, criteria) {
+async function loadIncomingFriendRequestCandidates(client, options, selfUserId, batch, criteria, manual = null) {
   const max = asPositiveInt(options.max, null);
-  const requestedPageSize = asPositiveInt(options.pageSize ?? options["page-size"], 30) ?? 30;
-  const pageSize = Math.min(100, Math.max(requestedPageSize, max ?? 0, criteria.hasAny ? 100 : 0));
-  const defaultMaxPages = MAX_FRIEND_PROFILE_PAGES;
-  const maxPages = asPositiveInt(options.maxPages ?? options["max-pages"], defaultMaxPages) ?? defaultMaxPages;
-  const candidatesById = new Map();
-  const seenRecords = new Set();
-
-  for (let page = 0; page < maxPages && !batch.isCancelled?.(); page += 1) {
-    const response = await client.friends.requests({ page, pageSize });
-    if (batch.isCancelled?.()) break;
-    if (!isSuccessfulGameResponse(response)) {
-      throw new Error(`Could not load incoming friend requests page ${page + 1}: HTTP ${response ? response.status : "unknown"}`);
-    }
-    const rawItems = extractListPayload(response.data);
-    const seenBeforePage = seenRecords.size;
-    for (const item of rawItems) {
-      seenRecords.add(JSON.stringify(item));
-    }
-    const pageCandidates = normalizeIncomingFriendRequestRecords(
-      response && response.data ? response.data : null,
-      selfUserId,
-    );
-    for (const candidate of pageCandidates) {
-      if (candidate.userId && !candidatesById.has(candidate.userId)) {
-        candidatesById.set(candidate.userId, candidate);
-      }
-    }
-    batch.update({
-      stage: "Loading incoming requests",
-      incomingRequestsLoaded: candidatesById.size,
-      requestPagesLoaded: page + 1,
-    });
-    if (
-      rawItems.length === 0
-      || seenRecords.size === seenBeforePage
-      || (!criteria.hasAny && max !== null && candidatesById.size >= max)
-    ) {
-      break;
-    }
-  }
-
-  return [...candidatesById.values()];
+  const pageSize = Math.min(100, Math.max(asPositiveInt(options.pageSize ?? options["page-size"], 30), max ?? 0, criteria.hasAny || manual ? 100 : 0));
+  const { incoming } = await readFriendRequests(client, selfUserId, {
+    batch, pageSize, maxPages: asPositiveInt(options.maxPages ?? options["max-pages"], MAX_FRIEND_PROFILE_PAGES),
+    limit: criteria.hasAny ? null : max, requestedIds: manual?.ids,
+  });
+  return [...incoming.values()];
 }
 
 function buildIncomingFriendRequestPlan(candidates, criteria, max) {
@@ -9789,36 +9960,90 @@ function buildIncomingFriendRequestPlan(candidates, criteria, max) {
   };
 }
 
+function restrictFriendPlan(rows, approved, actionOf, idOf) {
+  if (approved === undefined) return rows;
+  if (!Array.isArray(approved)) throw new Error("Список подтверждённых действий повреждён.");
+  const allowed = new Set(approved.map((row) => String(row.action) + ":" + String(row.userId)));
+  return rows.filter((row) => allowed.has(actionOf(row) + ":" + String(idOf(row))));
+}
+
+function manualIncomingSelection(options, criteria) {
+  if (options.manualRequest === undefined) return null;
+  const { action, ids } = options.manualRequest || {};
+  if (!options.expectedAccountId || !["accept", "decline"].includes(action) || !Array.isArray(ids)
+    || !ids.length || criteria.hasAny || options.max != null) {
+    throw new Error("Проверьте выбранные заявки отдельно от автоматических условий.");
+  }
+  if (!criteria.dryRun && (!Array.isArray(options.approved) || !options.approved.length)) {
+    throw new Error("Сначала подтвердите список выбранных заявок.");
+  }
+  return { action, ids: new Set(parseDirectoryIds(ids, 500)) };
+}
+
 async function acceptFriendRequests(options = {}, sessionPath) {
   return runFriendsBatchSerialized("accept", async (batch) => withContext(sessionPath, async ({ client, selfUserId }) => {
+    checkFriendAccount(options, selfUserId);
     batch.update({ stage: "Loading incoming requests" });
     const delayMs = asNonNegativeInt(options.delayMs ?? options["delay-ms"], 300) ?? 300;
     const max = asPositiveInt(options.max, null);
     const criteria = normalizeFriendCriteriaOptions(options);
     const dryRun = criteria.dryRun;
-    let candidates = await loadIncomingFriendRequestCandidates(client, options, selfUserId, batch, criteria);
+    const manual = manualIncomingSelection(options, criteria);
+    let candidates = await loadIncomingFriendRequestCandidates(client, options, selfUserId, batch, criteria, manual);
+    const missingRequestIds = [];
+    if (manual) {
+      const byId = new Map(candidates.map((row) => [String(row.userId), row]));
+      candidates = [];
+      for (const id of manual.ids) {
+        if (byId.has(id)) candidates.push(byId.get(id));
+        else if (!batch.isCancelled?.()) missingRequestIds.push(id);
+      }
+    }
     if (criteria.needsWeeklyDamage && !batch.isCancelled?.()) {
       batch.update({ stage: "Loading weekly damage" });
       const weeklyDamageByUserId = await loadWeeklyDamageMap(client, criteria.weeklyTopLimit);
       candidates = attachWeeklyDamage(candidates, weeklyDamageByUserId);
     }
 
-    if ((criteria.needsTalents || criteria.needsTalentAchievement) && !batch.isCancelled?.()) {
-      const enriched = await attachTalentPointsTotals(client, candidates, batch, criteria);
-      candidates = enriched.candidates.map((candidate) => ({
-        ...candidate,
-        talentsCount: candidate.talentsCount ?? candidate.talentPointsTotal ?? null,
-      }));
+    // Persist only what the requests feed actually supplied. Reusing an old
+    // summary for a decision must not reset its observation time.
+    if (candidates.length) {
+      const at = new Date().toISOString();
+      const saved = await saveObservations(candidates.map((player) => ({ player, source: "incoming-requests", at })));
+      for (const candidate of candidates) {
+        const latest = saved?.players[candidate.userId]?.metrics.talentPointsTotal;
+        if (latest?.source === "personal-file" && (candidate.talentsCount != null
+          || Date.now() - Date.parse(latest.observedAt) < 86_400_000)) candidate.talentsCount = latest.value;
+      }
     }
-
+    let files;
+    if (candidates.length && (criteria.needsTalents || criteria.needsTalentAchievement) && !batch.isCancelled?.()) {
+      if (candidates.some((item) => item.talentsCount == null || criteria.needsTalentAchievement)) {
+        files = await openPersonalFiles(client, { batch, force: toBool(options.forceRefresh) });
+      }
+      try {
+        const enriched = await attachTalentPointsTotals(client, candidates, batch, criteria, null, files);
+        candidates = enriched.candidates;
+      } finally {
+        if (files) await files.flush();
+      }
+    }
     const plan = buildIncomingFriendRequestPlan(candidates, criteria, max);
+    // Explicit decisions are confined to the intersection of live incoming
+    // requests and the exact IDs and action selected in the UI.
+    if (manual?.action === "decline") {
+      plan.rejectedTargets = plan.acceptedTargets;
+      plan.eligibleTargets = plan.acceptedTargets = [];
+      plan.actions = plan.rejectedTargets.map((target) => ({ action: "decline", target }));
+    }
+    plan.actions = restrictFriendPlan(plan.actions, options.approved, (item) => item.action, (item) => item.target.userId);
 
     batch.setPlan(plan.actions.length, {
       stage: dryRun ? "Previewing incoming requests" : "Processing incoming requests",
       incomingRequestsLoaded: candidates.length,
     });
 
-    const results = await runFriendTargetBatch(plan.actions, { delayMs, batch }, async (item) => {
+    const results = await runFriendTargetBatch(plan.actions, { delayMs: dryRun ? 0 : delayMs, batch }, async (item) => {
       const { action, target } = item;
       const userId = String(target.userId);
       const criteriaRecord = buildFriendCriteriaRecord(target, target.evaluation);
@@ -9864,6 +10089,10 @@ async function acceptFriendRequests(options = {}, sessionPath) {
       selfUserId,
       notAttemptedTotal: plan.actions.length - results.length,
       requestedTotal: candidates.length,
+      missingRequests: missingRequestIds.length,
+      ...(manual ? { missingRequestIds } : {}),
+      talentTotalsCached: files?.stats.cached || 0,
+      talentTotalsLoaded: files?.stats.requested || 0,
       eligibleTotal: plan.eligibleTargets.length,
       selectedTotal: plan.acceptedTargets.length,
       rejectedTotal: plan.rejectedTargets.length,
@@ -9886,18 +10115,15 @@ async function acceptFriendRequests(options = {}, sessionPath) {
   }));
 }
 
-async function openFriendCleanupProfilePages(client, batch) {
+async function openFriendCleanupProfilePages(client, batch, pageSize = FRIEND_CLEANUP_PAGE_SIZE, selfUserId = null,
+  damagePreview = null, knownFriendIds = undefined, inlineProfiles = null) {
   const cached = new Map();
   let pagesRead = 0;
   let findingLast = true;
   const readPage = async (page) => {
     if (batch.isCancelled?.()) return [];
     if (cached.has(page)) return cached.get(page);
-    const response = await client.friends.profiles(page, { pageSize: FRIEND_CLEANUP_PAGE_SIZE });
-    if (!response || !response.ok) {
-      throw new Error(`Could not load friend profiles page ${page + 1}: HTTP ${response ? response.status : "unknown"}`);
-    }
-    const items = extractListPayload(response.data);
+    const items = listOrThrow(await client.friends.profiles(page, { pageSize }), "профили друзей");
     cached.set(page, items);
     pagesRead += 1;
     batch.update({
@@ -9908,9 +10134,56 @@ async function openFriendCleanupProfilePages(client, batch) {
     return items;
   };
 
+  let friendIds = knownFriendIds;
+  const readIds = async () => {
+    if (friendIds !== undefined || !client.friends.list || batch.isCancelled?.()) return;
+    try {
+      friendIds = await loadFriendIds(client, inlineProfiles);
+      friendIds.delete(String(selfUserId));
+    } catch (error) {
+      if (error.code === "AUTH_REQUIRED" || [401, 403, 429].includes(error.status)) throw error;
+      inlineProfiles?.clear();
+      friendIds = null; // Fall back to the profile feed.
+    }
+  };
+  let friendWeeklyTotals;
+  const makePager = (lastPage, profileRowsTotal) => {
+    // The profile feed includes the active player. The flat roster does not.
+    const selfOnPage = selfUserId && [...cached.values()].some((rows) =>
+      rows.some((row) => String(row?.userId) === String(selfUserId)));
+    const friendsTotal = friendIds?.size ?? Math.max(0, profileRowsTotal - (selfOnPage ? 1 : 0));
+    return { lastPage, profileRowsTotal, friendsTotal, friendIds, readPage, friendWeeklyTotals };
+  };
+  // Some versions return talents inline with the roster, even on a small
+  // account with only one page of authority profiles.
+  if (inlineProfiles) await readIds();
+  // Only short-circuit an empty, damage-only preview. Never pick a removal
+  // target from the ranking or bypass the usual profile order and approval.
+  if (damagePreview) {
+    await readIds();
+    if (friendIds && !batch.isCancelled?.()) {
+      friendWeeklyTotals = rankedFriendTotals(friendIds, damagePreview.weekly);
+      if (!friendWeeklyTotals.length || friendWeeklyTotals[0] >= damagePreview.minimum) {
+        return { ...makePager(-1, 0), noDamageMatches: true };
+      }
+    }
+  }
   const first = await readPage(0);
   if (first.length === 0 || batch.isCancelled?.()) {
-    return { lastPage: -1, profileRowsTotal: 0, readPage };
+    return makePager(-1, 0);
+  }
+  // Estimate the last page with the effective server cap, not the requested
+  // page size. Verify it because the roster can change between the two reads.
+  if (first.length >= FRIEND_PROFILE_PAGE_SIZE && client.friends.list) {
+    await readIds();
+    const guess = Math.ceil(friendIds?.size / first.length) - 1;
+    if (guess >= 0 && guess < MAX_FRIEND_PROFILE_PAGES && !batch.isCancelled?.()) {
+      const tail = await readPage(guess);
+      if (tail.length && (tail.length < first.length || !(await readPage(guess + 1)).length)) {
+        findingLast = false;
+        return makePager(guess, guess * first.length + tail.length);
+      }
+    }
   }
   let lower = 0;
   let upper = 1;
@@ -9930,11 +10203,7 @@ async function openFriendCleanupProfilePages(client, batch) {
   const lastPage = batch.isCancelled?.() ? -1 : lower;
   const lastItems = lastPage >= 0 ? await readPage(lastPage) : [];
   findingLast = false;
-  return {
-    lastPage,
-    profileRowsTotal: lastPage < 0 ? 0 : lastPage * first.length + lastItems.length,
-    readPage,
-  };
+  return makePager(lastPage, lastPage < 0 ? 0 : lastPage * first.length + lastItems.length);
 }
 
 function selectFriendCleanupTargets(candidates, criteria, max) {
@@ -9983,12 +10252,10 @@ function unwrapFriendSummaryPayload(payload) {
 
 function extractTalentPointsTotal(payload) {
   const root = unwrapFriendSummaryPayload(payload);
-  const raw = root?.overview?.talentPointsTotal;
-  const value = raw === null || raw === undefined || raw === "" ? Number.NaN : Number(raw);
-  return Number.isFinite(value) && value >= 0 ? value : null;
+  return friendCounter(root?.overview?.talentPointsTotal);
 }
 
-async function attachTalentPointsTotals(client, candidates, batch, criteria = null, max = null) {
+async function attachTalentPointsTotals(client, candidates, batch, criteria = null, max = null, files = null) {
   const enriched = candidates.map((candidate) => ({ ...candidate }));
   let loaded = 0;
   let unavailable = 0;
@@ -10002,8 +10269,7 @@ async function attachTalentPointsTotals(client, candidates, batch, criteria = nu
   // a limit can defer the remaining files to a later batch.
   for (let offset = 0; offset < pending.length && (max === null || failed < max) && !batch.isCancelled?.(); offset += 4) {
     await Promise.all(pending.slice(offset, offset + 4).map(async (candidate) => {
-      const response = await client.friends.achievementSummary(candidate.userId).catch(() => null);
-      const total = isSuccessfulGameResponse(response) ? extractTalentPointsTotal(response.data) : null;
+      const total = files ? await files.get(candidate.userId) : await readTalentTotal(client, candidate.userId);
       candidate.talentPointsTotal = total;
       if (criteria?.needsTalents && candidate.talentsCount == null) candidate.talentsCount = total;
       if (total === null) unavailable += 1;
@@ -10013,6 +10279,7 @@ async function attachTalentPointsTotals(client, candidates, batch, criteria = nu
     batch.update({
       stage: "Checking talent totals",
       talentTotalsLoaded: loaded,
+      talentTotalsCached: files?.stats.cached || 0,
       talentTotalsTotal: pending.length,
       talentTotalsUnavailable: unavailable,
     });
@@ -10028,29 +10295,40 @@ async function attachTalentPointsTotals(client, candidates, batch, criteria = nu
 function normalizeFriendCleanupCriteria(options = {}) {
   const criteria = normalizeFriendCriteriaOptions(options);
   const minTalentTotal = criteria.minTalents ?? criteria.minTalentAchievement;
-  if (!criteria.needsWeeklyDamage && minTalentTotal === null) {
-    throw new Error("Friend cleanup requires a weekly damage threshold or a minimum talent total.");
+  const rawAuthority = options.minAuthority ?? options["min-authority"];
+  const minAuthority = friendCounter(rawAuthority);
+  if (rawAuthority != null && rawAuthority !== "" && !minAuthority) {
+    throw new Error("Порог авторитета должен быть целым числом больше нуля.");
+  }
+  if (!criteria.needsWeeklyDamage && minTalentTotal === null && minAuthority === null) {
+    throw new Error("Укажите хотя бы один порог для чистки — авторитет, таланты или урон за неделю.");
   }
 
-  // The profile list itself omits talents, but the public personal-file summary
-  // exposes the exact total as overview.talentPointsTotal.
   return {
     ...criteria,
+    minAuthority,
+    needsAuthority: minAuthority !== null,
     minTalents: null,
     minTalentAchievement: minTalentTotal,
     needsTalents: false,
     needsTalentAchievement: minTalentTotal !== null,
-    hasAny: criteria.needsWeeklyDamage || minTalentTotal !== null,
+    hasAny: true,
   };
 }
 
-async function planFriendCleanup(client, candidates, criteria, max, batch, previous = {}) {
+async function readTalentTotal(client, userId) {
+  const response = await client.friends.achievementSummary(userId).catch(() => null);
+  return isSuccessfulGameResponse(response) ? extractTalentPointsTotal(response.data) : null;
+}
+
+async function planFriendCleanup(client, candidates, criteria, max, batch, previous = {}, files = null) {
   // The game returns high authority first. Reverse before sorting so equal
   // authority values retain the order closest to the end of its list.
   const ordered = [...candidates].reverse().sort((left, right) =>
     (left.authority ?? Number.POSITIVE_INFINITY) - (right.authority ?? Number.POSITIVE_INFINITY));
+  const preferKnown = criteria.needsTalentAchievement && criteria.needsAuthority;
   const needsTalentSummary = (candidate) => {
-    if (!criteria.needsTalentAchievement) return false;
+    if (!criteria.needsTalentAchievement || preferKnown) return false;
     const evaluation = evaluateFriendCriteria(candidate, criteria);
     return evaluation.failed.length === 0
       && evaluation.unknown.some((check) => check.key === "talentPointsTotal");
@@ -10063,10 +10341,17 @@ async function planFriendCleanup(client, candidates, criteria, max, batch, previ
   for (let offset = 0; offset < ordered.length && (max === null || confirmedFailures < max) && !batch.isCancelled?.();) {
     const size = max === null ? 4 : Math.min(4, max - confirmedFailures);
     const chunk = ordered.slice(offset, offset + size).map((candidate) => ({ ...candidate }));
+    if (preferKnown) {
+      // Work on copies so an old directory value never becomes a new
+      // friend-profiles observation when we flush after the scan.
+      for (const candidate of chunk) {
+        candidate.talentPointsTotal = friendCounter(candidate.talentPointsTotal)
+          ?? friendCounter(candidate.talentsCount) ?? files?.known(candidate.userId) ?? null;
+      }
+    }
     const pending = chunk.filter(needsTalentSummary);
     await Promise.all(pending.map(async (candidate) => {
-      const response = await client.friends.achievementSummary(candidate.userId).catch(() => null);
-      const total = isSuccessfulGameResponse(response) ? extractTalentPointsTotal(response.data) : null;
+      const total = files ? await files.get(candidate.userId) : await readTalentTotal(client, candidate.userId);
       candidate.talentPointsTotal = total;
       if (total === null) unavailable += 1;
       loaded += 1;
@@ -10075,6 +10360,7 @@ async function planFriendCleanup(client, candidates, criteria, max, batch, previ
       batch.update({
         stage: "Checking talent totals",
         talentTotalsLoaded: (previous.loaded || 0) + loaded,
+        talentTotalsCached: files?.stats.cached || 0,
         talentTotalsTotal: null,
         talentTotalsUnavailable: (previous.unavailable || 0) + unavailable,
       });
@@ -10087,6 +10373,8 @@ async function planFriendCleanup(client, candidates, criteria, max, batch, previ
 
   return {
     selection: selectFriendCleanupTargets(scanned, criteria, max),
+    byTalents: preferKnown ? scanned.filter(row => row.talentPointsTotal != null).length : 0,
+    byAuthority: preferKnown ? scanned.filter(row => row.talentPointsTotal == null && row.authority != null).length : 0,
     scannedTotal: scanned.length,
     scanComplete: scanned.length === ordered.length,
     talentTotalsLoaded: loaded,
@@ -10095,8 +10383,39 @@ async function planFriendCleanup(client, candidates, criteria, max, batch, previ
   };
 }
 
+// Revalidate only approved IDs. Authority comes from the current profiles
+// feed, never from a preview value sent back by the browser.
+async function openApprovedFriendCleanup(client, approved, selfUserId, max, batch, criteria, inlineProfiles = null) {
+  if (!Array.isArray(approved) || approved.some((item) => item?.action !== "remove"
+    || !/^[1-9]\d*$/.test(String(item.userId)))) throw new Error("Проверьте список удаления заново.");
+  const ids = [...new Set(approved.map((row) => String(row.userId)))];
+  if (!ids.length || (max != null && ids.length > max)) throw new Error("Проверьте число отмеченных друзей.");
+  const friendIds = batch.isCancelled?.() ? new Set() : await loadFriendIds(client, inlineProfiles);
+  friendIds.delete(String(selfUserId));
+  const eligible = ids.filter((id) => friendIds.has(id));
+  const profiles = new Map();
+  if (criteria?.needsAuthority && eligible.length && !batch.isCancelled?.()) {
+    const wanted = new Set(eligible);
+    const pager = await openFriendCleanupProfilePages(client, batch, undefined, selfUserId, null, friendIds);
+    for (let page = pager.lastPage; page >= 0 && wanted.size && !batch.isCancelled?.(); page--) {
+      for (const item of await pager.readPage(page)) {
+        const id = normalizeFriendCandidateRecord(item).userId;
+        if (wanted.delete(id)) profiles.set(id, { ...item, userId: id });
+      }
+    }
+  }
+  // Missing authority stays unknown. Never fill gaps with other friends.
+  const selected = eligible.reverse().map((userId) => profiles.get(userId) || { userId });
+  return {
+    lastPage: selected.length ? 0 : -1,
+    friendsTotal: friendIds.size, friendIds, selectedOnly: true,
+    readPage: async () => selected,
+  };
+}
+
 async function cleanupFriends(options = {}, sessionPath) {
   return runFriendsBatchSerialized("cleanup", async (batch) => withContext(sessionPath, async ({ client, selfUserId }) => {
+    checkFriendAccount(options, selfUserId);
     const criteria = normalizeFriendCleanupCriteria(options);
 
     const max = asPositiveInt(options.max, null);
@@ -10104,51 +10423,79 @@ async function cleanupFriends(options = {}, sessionPath) {
     const dryRun = criteria.dryRun;
     const removeDelayMs = dryRun ? 0 : Math.max(delayMs, FRIEND_CLEANUP_MIN_REMOVE_DELAY_MS);
 
-    batch.update({ stage: "Finding last friends page" });
-    // /friendship/profiles is the source used by the game's Friends screen.
-    // Unlike /friendship/list, its response shape has remained usable for
-    // actions and it cannot leave cleanup with an incomplete target set.
-    const pager = await openFriendCleanupProfilePages(client, batch);
-    batch.update({ profileLastPage: pager.lastPage >= 0 ? pager.lastPage : null });
     let weeklyDamageByUserId = null;
     if (criteria.needsWeeklyDamage && !batch.isCancelled?.()) {
       batch.update({ stage: "Loading weekly damage" });
       weeklyDamageByUserId = await loadWeeklyDamageMap(client, criteria.weeklyTopLimit);
     }
+    batch.update({ stage: "Finding last friends page" });
+    const damagePreview = dryRun && weeklyDamageByUserId && !criteria.needsTalentAchievement && !criteria.needsAuthority
+      ? { weekly: weeklyDamageByUserId, minimum: criteria.minWeeklyDamage } : null;
+    const inlineProfiles = criteria.needsTalentAchievement && criteria.needsAuthority ? new Map() : null;
+    const pager = !dryRun && options.approved !== undefined
+      ? await openApprovedFriendCleanup(client, options.approved, selfUserId, max, batch, criteria, inlineProfiles)
+      : await openFriendCleanupProfilePages(client, batch, undefined, selfUserId, damagePreview, undefined, inlineProfiles);
+    batch.update({ profileLastPage: pager.lastPage >= 0 ? pager.lastPage : null, friendsTotal: pager.friendsTotal });
+    const files = criteria.needsTalentAchievement && pager.lastPage >= 0
+      ? await openPersonalFiles(client, { batch, force: toBool(options.forceRefresh), recheckBelow: dryRun ? null : criteria.minTalentAchievement }) : null;
     const seen = new Set();
-    const targets = [];
-    let evaluatedTotal = 0;
-    let skippedPassed = 0;
-    let skippedUnknownCriteria = 0;
+    let targets = [];
+    let evaluatedTotal = pager.noDamageMatches ? pager.friendsTotal : 0;
+    let skippedPassed = pager.noDamageMatches ? pager.friendWeeklyTotals.length : 0;
+    let skippedUnknownCriteria = evaluatedTotal - skippedPassed;
+    let byTalents = 0, byAuthority = 0;
     let talentTotalsLoaded = 0;
     let talentTotalsUnavailable = 0;
+    const observations = [];
     let page = pager.lastPage;
-    for (; page >= 0 && !batch.isCancelled?.() && (max === null || targets.length < max); page -= 1) {
-      batch.update({ stage: "Checking friends from last page", profileScanPage: page });
-      const pageItems = await pager.readPage(page);
-      if (batch.isCancelled?.()) break;
-      let candidates = pageItems.map((item) => normalizeFriendCandidateRecord(item)).filter((candidate) => {
-        if (!candidate.userId || candidate.userId === String(selfUserId) || seen.has(candidate.userId)) return false;
-        seen.add(candidate.userId);
-        return true;
-      });
-      if (weeklyDamageByUserId) candidates = attachWeeklyDamage(candidates, weeklyDamageByUserId);
-      const plan = await planFriendCleanup(client, candidates, criteria,
-        max === null ? null : max - targets.length, batch,
-        { loaded: talentTotalsLoaded, unavailable: talentTotalsUnavailable });
-      targets.push(...plan.selection.targets);
-      evaluatedTotal += plan.scannedTotal;
-      skippedPassed += plan.selection.skippedPassed;
-      skippedUnknownCriteria += plan.selection.skippedUnknownCriteria;
-      talentTotalsLoaded += plan.talentTotalsLoaded;
-      talentTotalsUnavailable += plan.talentTotalsUnavailable;
-      batch.update({
-        authorityProfilesTotal: evaluatedTotal,
-        stage: "Checking friends from last page",
-      });
-      if (!plan.scanComplete) break;
+    try {
+      for (; page >= 0 && !batch.isCancelled?.() && (max === null || targets.length < max); page -= 1) {
+        batch.update({ stage: "Checking friends from last page", profileScanPage: page });
+        const pageItems = await pager.readPage(page);
+        if (batch.isCancelled?.()) break;
+        let candidates = pageItems.map((item) => normalizeFriendCandidateRecord(item)).filter((candidate) => {
+          if (!candidate.userId || candidate.userId === String(selfUserId) || seen.has(candidate.userId)
+            || (pager.friendIds && !pager.friendIds.has(candidate.userId))) return false;
+          seen.add(candidate.userId);
+          return true;
+        });
+        const at = new Date().toISOString();
+        for (const player of candidates) {
+          const inline = inlineProfiles?.get(player.userId);
+          if (inline) {
+            player.talentsCount ??= inline.talentsCount;
+            player.authority ??= inline.authority;
+            player.nickname ||= inline.nickname;
+          }
+          if (player.talentsCount != null) player.talentPointsTotal = player.talentsCount;
+          if (player.authority == null && player.talentsCount == null) continue;
+          if (files) files.observe(player, "friend-profiles");
+          else if (criteria.needsAuthority || player.talentsCount != null) observations.push({ player, source: "friend-profiles", at });
+        }
+        if (weeklyDamageByUserId) candidates = attachWeeklyDamage(candidates, weeklyDamageByUserId);
+        const plan = await planFriendCleanup(client, candidates, criteria,
+          max === null ? null : max - targets.length, batch,
+          { loaded: talentTotalsLoaded, unavailable: talentTotalsUnavailable }, files);
+        targets.push(...plan.selection.targets);
+        evaluatedTotal += plan.scannedTotal;
+        byTalents += plan.byTalents;
+        byAuthority += plan.byAuthority;
+        skippedPassed += plan.selection.skippedPassed;
+        skippedUnknownCriteria += plan.selection.skippedUnknownCriteria;
+        talentTotalsLoaded += plan.talentTotalsLoaded;
+        talentTotalsUnavailable += plan.talentTotalsUnavailable;
+        batch.update({
+          authorityProfilesTotal: evaluatedTotal,
+          stage: "Checking friends from last page",
+        });
+        if (!plan.scanComplete) break;
+      }
+    } finally {
+      if (files) await files.flush();
+      if (observations.length) await saveObservations(observations);
     }
-    const scanComplete = page < 0 && !batch.isCancelled?.();
+    const scanComplete = page < 0 && !batch.isCancelled?.() && !pager.selectedOnly;
+    targets = restrictFriendPlan(targets, options.approved, () => "remove", (item) => item.userId);
 
     batch.setPlan(targets.length, {
       stage: dryRun ? "Previewing friend cleanup" : "Cleaning friends",
@@ -10171,9 +10518,10 @@ async function cleanupFriends(options = {}, sessionPath) {
         row = {
           ...criteriaRecord,
           userId,
-          ok: isSuccessfulGameResponse(removeResponse),
+          ok: isInteractionResponseSuccessful(removeResponse),
+          unconfirmed: isUnconfirmedInteraction(removeResponse),
           status: removeResponse.status,
-          data: removeResponse.data,
+          data: isUnconfirmedInteraction(removeResponse) ? { message: "Игра не подтвердила удаление. Обновите список." } : removeResponse.data,
         };
       }
 
@@ -10186,7 +10534,9 @@ async function cleanupFriends(options = {}, sessionPath) {
     return {
       selfUserId,
       notAttemptedTotal: targets.length - results.length,
-      requestedTotal: pager.profileRowsTotal,
+      requestedTotal: pager.friendsTotal,
+      ...(pager.friendWeeklyTotals ? { friendWeeklyTotals: pager.friendWeeklyTotals } : {}),
+      ...(criteria.needsTalentAchievement && criteria.needsAuthority ? { byTalents, byAuthority } : {}),
       evaluatedTotal,
       scanComplete,
       failedCriteriaTotal: targets.length,
@@ -10196,6 +10546,8 @@ async function cleanupFriends(options = {}, sessionPath) {
       skippedOverflow: 0,
       talentTotalsUnavailable,
       talentTotalsLoaded,
+      talentTotalsCached: files?.stats.cached || 0,
+      talentTotalsRequested: files?.stats.requested || 0,
       talentTotalsUnchecked: null,
       okCount: dryRun ? results.length : results.filter((item) => item.ok).length,
       failCount: dryRun ? 0 : results.filter((item) => !item.ok).length,
@@ -10222,7 +10574,8 @@ async function runFriendTargetBatch(targets, { delayMs = 0, continueOnError = tr
     if (failure) throw failure.reason;
     // POSTs are never replayed automatically. Stop scheduling after throttling
     // or auth failure; all already dispatched requests have settled here.
-    if (results.some((row) => [401, 403, 429].includes(row.status)) || (!continueOnError && results.some((row) => row.ok === false))) break;
+    if (settled.some(({ value: row }) => row.unconfirmed || [401, 403, 429].includes(row.status) || row.status >= 500
+      || (row.ok === false && (!continueOnError || /недостаточно|не хватает|not enough|insufficient/i.test(getGameResponseMessage(row)))))) break;
     if (delayMs > 0 && offset + concurrency < targets.length) {
       if (batch?.wait) await batch.wait(delayMs);
       else await sleep(delayMs);
@@ -10235,7 +10588,7 @@ function selectDamageInteractionTargets(rows, options, selfUserId, type, progres
   const max = asPositiveInt(options.max, null);
   const positive = HIGHEST_AUTHORITY_INTERACTION_TYPES.has(type);
   const seen = new Set();
-  const selection = { strategy: positive ? "highest_weekly_damage" : "lowest_weekly_damage", source: "weekly_top_10000", skippedSelf: 0, skippedAlreadyPerformed: 0, skippedWithoutDamage: 0 };
+  const selection = { strategy: positive ? "highest_weekly_damage" : "lowest_weekly_damage", source: "weekly_top_100", skippedSelf: 0, skippedAlreadyPerformed: 0, skippedWithoutDamage: 0 };
   const candidates = [];
   for (const row of rows) {
     const userId = String(row.userId);
@@ -10262,13 +10615,20 @@ async function runFriendsAction(options = {}, sessionPath) {
       throw new Error(`Unsupported interaction type: ${type}`);
     }
 
-    batch.update({ stage: "Loading weekly damage" });
-    const ranking = await loadWeeklyDamageMap(client, 10000);
+    checkFriendAccount(options, selfUserId);
+    batch.update({ stage: "Loading friends profiles" });
     const fromUserId = options.fromUserId ? String(options.fromUserId) : selfUserId;
     if (String(fromUserId) !== String(selfUserId)) throw new Error("Friend actions must use the active account.");
     const progress = await readInteractionProgress(getMoscowDateKey(), selfUserId);
-    const { targets, selection } = selectDamageInteractionTargets(
-      [...ranking.values()],
+    const profiles = await loadFriendAuthorityProfiles(client, selfUserId, batch, {
+      type, progress, max: options.max, candidateIds: options.candidateIds,
+    });
+    if (profiles.length) {
+      const at = new Date().toISOString();
+      await saveObservations(profiles.map((player) => ({ player, source: "friend-profiles", at })));
+    }
+    const { targets: planned, selection } = selectFriendInteractionTargets(
+      profiles,
       options,
       selfUserId,
       type,
@@ -10276,6 +10636,18 @@ async function runFriendsAction(options = {}, sessionPath) {
     );
     const delayMs = asNonNegativeInt(options.delayMs, 0) ?? 0;
     const dryRun = toBool(options.dryRun, false);
+    let targets = restrictFriendPlan(planned, options.approved, () => type, (item) => item.userId);
+    if (type === "Fight" && targets.length && !batch.isCancelled?.()) {
+      const { price, balance, affordable } = await friendFightBudget(client, selfUserId);
+      if (!dryRun && affordable < targets.length) {
+        throw new Error("Не хватает папирос. Обновите список перед наездом. Доступно наездов — " + affordable + ".");
+      }
+      selection.unaffordable = Math.max(0, targets.length - affordable);
+      targets = targets.slice(0, affordable);
+      selection.price = price;
+      selection.balance = balance;
+      selection.cost = targets.length * price;
+    }
     const continueOnError = toBool(options.continueOnError, true);
     let progressChanged = false;
 
@@ -10285,7 +10657,7 @@ async function runFriendsAction(options = {}, sessionPath) {
     });
 
     const results = await runFriendTargetBatch(targets, {
-      delayMs,
+      delayMs: dryRun ? 0 : delayMs,
       continueOnError,
       batch,
       onChunk: async () => {
@@ -10303,6 +10675,7 @@ async function runFriendsAction(options = {}, sessionPath) {
           dryRun: true,
           weeklyDamage: target.weeklyDamage,
           weeklyRank: target.weeklyRank,
+          authority: target.authority,
         };
       } else {
         const response = await client.interactions.perform({
@@ -10314,10 +10687,12 @@ async function runFriendsAction(options = {}, sessionPath) {
           toUserId: target.userId,
           nickname: target.nickname,
           ok: isInteractionResponseSuccessful(response),
+          unconfirmed: isUnconfirmedInteraction(response),
           status: response.status,
-          data: response.data,
+          data: isUnconfirmedInteraction(response) ? { message: "Игра не подтвердила действие. Проверьте результат." } : response.data,
           weeklyDamage: target.weeklyDamage,
           weeklyRank: target.weeklyRank,
+          authority: target.authority,
         };
         batch.completeTarget(target.userId, row.ok);
 
@@ -10333,11 +10708,10 @@ async function runFriendsAction(options = {}, sessionPath) {
       }
     });
 
+    if (type === "Fight" && !dryRun) economyStatusCache.delete(String(selfUserId));
     return {
-      selfUserId,
-      fromUserId,
-      type,
-      rankingTotal: ranking.size,
+      selfUserId, fromUserId, type,
+      rankingTotal: profiles.length,
       selection,
       selectedTotal: targets.length,
       notAttemptedTotal: targets.length - results.length,
@@ -10367,7 +10741,7 @@ async function getZarubaProfitCollectionGate(client, requestOptions = {}) {
   }
 
   const response = await client.zaruba.state(requestOptions);
-  if (!isSuccessfulGameResponse(response)) {
+  if (!isZarubaStateResponse(response)) {
     return {
       canCollect: false,
       active: false,
@@ -10378,12 +10752,12 @@ async function getZarubaProfitCollectionGate(client, requestOptions = {}) {
   }
 
   const state = normalizeZarubaState(response);
-  const active = Boolean(state.active);
+  const { active, claimReady, expired } = describeZarubaRound(state);
   return {
     canCollect: active,
     active,
     checked: true,
-    reason: active ? null : "zaruba_not_started",
+    reason: active ? null : claimReady ? "zaruba_reward_ready" : expired ? "zaruba_ended" : "zaruba_not_started",
     mode: state.active ? state.active.mode ?? state.active.Mode ?? state.active.id ?? null : null,
   };
 }
@@ -10396,8 +10770,10 @@ async function assertZarubaStartedForProfitCollection(client, requestOptions = {
 
   const error = new Error(
     gate.reason === "zaruba_state_unavailable"
-      ? "Не удалось проверить, начата ли Заруба; прибыль не собираю."
-      : "Прибыль не собрана: сначала начните Зарубу.",
+      ? "Не удалось проверить Зарубу. Прибыль не собрана."
+      : gate.reason === "zaruba_reward_ready" ? "Сначала заберите награду и начните следующую Зарубу."
+      : gate.reason === "zaruba_ended" ? "Время Зарубы вышло. Дождитесь награды и начните следующую."
+      : "Сначала начните Зарубу для сбора прибыли.",
   );
   error.code = gate.reason;
   error.gate = gate;
@@ -10425,7 +10801,7 @@ async function loadPrisonAutomationState(options = {}) {
     body = await fs.readFile(statePath, "utf8");
   } catch (error) {
     if (error && error.code === "ENOENT") {
-      return normalizePrisonAutomationState({});
+      return normalizePrisonAutomationState({ queue: [] });
     }
     throw error;
   }
@@ -10448,6 +10824,7 @@ async function loadPrisonAutomationState(options = {}) {
 
     const safeState = normalizePrisonAutomationState({
       enabled: false,
+      queue: [],
       autoCollectProfit: false,
       usePodogrev: false,
     });
@@ -10598,129 +10975,72 @@ function buildPrisonAutomationView(value) {
   };
 }
 
-function getInitResourceBalance(initData, resourceKey) {
-  if (!initData || typeof initData !== "object") {
-    return null;
-  }
-  const currencies = initData.currencies && typeof initData.currencies === "object"
-    ? initData.currencies
-    : {};
-  return asNonNegativeInt(currencies[resourceKey] ?? initData[resourceKey], null);
-}
-
 function getChefirRecoveryDecision(energyPolicy, initData, requiredEnergy) {
-  const policy = energyPolicy && typeof energyPolicy === "object" ? energyPolicy : {};
-  const energy = asNumber(initData && initData.energy, null);
-  const maxEnergy = asNumber(initData && (initData.maxEnergy ?? initData.maxenergy), null);
-  const chefirBalance = getInitResourceBalance(initData, "chefir");
-  const chefirReserve = asNonNegativeInt(policy.chefirReserve, 0) ?? 0;
-  const chefirDailyLimit = asNonNegativeInt(policy.chefirDailyLimit, 0) ?? 0;
-  const chefirSpentToday = asNonNegativeInt(policy.chefirSpentToday, 0) ?? 0;
-  const remainingDailyLimit = Math.max(0, chefirDailyLimit - chefirSpentToday);
-  let reason = null;
-
-  if (!policy.allowChefir) {
-    reason = "chefir_disabled";
-  } else if (remainingDailyLimit <= 0) {
-    reason = "chefir_daily_limit";
-  } else if (chefirBalance === null) {
-    reason = "chefir_balance_unknown";
-  } else if (chefirBalance <= chefirReserve) {
-    reason = "chefir_reserve";
-  } else if (maxEnergy !== null && maxEnergy < requiredEnergy) {
-    reason = "required_energy_above_max";
-  } else if (energy !== null && maxEnergy !== null && energy >= maxEnergy) {
-    reason = "energy_full";
-  }
-
-  return {
-    source: "chefir",
-    canUse: reason === null,
-    reason,
-    energy,
-    maxEnergy,
-    requiredEnergy,
-    chefirBalance,
-    chefirReserve,
-    remainingDailyLimit,
-  };
+  return getRecoveryDecision("chefir", energyPolicy, initData, requiredEnergy);
 }
 
-async function restorePrisonAutomationEnergyIfNeeded(client, state, initData, requiredEnergy) {
-  const energy = asNumber(initData && initData.energy, null);
+async function restorePrisonAutomationEnergyIfNeeded(client, state, initData, requiredEnergy, checkpoint) {
+  const energy = initData?.energy == null ? null : asNumber(initData.energy, null);
   const recovery = {
-    attempted: false,
-    used: false,
-    source: null,
-    reason: null,
-    beforeEnergy: energy,
-    afterEnergy: energy,
-    requiredEnergy,
-    attempts: [],
+    attempted: false, used: false, source: null, reason: null, beforeEnergy: energy, afterEnergy: energy,
+    requiredEnergy, attempts: [],
   };
+  if (energy === null || energy >= requiredEnergy) return { ...recovery, initData, energy };
 
-  if (energy === null || energy >= requiredEnergy) {
-    return { ...recovery, initData, energy };
-  }
-
-  const policy = state && state.energyPolicy && typeof state.energyPolicy === "object"
-    ? state.energyPolicy
-    : {};
-  const order = policy.order === "soap_chefir"
-    ? ["soap", "chefir"]
-    : ["chefir", "soap"];
-
+  const policy = mergePrisonEnergyPolicy(state.energyPolicy);
+  state.energyPolicy = policy;
+  const order = policy.order === "soap_chefir" ? ["soap", "chefir"] : ["chefir", "soap"];
   for (const source of order) {
-    if (source === "soap") {
-      if (policy.allowSoap) {
-        recovery.attempts.push({ source, canUse: false, reason: "soap_not_supported" });
-      }
-      continue;
-    }
-
-    const decision = getChefirRecoveryDecision(policy, initData, requiredEnergy);
+    const decision = getRecoveryDecision(source, policy, initData, requiredEnergy);
+    if (!decision.canUse && decision.reason === source + "_disabled") continue;
     recovery.attempts.push(decision);
-    if (!decision.canUse) {
-      continue;
-    }
+    if (!decision.canUse) continue;
 
+    const field = source + "SpentToday";
+    const previous = policy[field];
+    // Reserve the entire price before dispatch. A timeout or process restart
+    // must not refund a possibly accepted operation, or spend both resources.
+    policy[field] = previous + decision.price;
+    if (checkpoint) {
+      try { await checkpoint(state); }
+      catch (error) {
+        policy[field] = previous;
+        throw error;
+      }
+    }
     recovery.attempted = true;
-    recovery.source = "chefir";
-    const response = client.players && typeof client.players.useChefir === "function"
-      ? await client.players.useChefir()
-      : await client.post("/api/player/energy/use-chefir", { json: {} });
-
-    if (!isSuccessfulGameResponse(response)) {
-      return {
-        ...recovery,
-        reason: "chefir_failed",
-        status: response ? response.status : null,
-        initData,
-        energy,
-      };
+    recovery.source = source;
+    const method = source === "soap" ? "useSoap" : "useChefir";
+    const response = typeof client.players?.[method] === "function"
+      ? await client.players[method]()
+      : await client.post("/api/player/energy/use-" + source, { json: {}, retryOnAuth: false, rateLimitRetries: 0 });
+    const data = getGamePayload(response);
+    if (!isSuccessfulGameResponse(response) || data?.success !== true) {
+      if (data?.success === false) policy[field] = previous;
+      return { ...recovery, reason: source + "_failed", status: response?.status, initData, energy };
     }
 
-    policy.chefirSpentToday = asNonNegativeInt(policy.chefirSpentToday, 0) + 1;
-    state.energyPolicy = policy;
-    const nextInitData = getGamePayload(await client.players.init()) || {};
+    const receipt = data.data || data;
+    const balanceAfter = receipt.currencies?.[source];
+    const balanceBefore = source === "soap" ? decision.soapBalance : decision.chefirBalance;
+    if (balanceAfter != null && balanceBefore - Number(balanceAfter) > decision.price) {
+      policy[field] = previous + balanceBefore - Number(balanceAfter);
+      policy[source === "soap" ? "allowSoap" : "allowChefir"] = false;
+      throw new Error("Списано больше ожидаемого. Восстановление этим ресурсом отключено, проверьте баланс.");
+    }
+    const nextInitData = receipt.energy != null && Number.isFinite(Number(receipt.energy))
+      ? { ...initData, energy: Number(receipt.energy),
+          currencies: { ...initData.currencies, [source]: balanceBefore - decision.price, ...receipt.currencies } }
+      : getGamePayload(await client.players.init()) || {};
     const nextEnergy = asNumber(nextInitData.energy, null);
-
     return {
-      ...recovery,
-      used: true,
-      reason: "chefir_used",
-      afterEnergy: nextEnergy,
-      status: response ? response.status : null,
-      initData: nextInitData,
-      energy: nextEnergy,
+      ...recovery, used: true, reason: source + "_used", cost: decision.price, afterEnergy: nextEnergy,
+      status: response.status, initData: nextInitData, energy: nextEnergy,
     };
   }
-
   return {
-    ...recovery,
-    reason: recovery.attempts.find((attempt) => attempt.reason)?.reason || "energy_recovery_unavailable",
-    initData,
-    energy,
+    ...recovery, reason: recovery.attempts.find(attempt => attempt.reason)?.reason || "energy_recovery_unavailable",
+    initData, energy,
   };
 }
 
@@ -10769,25 +11089,17 @@ function advancePrisonAutomationQueue(queue, options = {}) {
   };
 }
 
-function selectPodogrevTokensUpToCount(inbox, requestedCount) {
-  const target = Math.max(0, Math.trunc(Number(requestedCount) || 0));
-  // Zaruba credits collected inbox entries, regardless of the gift type.
-  const tokens = [...new Set((Array.isArray(inbox) ? inbox : [])
-    .map((item) => String(item && item.token || "").trim())
-    .filter(Boolean))].slice(0, target);
-  return { tokens, count: tokens.length };
-}
-
 async function loadActiveZarubaPodogrevTask(client) {
   if (!client || !client.zaruba || typeof client.zaruba.state !== "function") {
     return { checked: false, active: false, task: null, reason: "zaruba_state_unavailable" };
   }
   const response = await client.zaruba.state();
-  if (!isSuccessfulGameResponse(response)) {
+  if (!isZarubaStateResponse(response)) {
     return { checked: false, active: false, task: null, reason: "zaruba_state_unavailable" };
   }
   const state = normalizeZarubaState(response);
-  const tasks = normalizeZarubaTasks(state.active);
+  const active = describeZarubaRound(state).active;
+  const tasks = active ? normalizeZarubaTasks(state.active) : [];
   const task = tasks.find((entry) => (
     entry
     && entry.kind === "podogrev"
@@ -10796,7 +11108,7 @@ async function loadActiveZarubaPodogrevTask(client) {
   )) || null;
   return {
     checked: true,
-    active: Boolean(state.active),
+    active,
     task,
     reason: !state.active
       ? "zaruba_not_started"
@@ -10806,7 +11118,11 @@ async function loadActiveZarubaPodogrevTask(client) {
   };
 }
 
-async function collectPodogrevForActiveZaruba(client) {
+function collectPodogrevForActiveZaruba(client, selfUserId) {
+  return withHeatLock(selfUserId ?? client, () => collectZarubaHeat(client, selfUserId));
+}
+
+async function collectZarubaHeat(client, selfUserId) {
   const gate = await loadActiveZarubaPodogrevTask(client);
   if (!gate.checked || !gate.active || !gate.task) {
     return {
@@ -10821,45 +11137,27 @@ async function collectPodogrevForActiveZaruba(client) {
     0,
     Number(gate.task.requiredAmount || 0) - Number(gate.task.currentAmount || 0),
   );
-  const statusResponse = await client.podogrev.status();
-  const statusPayload = getGamePayload(statusResponse) || {};
-  const status = normalizePodogrevDashboard(statusResponse);
-  const targetCount = Math.max(0, Math.min(remaining, Number(status.leftQuota || 0)));
-  if (status.available <= 0 || targetCount <= 0) {
+  const { status, tokens } = await loadHeat(client, selfUserId);
+  const targetCount = Math.min(remaining, tokens.length);
+  if (!targetCount) {
     return {
-      ok: true,
-      executed: false,
-      reason: status.available <= 0 ? "podogrev_unavailable" : "podogrev_quota_exhausted",
-      remaining,
-      targetCount,
-      status,
-      zaruba: gate,
+      ok: true, executed: false,
+      reason: !status.available ? "podogrev_unavailable"
+        : !status.leftQuota ? "podogrev_quota_exhausted" : "podogrev_energy_full",
+      remaining, targetCount, status, zaruba: gate,
     };
   }
 
-  const selection = selectPodogrevTokensUpToCount(statusPayload.inbox, targetCount);
-  if (selection.count === 0) {
-    return {
-      ok: true,
-      executed: false,
-      reason: "podogrev_unavailable",
-      remaining,
-      targetCount,
-      status,
-      zaruba: gate,
-    };
-  }
-
-  const response = await client.podogrev.collectSelected(selection.tokens);
+  const response = await client.podogrev.collectSelected(tokens.slice(0, targetCount));
+  const result = confirmedHeatResponse(response, "Не удалось собрать подогрев");
+  const applied = result.appliedEnergy == null || Number(result.appliedEnergy) > 0;
+  if (selfUserId) economyStatusCache.delete(String(selfUserId));
   return {
-    ok: isSuccessfulGameResponse(response),
-    executed: true,
-    type: "podogrev",
-    remaining,
-    requestedCount: selection.count,
-    selectedCount: selection.tokens.length,
+    ok: true, executed: applied, type: "podogrev",
+    reason: applied ? null : "podogrev_unavailable",
+    remaining, requestedCount: targetCount, selectedCount: targetCount,
     before: status,
-    response: sanitizeBossAutomationValue(getGamePayload(response)),
+    response: { appliedEnergy: result.appliedEnergy ?? null, leftQuota: result.leftQuota ?? null },
     zaruba: gate,
   };
 }
@@ -11089,7 +11387,7 @@ function hasEnoughCurrencies(balances, costs) {
 async function buyMissingMasterItemsWithClient(client, masterId, options = {}) {
   const entryResponse = await client.masters.enter(masterId);
   let view = normalizeMasterEnterResponse(entryResponse, { id: masterId });
-  if (!view.available) {
+  if (!view.available || view.masterId !== Number(masterId)) {
     return {
       ok: false,
       reason: view.locked ? "master_locked" : "master_unavailable",
@@ -11104,6 +11402,13 @@ async function buyMissingMasterItemsWithClient(client, masterId, options = {}) {
       view,
       purchased: [],
     };
+  }
+  if (options.expectedItems !== undefined) {
+    const same = Array.isArray(options.expectedItems) && options.expectedItems.length === view.missingItems.length
+      && view.missingItems.every(item => options.expectedItems.some(expected =>
+        Number(expected?.itemIndex) === Number(item.itemIndex) && expected.currency === item.currency
+        && Number(expected.price) === Number(item.price)));
+    if (!same) throw new Error("Список вещей или цена изменились. Обновите тюрьмы и повторите покупку.");
   }
 
   const initResponse = await client.players.init();
@@ -11126,7 +11431,7 @@ async function buyMissingMasterItemsWithClient(client, masterId, options = {}) {
   for (const item of view.missingItems) {
     const response = await client.masters.buyItem(masterId, item.itemIndex);
     const payload = getGamePayload(response) || {};
-    const ok = isSuccessfulGameResponse(response) && payload.success !== false;
+    const ok = isSuccessfulGameResponse(response) && payload.success === true;
     purchased.push({
       itemIndex: item.itemIndex,
       currency: item.currency,
@@ -11142,8 +11447,8 @@ async function buyMissingMasterItemsWithClient(client, masterId, options = {}) {
 
   view = normalizeMasterEnterResponse(await client.masters.enter(masterId), { id: masterId });
   return {
-    ok: purchased.length > 0 && purchased.every((item) => item.ok),
-    reason: view.missingItems.length === 0 ? "all_purchased" : "purchase_incomplete",
+    ok: view.available && !view.missingItems.length && purchased.length > 0 && purchased.every((item) => item.ok),
+    reason: view.available && !view.missingItems.length ? "all_purchased" : "purchase_incomplete",
     view,
     balances,
     affordability,
@@ -11233,8 +11538,14 @@ async function executeMasterRunnerOnce(client, options = {}) {
   };
 }
 
-async function getPrisonDashboard(sessionPath) {
+async function getPrisonDashboard(sessionPath, options = {}) {
   return withContext(sessionPath, async ({ client, selfUserId }) => {
+    if (options.mastersOnly === true) {
+      const response = await client.masters.all();
+      const data = getGamePayload(response);
+      if (!isSuccessfulGameResponse(response) || !Array.isArray(data?.masters)) throw new Error("Не удалось загрузить список мастеров.");
+      return { selfUserId, masters: data.masters.map(({ id, name }) => ({ id, name, isUnlocked: data.access?.[id] === true })) };
+    }
     let userId = selfUserId;
     if (!userId) {
       const me = getGamePayload(await client.players.me()) || {};
@@ -11251,32 +11562,36 @@ async function getPrisonDashboard(sessionPath) {
     ]);
     const prisonsPayload = getGamePayload(prisonsResponse) || {};
     const mastersPayload = getGamePayload(mastersResponse) || {};
+    if (!isSuccessfulGameResponse(prisonsResponse) || !Array.isArray(prisonsPayload.prisons)
+      || !isSuccessfulGameResponse(mastersResponse) || !Array.isArray(mastersPayload.masters)) {
+      throw new Error("Не удалось загрузить список тюрем и мастеров. Обновите вкладку.");
+    }
     const prisons = Array.isArray(prisonsPayload.prisons) ? prisonsPayload.prisons : [];
     const masters = Array.isArray(mastersPayload.masters) ? mastersPayload.masters : [];
     const access = mastersPayload.access && typeof mastersPayload.access === "object" ? mastersPayload.access : {};
     const wearables = buildWearableDashboard(wearableCatalog, wearableInventory, { prisons, masters });
     const unlockedMasters = masters.filter((master) => access[String(master.id)] === true || access[master.id] === true);
-    const enterResponses = await Promise.all(unlockedMasters.map((master) => client.masters.enter(master.id)));
-    const enterById = new Map(unlockedMasters.map((master, index) => [
-      Number(master.id),
-      normalizeMasterEnterResponse(enterResponses[index], master),
-    ]));
+    const previews = await loadMasterPreviews(client, unlockedMasters);
+    const enterById = new Map(previews.map(({ master, training }) => [Number(master.id), training]));
 
     return {
       selfUserId: userId ? String(userId) : null,
       generatedAt: new Date().toISOString(),
       prisons: prisons.map((prison) => ({
         ...prison,
+        imageUrl: gameAssetUrl(prison.imageUrl),
         gear: wearables.prisons[String(prison.id)] || wearables.prisons[prison.id] || null,
       })),
       masters: masters.map((master) => ({
         ...master,
+        icon: gameAssetUrl(master.icon),
         isUnlocked: access[String(master.id)] === true || access[master.id] === true,
         training: enterById.get(Number(master.id)) || null,
         gear: wearables.masters[String(master.id)] || wearables.masters[master.id] || null,
       })),
       wearables,
-      business: normalizeBusinessDashboard(businessResponse),
+      business: isSuccessfulGameResponse(businessResponse) && Array.isArray(getGamePayload(businessResponse)?.businesses)
+        ? normalizeBusinessDashboard(businessResponse) : { unavailable: true, items: [] },
       podogrev: normalizePodogrevDashboard(podogrevResponse),
       automation: buildPrisonAutomationView(await ensurePrisonAutomationLoaded(sessionPath)),
     };
@@ -11284,20 +11599,21 @@ async function getPrisonDashboard(sessionPath) {
 }
 
 async function buyMissingMasterItems(options = {}, sessionPath) {
-  return withContext(sessionPath, async ({ client, selfUserId }) => ({
-    selfUserId,
-    masterId: asPositiveInt(options.masterId, 1) ?? 1,
-    ...(await buyMissingMasterItemsWithClient(
-      client,
-      asPositiveInt(options.masterId, 1) ?? 1,
-      { dryRun: toBool(options.dryRun, false) },
-    )),
+  return runPrisonAutomationSerialized(() => withContext(sessionPath, async ({ client, selfUserId }) => {
+    checkGameAccount(selfUserId, options.expectedAccountId);
+    const masterId = asPositiveInt(options.masterId, null);
+    if (!masterId) throw new Error("Выберите мастера.");
+    const purchase = await buyMissingMasterItemsWithClient(client, masterId, {
+      dryRun: toBool(options.dryRun, false), expectedItems: options.expectedItems,
+    });
+    return { selfUserId, masterId, ...purchase };
   }));
 }
 
 async function runPrisonAutomationTick(options = {}, sessionPath) {
   return runPrisonAutomationSerialized(async () => {
     const state = await ensurePrisonAutomationLoaded(sessionPath);
+    checkGameAccount(prisonAutomationRuntime.accountId, options.expectedAccountId);
     if (prisonAutomationRuntime.running) {
       return { ok: true, skipped: true, reason: "already_running", automation: buildPrisonAutomationView(state) };
     }
@@ -11311,7 +11627,8 @@ async function runPrisonAutomationTick(options = {}, sessionPath) {
     let action = null;
 
     try {
-      await withContext(sessionPath, async ({ client }) => {
+      await withContext(sessionPath, async ({ client, selfUserId }) => {
+        checkGameAccount(selfUserId, prisonAutomationRuntime.accountId);
         const now = Date.now();
         const maintenanceDue = options.forceMaintenance === true
           || now - prisonAutomationRuntime.lastMaintenanceCheckAt >= 60_000;
@@ -11324,6 +11641,7 @@ async function runPrisonAutomationTick(options = {}, sessionPath) {
               throw new Error(getGameResponseMessage(businessResponse) || "Не удалось проверить готовность общака.");
             }
             const business = normalizeBusinessDashboard(businessResponse, now);
+            state.profitAvailableAt = business.collectAvailableAt;
             maintenance.profit = { canCollect: business.canCollect, collected: false };
             if (business.canCollect) {
               const profitGate = await getZarubaProfitCollectionGate(client);
@@ -11331,6 +11649,9 @@ async function runPrisonAutomationTick(options = {}, sessionPath) {
               if (profitGate.canCollect) {
                 const collected = await requestBusinessProfitCollection(client);
                 maintenance.profit.collected = isSuccessfulGameResponse(collected);
+                if (maintenance.profit.collected) {
+                  state.profitAvailableAt = new Date(Date.now() + business.cooldownMs).toISOString();
+                }
                 maintenance.profit.result = getGamePayload(collected);
               } else {
                 maintenance.profit.reason = profitGate.reason;
@@ -11338,7 +11659,7 @@ async function runPrisonAutomationTick(options = {}, sessionPath) {
             }
           }
           if (state.usePodogrev) {
-            const podogrev = await collectPodogrevForActiveZaruba(client);
+            const podogrev = await collectPodogrevForActiveZaruba(client, selfUserId);
             maintenance.podogrev = {
               ...podogrev,
               collected: Boolean(podogrev.executed && podogrev.ok),
@@ -11568,7 +11889,7 @@ async function runPrisonAutomationTick(options = {}, sessionPath) {
           );
           let energyRecovery = null;
           if (energy !== null && energy < requiredEnergy) {
-            energyRecovery = await restorePrisonAutomationEnergyIfNeeded(client, state, initData, requiredEnergy);
+            energyRecovery = await restorePrisonAutomationEnergyIfNeeded(client, state, initData, requiredEnergy, savePrisonAutomationState);
             initData = energyRecovery.initData || initData;
             energy = asNumber(initData.energy, energy);
           }
@@ -11633,9 +11954,7 @@ async function runPrisonAutomationTick(options = {}, sessionPath) {
             : null;
           action = {
             type: "run",
-            targetType: "master",
-            targetId: state.targetId,
-            queueItemId: activeQueueItem.queueItemId,
+            ...prisonStepProgress(activeQueueItem, result.after),
             stepsCompleted: result.stepsCompleted,
             reason: result.blockedReason,
             completed,
@@ -11766,7 +12085,7 @@ async function runPrisonAutomationTick(options = {}, sessionPath) {
         );
         let energyRecovery = null;
         if (energy !== null && energy < requiredEnergy) {
-          energyRecovery = await restorePrisonAutomationEnergyIfNeeded(client, state, initData, requiredEnergy);
+          energyRecovery = await restorePrisonAutomationEnergyIfNeeded(client, state, initData, requiredEnergy, savePrisonAutomationState);
           initData = energyRecovery.initData || initData;
           energy = asNumber(initData.energy, energy);
         }
@@ -11836,10 +12155,7 @@ async function runPrisonAutomationTick(options = {}, sessionPath) {
           : null;
         action = {
           type: "run",
-          targetType: "prison",
-          targetId: state.targetId,
-          isDay: state.isDay,
-          queueItemId: activeQueueItem.queueItemId,
+          ...prisonStepProgress(activeQueueItem, afterMode),
           stepsCompleted: result.stepsCompleted,
           completed,
           completedRuns: completedRunCount,
@@ -11889,6 +12205,9 @@ async function getPrisonAutomationState(sessionPath) {
 }
 
 function getPrisonAutomationUpdatedQueue(current, options = {}) {
+  if (typeof options.queue === "function") return options.queue(current.queue || []);
+  if (options.queueEdit) return applyPrisonQueueEdit(current.queue, options.queueEdit);
+  if (options.keepQueue === true) return current.queue;
   const hasTargetUpdate = options.targetType !== undefined
     || options.targetId !== undefined
     || options.isDay !== undefined;
@@ -11913,14 +12232,26 @@ function getPrisonAutomationUpdatedQueue(current, options = {}) {
 async function updatePrisonAutomation(options = {}, sessionPath) {
   return runPrisonAutomationSerialized(async () => {
     const current = await ensurePrisonAutomationLoaded(sessionPath);
+    checkGameAccount(prisonAutomationRuntime.accountId, options.expectedAccountId);
     const queue = getPrisonAutomationUpdatedQueue(current, options);
-    const next = await savePrisonAutomationState({ ...current, ...options, queue });
+    const energyPolicy = mergePrisonEnergyPolicy(current.energyPolicy, options.energyPolicy);
+    const next = await savePrisonAutomationState({ ...current, ...options, queue, energyPolicy });
     applyPrisonAutomationTimer(next);
     if (next.enabled || next.autoCollectProfit || next.usePodogrev) {
       schedulePrisonAutomationImmediateTick("state_update");
     }
     return buildPrisonAutomationView(next);
   });
+}
+
+async function getPrisonParts(sessionPath) {
+  return withContext(sessionPath, async ({ client, selfUserId }) => ({
+    selfUserId, ...await getPrisonPartsWithClient(client),
+  }));
+}
+
+async function assemblePrisonParts(options = {}, sessionPath) {
+  return withContext(sessionPath, ({ client, selfUserId }) => assemblePrisonPartsWithClient(client, selfUserId, options));
 }
 
 async function getPrisonStatus(sessionPath) {
@@ -11955,6 +12286,7 @@ async function getPrisonDetail(options = {}, sessionPath) {
 
 async function runPrison(options = {}, sessionPath) {
   return withContext(sessionPath, async ({ client, selfUserId }) => {
+    checkGameAccount(selfUserId, options.expectedAccountId);
     const targetType = String(options.targetType || "prison").toLowerCase() === "master" ? "master" : "prison";
     const prisonId = asPositiveInt(options.prisonId, 1) ?? 1;
     const masterId = asPositiveInt(options.masterId ?? options.targetId, 1) ?? 1;
@@ -11967,7 +12299,7 @@ async function runPrison(options = {}, sessionPath) {
       let detail = normalizeMasterEnterResponse(await client.masters.enter(masterId), { id: masterId });
       let purchase = null;
       if (!dryRun && detail.missingItems.length > 0 && toBool(options.autoBuyMasterItems, false)) {
-        purchase = await buyMissingMasterItemsWithClient(client, masterId);
+        purchase = await buyMissingMasterItemsWithClient(client, masterId, { expectedItems: options.expectedItems });
         detail = purchase.view;
       }
       if (dryRun) {
@@ -12027,6 +12359,7 @@ async function runPrison(options = {}, sessionPath) {
 function normalizeEconomyResourceValues(values) {
   const normalized = {};
   for (const [key, value] of Object.entries(values && typeof values === "object" ? values : {})) {
+    if (value == null || value === "" || typeof value === "boolean" || typeof value === "object") continue;
     const numeric = Number(value);
     if (key && Number.isFinite(numeric)) {
       normalized[String(key)] = numeric;
@@ -12059,9 +12392,9 @@ function normalizeHeaderWeaponStats(data) {
   ]));
 }
 
-function getRequiredTalentDamage(totalPoints) {
+function getRequiredTalentDamage(totalPoints, limit = 999) {
   const nextPoint = Math.trunc(asNumber(totalPoints, 0)) + 1;
-  if (nextPoint < 1 || nextPoint > 999) {
+  if (nextPoint < 1 || nextPoint > limit) {
     return 1;
   }
 
@@ -12095,8 +12428,10 @@ function normalizeHeaderTalentStatus(response) {
   const unspentPoints = Math.max(0, Math.trunc(asNumber(state.unspentPoints, 0)));
   const currentDamage = Math.max(0, Math.trunc(asNumber(state.currentDamage, 0)));
   const totalPoints = spentPoints + unspentPoints;
-  const isMax = state.isMax === true || totalPoints >= 999;
-  const requiredDamage = isMax ? 0 : getRequiredTalentDamage(totalPoints);
+  const maxPoints = asPositiveInt(payload.maxTotalTalentPoints, null);
+  const isMax = state.isMax === true || totalPoints >= (maxPoints || 999);
+  const requiredDamage = isMax ? 0 : asPositiveInt(payload.requiredDamage, null)
+    || getRequiredTalentDamage(totalPoints, maxPoints || 999);
   const remainingDamage = isMax ? 0 : Math.max(0, requiredDamage - currentDamage);
   const progressPercent = isMax
     ? 100
@@ -12113,6 +12448,7 @@ function normalizeHeaderTalentStatus(response) {
     remainingDamage,
     progressPercent,
     nextPoint: isMax ? null : totalPoints + 1,
+    ...(maxPoints ? { maxPoints } : {}),
     isMax,
   };
 }
@@ -12193,12 +12529,9 @@ function buildEconomyTrendWindow(samples, current, nowMs, windowMs) {
   const delta = {};
   const baselineAtByKey = {};
   const completeByKey = {};
-  const keys = new Set([
-    ...Object.keys(current || {}),
-    ...available.flatMap((sample) => Object.keys(sample.resources || {})),
-  ]);
-  for (const key of keys) {
-    const samplesWithKey = available.filter((sample) => Object.hasOwn(sample.resources || {}, key));
+  for (const key of Object.keys(current || {})) {
+    if (current[key] == null) continue;
+    const samplesWithKey = available.filter((sample) => sample.resources?.[key] != null);
     if (samplesWithKey.length === 0) {
       continue;
     }
@@ -12344,10 +12677,13 @@ function normalizeBossWeaponCounts(response) {
     return null;
   }
   const data = response.data && typeof response.data === "object" ? response.data : response;
+  if (data.success === false) return null;
   const counts = {};
   for (const [weapon, field] of Object.entries(BOSS_WEAPON_COUNT_FIELDS)) {
-    const value = Number(data && data[field]);
-    if (!Number.isFinite(value)) {
+    const raw = data[field];
+    const value = Number(raw);
+    if (!(typeof raw === "number" || (typeof raw === "string" && /^\d+$/.test(raw)))
+      || !Number.isSafeInteger(value) || value < 0) {
       return null;
     }
     counts[weapon] = value;
@@ -12798,41 +13134,21 @@ function normalizeVpiDamageLeft(response) {
   };
 }
 
-function normalizeDamageHeaderSummary(report) {
-  const summary = report && report.summary;
-  const metric = report && report.period === "weekly" ? "damage" : "deltaDamage";
-  if (!report || report.available === false || !summary) {
-    return {
-      period: report && report.period ? report.period : null,
-      available: false,
-      self: null,
-      all: null,
-      friends: null,
-      guild: null,
-      complete: false,
-      generatedAt: report && report.generatedAt ? report.generatedAt : null,
-    };
-  }
-  const normalizeScope = (source, valueKey, includeRank = false) => {
-    const damage = asNumber(source && source[valueKey], null);
-    if (damage === null) {
-      return null;
-    }
-    return {
-      damage,
-      players: asNumber(source && source.players, null),
-      ...(includeRank ? { rank: asNumber(source && source.rank, null) } : {}),
-    };
-  };
+function normalizeHeaderWeeklyTop(response, selfUserId, now = Date.now()) {
+  if (!isSuccessfulGameResponse(response) || response.data?.data?.success === false) return null;
+  const data = response.data?.data ?? response.data;
+  const rows = normalizeWeeklyDamageRows(data).slice(0, 100)
+    .filter(row => row.weeklyDamage != null && (row.weeklyRank == null || row.weeklyRank <= 100));
+  if (!rows.length) return null;
+  const reset = Date.parse(data?.nextResetLocal);
+  if (Number.isFinite(reset) && reset <= now) return null;
+  const own = rows.find(row => row.userId === String(selfUserId));
   return {
-    period: report.period,
-    available: true,
-    self: normalizeScope(summary.self, metric, true),
-    all: normalizeScope(summary.all, "totalDamage"),
-    friends: normalizeScope(summary.friends, "totalDamage"),
-    guild: normalizeScope(summary.guild, "totalDamage"),
-    complete: report.complete === true,
-    generatedAt: report.generatedAt || null,
+    damage: rows.reduce((total, row) => total + row.weeklyDamage, 0),
+    players: rows.length,
+    self: own ? { rank: own.weeklyRank, damage: own.weeklyDamage } : null,
+    snapshotAt: new Date(now).toISOString(),
+    nextResetAt: Number.isFinite(reset) ? new Date(reset).toISOString() : null,
   };
 }
 
@@ -12899,6 +13215,8 @@ async function getEconomyStatus(sessionPath) {
       energy: asNumber(data.energy, null),
       maxEnergy: asNumber(data.maxEnergy, null),
       lastEnergyRestoreTime: data.lastEnergyRestoreTime ?? null,
+      ...energyRules(data),
+      seasonOffers: seasonOffers(data),
       currencies,
       selectedCurrency1: data.selectedCurrency1 ?? null,
       selectedCurrency2: data.selectedCurrency2 ?? null,
@@ -12908,6 +13226,7 @@ async function getEconomyStatus(sessionPath) {
       nextLevelXp: asNumber(data.nextLevelXp, null),
       biceps: asNumber(data.biceps, null),
       weapons: normalizeHeaderWeaponStats(data),
+      beard: normalizeBeard(data),
       talents: normalizeHeaderTalentStatus(talentResponse)
         || economyStatusCache.get(cacheKey)?.talents
         || null,
@@ -12930,23 +13249,8 @@ async function getHeaderExtras(options = {}, sessionPath) {
       headerExtrasCache.set(cacheKey, cache);
     }
     const loaders = {
-      damage: async () => {
-        const periods = ["hourly", "daily", "weekly"];
-        const results = await Promise.allSettled(periods.map((period) => (
-          createDamageReport(client, { period, useLive: false, selfUserId, top: 25 })
-        )));
-        const previous = cache.values.damage?.value || {};
-        const value = {};
-        let stale = false;
-        results.forEach((result, index) => {
-          const period = periods[index];
-          value[period] = result.status === "fulfilled"
-            ? normalizeDamageHeaderSummary(result.value)
-            : previous[period] || null;
-          stale ||= result.status !== "fulfilled";
-        });
-        return { value, stale };
-      },
+      damage: async () => ({ value: await readBossDamageWindows(selfUserId) }),
+      weeklyTop: async () => ({ value: normalizeHeaderWeeklyTop(await client.weekly.top(100), selfUserId) }),
       achievements: async () => ({ value: normalizeAchievementHeaderSummary(
         await client.get("/api/achievement/load", { query: { type: HEADER_ACHIEVEMENT_TYPE } }),
       ) }),
@@ -12962,8 +13266,9 @@ async function getHeaderExtras(options = {}, sessionPath) {
     const loadSection = async (section) => {
       const cached = cache.values[section];
       // Failed refreshes must be retried on the next poll, not cached for five minutes.
-      if (!toBool(options.force, false) && cached && !cached.stale
-        && Date.now() - Date.parse(cached.updatedAt) < HEADER_EXTRAS_CACHE_TTL_MS) {
+      const topExpired = section === "weeklyTop" && Date.parse(cached?.value?.nextResetAt) <= Date.now();
+      if (!toBool(options.force, false) && cached && !cached.stale && !topExpired
+        && Date.now() - Date.parse(cached.updatedAt) < (["damage", "weeklyTop"].includes(section) ? 30_000 : HEADER_EXTRAS_CACHE_TTL_MS)) {
         return cached;
       }
       if (cache.pending[section]) return cache.pending[section];
@@ -12976,7 +13281,7 @@ async function getHeaderExtras(options = {}, sessionPath) {
         }
         const stale = result.stale === true || result.value == null;
         const entry = {
-          value: result.value ?? cached?.value ?? null,
+          value: result.value ?? (topExpired ? null : cached?.value) ?? null,
           updatedAt: new Date().toISOString(),
           stale,
         };
@@ -13000,34 +13305,44 @@ async function getHeaderExtras(options = {}, sessionPath) {
   });
 }
 
-async function loadFreshPrisonEnergyCosts(sessionPath) {
+async function loadFreshPrisonEnergyCosts(sessionPath, accountId) {
   return withContext(sessionPath, async ({ client, selfUserId }) => {
+    checkGameAccount(selfUserId, accountId);
     const prisonsResponse = await client.prisons.all();
     const prisonsPayload = prisonsResponse && prisonsResponse.data ? prisonsResponse.data : {};
-    const prisonList = Array.isArray(prisonsPayload.prisons) ? prisonsPayload.prisons : [];
-
-    const entries = await Promise.all(prisonList.map(async (prison) => {
-      const prisonId = prison.id;
-      const detail = await loadPrisonDetail(client, prisonId);
-
-      return {
-        prisonId,
-        prisonName: prison.name,
-        day: {
-          ...summarizeCheckpointCosts(detail.view.checkpoints.day),
-          run: detail.view.day,
-        },
-        night: {
-          ...summarizeCheckpointCosts(detail.view.checkpoints.night),
-          run: detail.view.night,
-        },
-      };
-    }));
+    if (!isSuccessfulGameResponse(prisonsResponse) || !Array.isArray(prisonsPayload.prisons)) {
+      throw new Error("Игра не вернула список зон для расчёта энергии.");
+    }
+    const prisonList = prisonsPayload.prisons.filter(item => item.isUnlocked !== false);
+    // Each zone needs three requests. Avoid filling the shared rate limiter
+    // with an entire day's worth of previews before the selected zone loads.
+    const entries = [];
+    const unavailable = [];
+    let next = 0;
+    const read = async () => {
+      while (next < prisonList.length) {
+        const index = next++;
+        const { id: prisonId, name: prisonName } = prisonList[index];
+        try {
+          const { view } = await loadPrisonDetail(client, prisonId);
+          const describe = mode => ({ ...summarizeCheckpointCosts(view.checkpoints[mode]), run: view[mode] });
+          entries[index] = { prisonId, prisonName, day: describe("day"), night: describe("night") };
+        } catch (error) {
+          if (error.status === 401 || error.status === 429 || !error.status) {
+            next = prisonList.length;
+            throw error;
+          }
+          unavailable.push(prisonId);
+        }
+      }
+    };
+    await Promise.all([read(), read()]);
 
     return {
       selfUserId,
       generatedAt: new Date().toISOString(),
-      prisons: entries,
+      prisons: entries.filter(Boolean),
+      unavailable,
     };
   });
 }
@@ -13040,31 +13355,28 @@ function getSessionUserId(session) {
   return user && user.id !== undefined && user.id !== null ? String(user.id) : null;
 }
 
-async function readPrisonEnergyCostsCache(sessionPath) {
+async function readPrisonEnergyCostsCache(sessionPath, currentUserId) {
   const resolvedSessionPath = resolveSessionPath(sessionPath);
   const memory = prisonEnergyCostsCache;
   if (
     memory
     && memory.sessionPath === resolvedSessionPath
+    && String(memory.payload.selfUserId) === currentUserId
     && Date.now() - memory.loadedAt < PRISON_ENERGY_COSTS_CACHE_TTL_MS
   ) {
     return memory.payload;
   }
 
   try {
-    const [body, session] = await Promise.all([
-      fs.readFile(PRISON_ENERGY_COSTS_LATEST_PATH, "utf8"),
-      loadSessionSnapshot(resolvedSessionPath),
-    ]);
+    const body = await fs.readFile(PRISON_ENERGY_COSTS_LATEST_PATH, "utf8");
     const payload = JSON.parse(body);
     const generatedAt = Date.parse(payload && payload.generatedAt ? payload.generatedAt : "");
-    const currentUserId = getSessionUserId(session);
     if (
       !payload
       || !Array.isArray(payload.prisons)
       || !Number.isFinite(generatedAt)
       || Date.now() - generatedAt >= PRISON_ENERGY_COSTS_CACHE_TTL_MS
-      || (currentUserId && payload.selfUserId && String(payload.selfUserId) !== currentUserId)
+      || String(payload.selfUserId) !== currentUserId
     ) {
       return null;
     }
@@ -13085,9 +13397,10 @@ async function readPrisonEnergyCostsCache(sessionPath) {
 
 async function getPrisonEnergyCosts(options = {}, sessionPath) {
   const resolvedSessionPath = resolveSessionPath(sessionPath);
+  const accountId = getSessionUserId(await loadSessionSnapshot(resolvedSessionPath));
   const forceRefresh = toBool(options.refresh ?? options.forceRefresh, false);
   if (!forceRefresh) {
-    const cached = await readPrisonEnergyCostsCache(resolvedSessionPath);
+    const cached = await readPrisonEnergyCostsCache(resolvedSessionPath, accountId);
     if (cached) {
       return cached;
     }
@@ -13096,15 +13409,17 @@ async function getPrisonEnergyCosts(options = {}, sessionPath) {
   if (
     !forceRefresh
     && prisonEnergyCostsInflight
+    && prisonEnergyCostsInflight.accountId === accountId
     && prisonEnergyCostsInflight.sessionPath === resolvedSessionPath
   ) {
     return prisonEnergyCostsInflight.promise;
   }
 
-  const promise = loadFreshPrisonEnergyCosts(resolvedSessionPath);
-  prisonEnergyCostsInflight = { sessionPath: resolvedSessionPath, promise };
+  const promise = loadFreshPrisonEnergyCosts(resolvedSessionPath, accountId);
+  prisonEnergyCostsInflight = { sessionPath: resolvedSessionPath, accountId, promise };
   try {
     const payload = await promise;
+    if (payload.unavailable?.length || !payload.prisons.length) return payload;
     prisonEnergyCostsCache = {
       sessionPath: resolvedSessionPath,
       loadedAt: Date.parse(payload.generatedAt) || Date.now(),
@@ -13122,182 +13437,6 @@ async function getPrisonEnergyCosts(options = {}, sessionPath) {
       prisonEnergyCostsInflight = null;
     }
   }
-}
-
-function doesBossRewardModeMatch(text, modeKey) {
-  const value = normalizeSearchText(text);
-  const key = String(modeKey || "").toLowerCase();
-  if (key === "pacansky") {
-    return value.includes("пацанск");
-  }
-  if (key === "blotnoy") {
-    return value.includes("блатн");
-  }
-  if (key === "avtoritetny") {
-    return value.includes("авторитетн");
-  }
-  if (key === "odin") {
-    return value.includes("одиноч") || value.includes("соло");
-  }
-  return false;
-}
-
-function dedupeBossRewardItems(items) {
-  const unique = new Map();
-  for (const item of items || []) {
-    if (!item || !item.type || !item.id) {
-      continue;
-    }
-    unique.set(`${item.type}:${item.id}`, item);
-  }
-  return [...unique.values()];
-}
-
-function createBossRewardItemCatalog(items) {
-  return new Map(
-    (items || [])
-      .filter((item) => item && item.type && item.id)
-      .map((item) => [`${item.type}:${Number(item.id)}`, item]),
-  );
-}
-
-function enrichBossRewardItems(items, sourceRewardItemCatalog) {
-  const catalog = sourceRewardItemCatalog instanceof Map
-    ? sourceRewardItemCatalog
-    : createBossRewardItemCatalog(sourceRewardItemCatalog);
-
-  return dedupeBossRewardItems(items).map((item) => {
-    const source = catalog.get(`${item.type}:${Number(item.id)}`) || {};
-    const sourceBonuses = source.combatStatsBonus && typeof source.combatStatsBonus === "object"
-      ? source.combatStatsBonus
-      : source.combat_stats_bonus && typeof source.combat_stats_bonus === "object"
-        ? source.combat_stats_bonus
-        : {};
-    const itemBonuses = item.combatStatsBonus && typeof item.combatStatsBonus === "object"
-      ? item.combatStatsBonus
-      : item.combat_stats_bonus && typeof item.combat_stats_bonus === "object"
-        ? item.combat_stats_bonus
-        : {};
-
-    return {
-      ...item,
-      previewUrl: item.previewUrl || source.imageUrl || source.cardPreviewUrl || null,
-      name: item.name || source.name || null,
-      setName: item.setName || source.setName || null,
-      combatStatsBonus: Object.fromEntries(
-        Object.entries({ ...sourceBonuses, ...itemBonuses })
-          .map(([key, value]) => [String(key), Number(value) || 0])
-          .filter(([, value]) => value !== 0),
-      ),
-    };
-  });
-}
-
-function inferBossRewardItems(items, boss, modeKey, options = {}) {
-  const bossTitle = normalizeSearchText(boss && boss.title);
-  const wantCombo = Boolean(options.combo);
-  if (!bossTitle) {
-    return [];
-  }
-  return (items || []).filter((item) => {
-    const sourceText = options.searchTextByItem && options.searchTextByItem.has(item)
-      ? options.searchTextByItem.get(item)
-      : normalizeSearchText(`${item.description || ""} ${item.sourceDescription || ""}`);
-    if (!sourceText.includes(bossTitle)) {
-      return false;
-    }
-    const isCombo = sourceText.includes("комбо");
-    if (isCombo !== wantCombo) {
-      return false;
-    }
-    if (!wantCombo && !sourceText.includes("убийств") && !sourceText.includes("побед")) {
-      return false;
-    }
-    return doesBossRewardModeMatch(sourceText, modeKey);
-  }).map((item) => ({
-    type: item.type,
-    id: Number(item.id),
-    tattooId: item.type === "tattoo" ? Number(item.id) : null,
-    clothingId: item.type === "clothing" ? Number(item.id) : null,
-    cameraId: item.type === "camera" ? Number(item.id) : null,
-    previewUrl: item.imageUrl || null,
-    name: item.name || null,
-    setName: item.setName || null,
-    combatStatsBonus: item.combatStatsBonus || {},
-  }));
-}
-
-async function loadBossComboRewards() {
-  const now = Date.now();
-  if (bossComboRewardsCache.data && now - bossComboRewardsCache.loadedAt < 60 * 60_000) {
-    if (VERBOSE_LOGGING) {
-      logEvent("game.catalog.combo_rewards.cache_hit", {
-        ageMs: now - bossComboRewardsCache.loadedAt,
-      });
-    }
-    return bossComboRewardsCache.data;
-  }
-  const requestStartedAt = Date.now();
-  const comboRewardsUrl = new URL(BOSS_COMBO_REWARDS_URL);
-  if (VERBOSE_LOGGING) {
-    logEvent("game.catalog.combo_rewards.request", {
-      origin: comboRewardsUrl.origin,
-      endpoint: comboRewardsUrl.pathname,
-    });
-  }
-  try {
-    const response = await fetch(BOSS_COMBO_REWARDS_URL, { cache: "no-store" });
-    const elapsedMs = Date.now() - requestStartedAt;
-    if (!response.ok) {
-      logEvent("game.catalog.combo_rewards.response", {
-        endpoint: comboRewardsUrl.pathname,
-        status: response.status,
-        ok: false,
-        elapsedMs,
-      });
-      throw new Error(`Combo rewards HTTP ${response.status}`);
-    }
-    const data = await response.json();
-    if (VERBOSE_LOGGING || elapsedMs >= 1_000) {
-      logEvent("game.catalog.combo_rewards.response", {
-        endpoint: comboRewardsUrl.pathname,
-        status: response.status,
-        ok: true,
-        elapsedMs,
-        data: VERBOSE_LOGGING ? data : undefined,
-      });
-    }
-    bossComboRewardsCache = { loadedAt: now, data };
-    return data;
-  } catch (error) {
-    logEvent("game.catalog.combo_rewards.error", {
-      endpoint: comboRewardsUrl.pathname,
-      elapsedMs: Date.now() - requestStartedAt,
-      fallbackToCache: Boolean(bossComboRewardsCache.data),
-      error,
-    });
-    if (bossComboRewardsCache.data) {
-      return bossComboRewardsCache.data;
-    }
-    return { boss: {} };
-  }
-}
-
-function normalizeExternalComboItems(combo) {
-  const source = combo && combo.items ? combo.items : {};
-  const entries = [
-    ["tattoo", source.tattoos],
-    ["clothing", source.clothing],
-    ["camera", source.cameras],
-  ];
-  return entries.flatMap(([type, items]) => (Array.isArray(items) ? items : []).map((item) => ({
-    type,
-    id: Number(item && item.id),
-    tattooId: type === "tattoo" ? Number(item && item.id) : null,
-    clothingId: type === "clothing" ? Number(item && item.id) : null,
-    cameraId: type === "camera" ? Number(item && item.id) : null,
-    previewUrl: item && item.previewUrl ? item.previewUrl : null,
-  })));
 }
 
 function normalizeBossBuffEffect(effect) {
@@ -13330,7 +13469,7 @@ function normalizeBossBuff(buff) {
     description: buff.descriptionRu || buff.description || null,
     type: buff.type || null,
     category: buff.category || null,
-    icon: buff.icon || null,
+    icon: gameAssetUrl(buff.icon),
     durationHits: Number.isFinite(Number(buff.durationHits)) ? Number(buff.durationHits) : null,
     cooldownSeconds: Number.isFinite(Number(buff.cooldownSeconds)) ? Number(buff.cooldownSeconds) : null,
     isPurchasable: Boolean(buff.isPurchasable),
@@ -13356,179 +13495,35 @@ async function getBossBuffs(sessionPath) {
   });
 }
 
-function buildBossRewardComboModes(boss, externalComboModes = {}, sourceRewardItems = [], options = {}) {
-  const activeCombos = boss && boss.combos && typeof boss.combos === "object"
-    ? boss.combos
-    : {};
-
-  return Object.keys(activeCombos).map((key) => {
-    const combo = activeCombos[key];
-    const externalCombo = externalComboModes && externalComboModes[key]
-      ? externalComboModes[key]
-      : null;
-    const itemCatalog = combo && combo.itemCatalog ? combo.itemCatalog : {};
-    const explicit = [
-      ...(itemCatalog.tattoos || []),
-      ...(itemCatalog.clothing || []),
-      ...(itemCatalog.cameras || []),
-      ...normalizeExternalComboItems(externalCombo),
-    ];
-    const items = dedupeBossRewardItems([
-      ...explicit,
-      ...inferBossRewardItems(sourceRewardItems, boss, key, {
-        combo: true,
-        searchTextByItem: options.searchTextByItem,
-      }),
-    ]);
-
-    return {
-      key,
-      length: combo && combo.length !== undefined
-        ? combo.length
-        : externalCombo && externalCombo.length !== undefined
-          ? externalCombo.length
-          : null,
-      items,
-    };
-  });
+async function loadBossRewards(client, catalog, selfUserId) {
+  // Availability of the wearable catalog or camera art must never block the
+  // fight controls. Only use explicit item IDs from the current boss list.
+  function optional(promise) {
+    return promise.catch(error => {
+      if (error?.code === "AUTH_SESSION_CHANGED") throw error;
+      return null;
+    });
+  }
+  const bossIds = catalog.bosses.map(boss => Number(boss.id)).filter(Boolean);
+  const [inventory, wearables, cameraResponse] = await Promise.all([
+    optional(loadWearableInventory(client, { accountKey: selfUserId })),
+    optional(loadWearableCatalog(client, { allowStale: true, refreshOld: true, bossIds })),
+    optional(client.get("/api/camera/all")),
+  ]);
+  if (!inventory) return { bosses: [], unavailable: true };
+  const payload = getGamePayload(cameraResponse);
+  const cameras = Array.isArray(payload?.cameras) ? payload.cameras : [];
+  const flags = await resolveCameraOwnership(client, catalog, cameras, inventory);
+  const view = buildBossRewards(catalog, inventory, wearables?.items || [], cameras, flags);
+  if (!wearables || wearables.outdated || inventory.outdated) view.outdated = true;
+  return view;
 }
 
-async function getBossDashboard(options = {}, sessionPath) {
+async function getBossDashboard(options = {}, sessionPath, directoryRequest = null) {
   return withContext(sessionPath, async ({ client, selfUserId }) => {
     const fast = toBool(options.fast, false);
     const catalog = await buildBossCatalog(client, { fast });
-    const bossIds = (catalog.bosses || []).map((boss) => Number(boss.id)).filter(Boolean);
-    const [wearableInventory, wearableCatalog, cameraCatalogResponse, comboRewardsCatalog] = fast
-      ? [{ ownedClothing: [], ownedTattoos: [] }, { items: [] }, null, null]
-      : await Promise.all([
-          loadWearableInventory(client, { accountKey: selfUserId }),
-          loadWearableCatalog(client, {
-            allowStale: true,
-            bossIds,
-          }),
-          client.get("/api/camera/all"),
-          loadBossComboRewards(),
-        ]);
-    const cameraCatalogPayload = getGamePayload(cameraCatalogResponse) || {};
-    const sourceRewardItems = [
-      ...(wearableCatalog.items || []),
-      ...(Array.isArray(cameraCatalogPayload.cameras) ? cameraCatalogPayload.cameras : []).map((item) => ({
-        type: "camera",
-        id: Number(item.id),
-        name: item.name || null,
-        setName: item.name || null,
-        description: item.name || "",
-        sourceDescription: "",
-        imageUrl: item.imageUrl || null,
-      })),
-    ];
-    const rewardSearchTextByItem = new Map(sourceRewardItems.map((item) => [
-      item,
-      normalizeSearchText(`${item.description || ""} ${item.sourceDescription || ""}`),
-    ]));
-    const sourceRewardItemCatalog = createBossRewardItemCatalog(sourceRewardItems);
-    const rawRewardBosses = catalog.bosses.map((boss) => {
-      const battleModes = (boss.modes || []).map((mode) => {
-        const explicit = mode.rewards && Array.isArray(mode.rewards.items) ? mode.rewards.items : [];
-        const items = enrichBossRewardItems([
-          ...explicit,
-          ...inferBossRewardItems(sourceRewardItems, boss, mode.key, {
-            combo: false,
-            searchTextByItem: rewardSearchTextByItem,
-          }),
-        ], sourceRewardItemCatalog);
-        return { key: mode.key, items };
-      });
-      const externalComboModes = comboRewardsCatalog
-        && comboRewardsCatalog.boss
-        && comboRewardsCatalog.boss[String(boss.id)]
-        && comboRewardsCatalog.boss[String(boss.id)].comboModes
-        ? comboRewardsCatalog.boss[String(boss.id)].comboModes
-        : {};
-      const comboModes = buildBossRewardComboModes(boss, externalComboModes, sourceRewardItems, {
-        searchTextByItem: rewardSearchTextByItem,
-      })
-        .map((mode) => ({
-          ...mode,
-          items: enrichBossRewardItems(mode.items, sourceRewardItemCatalog),
-        }));
-      return { boss, battleModes, comboModes };
-    });
-    const rewardItems = rawRewardBosses.flatMap((item) => [
-      ...item.battleModes.flatMap((mode) => mode.items),
-      ...item.comboModes.flatMap((mode) => mode.items),
-    ]);
-    const cameraIds = [...new Set(
-      rewardItems.filter((item) => item.type === "camera").map((item) => Number(item.id)),
-    )];
-    const cameraInventoryResponse = !fast && cameraIds.length > 0
-      ? await client.post("/api/player/has-items-multi", { json: { camera: cameraIds } })
-      : { ok: true, data: { success: true, result: { camera: {} } } };
-    const cameraInventoryPayload = getGamePayload(cameraInventoryResponse) || {};
-    const cameraInventory = cameraInventoryPayload.result && cameraInventoryPayload.result.camera
-      ? cameraInventoryPayload.result.camera
-      : {};
-    const ownedByType = {
-      tattoo: new Set((wearableInventory.ownedTattoos || []).map((value) => Number(value))),
-      clothing: new Set((wearableInventory.ownedClothing || []).map((value) => Number(value))),
-      camera: new Set(
-        Object.entries(cameraInventory)
-          .filter(([, value]) => Boolean(value))
-          .map(([id]) => Number(id)),
-      ),
-    };
-    const markRewardItems = (items) => (items || []).map((item) => ({
-      ...item,
-      owned: Boolean(ownedByType[item.type] && ownedByType[item.type].has(Number(item.id))),
-    }));
-    const rewardBosses = rawRewardBosses.map(({ boss, battleModes: rawBattleModes, comboModes: rawComboModes }) => {
-      const battleModes = rawBattleModes.map((mode) => {
-        const items = markRewardItems(mode.items);
-        return {
-          key: mode.key,
-          items,
-          collected: items.filter((item) => item.owned).length,
-          total: items.length,
-          missing: items.filter((item) => !item.owned),
-        };
-      });
-      const comboModes = rawComboModes.map((mode) => {
-        const items = markRewardItems(mode.items);
-        return {
-          key: mode.key,
-          length: mode.length,
-          items,
-          collected: items.filter((item) => item.owned).length,
-          total: items.length,
-          missing: items.filter((item) => !item.owned),
-        };
-      });
-      const all = [...battleModes.flatMap((mode) => mode.items), ...comboModes.flatMap((mode) => mode.items)];
-      return {
-        id: boss.id,
-        title: boss.title,
-        categoryId: boss.categoryId,
-        collected: all.filter((item) => item.owned).length,
-        total: all.length,
-        missing: all.filter((item) => !item.owned).length,
-        imageUrl: all.find((item) => item.previewUrl)?.previewUrl || null,
-        battleModes,
-        comboModes,
-      };
-    });
-    const uniqueRewards = new Map();
-    for (const item of rewardItems) {
-      uniqueRewards.set(`${item.type}:${item.id}`, {
-        ...item,
-        owned: Boolean(ownedByType[item.type] && ownedByType[item.type].has(Number(item.id))),
-      });
-    }
-    const bossRewards = {
-      collected: [...uniqueRewards.values()].filter((item) => item.owned).length,
-      total: uniqueRewards.size,
-      missing: [...uniqueRewards.values()].filter((item) => !item.owned).length,
-      bosses: rewardBosses,
-    };
+    const bossRewards = fast ? { bosses: [], pending: true } : await loadBossRewards(client, catalog, selfUserId);
     const keyPriceCache = await loadBossKeyPriceCache();
     const keyPriceView = buildBossKeyPriceView(catalog, keyPriceCache);
     const keyPriceMap = new Map(
@@ -13541,6 +13536,7 @@ async function getBossDashboard(options = {}, sessionPath) {
       preferredModes: options.preferredModes || null,
       bossIds: options.bossIds || null,
     });
+    const loot = new Map(catalog.bosses.map(boss => [Number(boss.id), bossVictoryLoot(boss)]));
     const comboRublesByBossId = new Map((catalog.bosses || []).map((boss) => [Number(boss.id),
       Object.fromEntries(Object.entries(boss.combos || {}).map(([mode, combo]) => [mode,
         (Array.isArray(combo?.currencyChoice) ? combo.currencyChoice : [])
@@ -13553,6 +13549,7 @@ async function getBossDashboard(options = {}, sessionPath) {
       bosses: Array.isArray(queue.bosses)
         ? queue.bosses.map((boss) => ({
             ...boss,
+            victoryLoot: loot.get(Number(boss.id)),
             comboRewardRubles: comboRublesByBossId.get(Number(boss.id)) || {},
             observedKeyPriceRubles: getObservedKeyPrice(keyPriceCache, boss.keySourceBossId),
             keyPriceRubles: keyPriceMap.has(Number(boss.keySourceBossId))
@@ -13567,6 +13564,10 @@ async function getBossDashboard(options = {}, sessionPath) {
             keyPriceCurrencySource: keyPriceMap.has(Number(boss.keySourceBossId))
               ? keyPriceMap.get(Number(boss.keySourceBossId)).currencySource
               : "inferred",
+            ...(boss.keyPrice ? {
+              keyPriceRubles: boss.keyPrice.amount, keyPriceSource: "game",
+              keyPriceCurrency: boss.keyPrice.currency, keyPriceCurrencySource: "game",
+            } : {}),
           }))
         : [],
     };
@@ -13590,7 +13591,8 @@ async function getBossDashboard(options = {}, sessionPath) {
             : activeSession.session,
         }
       : activeSession;
-    const automation = await reconcileBossAutomationQueueComboAvailability(catalog);
+    const comboLibrary = comboDirectory.matchComboDirectoryToQueue(await directoryRequest, catalog, { complete: true });
+    const automation = await reconcileBossAutomationQueueComboAvailability(catalog, sessionPath, selfUserId, comboLibrary);
     const comboWeaponPool = await loadComboWeaponPool();
 
     return {
@@ -13602,6 +13604,8 @@ async function getBossDashboard(options = {}, sessionPath) {
       automation: buildBossAutomationView(automation),
       queue: queueWithPrices,
       comboWeaponPool,
+      ...(comboLibrary ? { comboLibrary } : {}),
+      categoryCheckedAt: catalog.categoryCheckedAt,
       keyPrices: keyPriceView,
       categories: catalog.categories,
       arrivals: catalog.arrivals,
@@ -13613,6 +13617,7 @@ async function getBossDashboard(options = {}, sessionPath) {
 
 async function buyBossKey(options = {}, sessionPath) {
   return withContext(sessionPath, async ({ client, selfUserId }) => {
+    assertBossAccount(selfUserId, options.expectedAccountId);
     const bossId = asPositiveInt(options.bossId, null);
     if (!bossId) {
       throw new Error("bossId is required.");
@@ -13700,6 +13705,7 @@ async function buyBossKey(options = {}, sessionPath) {
 
 async function probeBossKeyPrices(options = {}, sessionPath) {
   return withContext(sessionPath, async ({ client, selfUserId }) => {
+    assertBossAccount(selfUserId, options.expectedAccountId);
     const dryRun = toBool(options.dryRun, true);
     const force = toBool(options.force, false);
     const onlyMissing = toBool(options.onlyMissing, true);
@@ -13812,6 +13818,7 @@ async function probeBossKeyPrices(options = {}, sessionPath) {
 
 async function startBoss(options = {}, sessionPath, runtimeOptions = {}) {
   return withContext(sessionPath, async ({ client, selfUserId }) => {
+    assertBossAccount(selfUserId, runtimeOptions.expectedAccountId ?? options.expectedAccountId);
     const operationStartedAtMs = Date.now();
     const operationStartedAt = new Date(operationStartedAtMs).toISOString();
     const preparedPlan = runtimeOptions.preparedPlan
@@ -14073,6 +14080,10 @@ function validateBossSurrenderRequest(options = {}, summary = {}) {
   if (!toBool(options.confirmed, false)) {
     throw new Error("Подтвердите выход из боя за 2 мыла.");
   }
+  return validateBossActionTarget(options, summary);
+}
+
+function validateBossActionTarget(options, summary, requireTarget = false) {
   if (
     !summary
     || summary.stateUnknown === true
@@ -14100,14 +14111,17 @@ function validateBossSurrenderRequest(options = {}, summary = {}) {
   const activeSessionId = summary.sessionId === null || summary.sessionId === undefined
     ? ""
     : String(summary.sessionId).trim();
-  if (expectedSessionId && activeSessionId && expectedSessionId !== activeSessionId) {
-    throw new Error("Активный бой изменился. Обновите состояние перед выходом.");
+  if (requireTarget && (!expectedSessionId || !asPositiveInt(options.bossId, null))) {
+    throw new Error("Не удалось определить бой. Обновите состояние.");
+  }
+  if (expectedSessionId && expectedSessionId !== activeSessionId) {
+    throw new Error("Активный бой изменился. Обновите состояние.");
   }
 
   const expectedBossId = asPositiveInt(options.bossId, null);
   const activeBossId = asPositiveInt(summary.bossId, null);
-  if (expectedBossId !== null && activeBossId !== null && expectedBossId !== activeBossId) {
-    throw new Error("Активный босс изменился. Обновите состояние перед выходом.");
+  if (expectedBossId !== null && expectedBossId !== activeBossId) {
+    throw new Error("Активный босс изменился. Обновите состояние.");
   }
 
   return {
@@ -14117,26 +14131,7 @@ function validateBossSurrenderRequest(options = {}, summary = {}) {
 }
 
 function validateVpiDamageRequest(options = {}, summary = {}, vpiDamage = {}) {
-  if (
-    !summary
-    || summary.stateUnknown === true
-    || summary.stateReliable === false
-  ) {
-    throw new Error("Не удалось проверить активный бой. Обновите состояние и попробуйте снова.");
-  }
-
-  const currentHp = summary.currentHp === null
-    || summary.currentHp === undefined
-    || summary.currentHp === ""
-    ? null
-    : Number(summary.currentHp);
-  if (
-    summary.hasSession !== true
-    || summary.isCompleted === true
-    || currentHp !== null && Number.isFinite(currentHp) && currentHp <= 0
-  ) {
-    throw new Error("Активный бой уже завершён или не найден.");
-  }
+  const { sessionId: activeSessionId, bossId: activeBossId } = validateBossActionTarget(options, summary);
   if (!vpiDamage || vpiDamage.active !== true) {
     throw new Error("Нет общака.");
   }
@@ -14145,24 +14140,8 @@ function validateVpiDamageRequest(options = {}, summary = {}, vpiDamage = {}) {
   if (damageLeft <= 0) {
     throw new Error("Урон Иглы на сегодня закончился.");
   }
-
-  const expectedSessionId = options.sessionId === null || options.sessionId === undefined
-    ? ""
-    : String(options.sessionId).trim();
-  const activeSessionId = summary.sessionId === null || summary.sessionId === undefined
-    ? ""
-    : String(summary.sessionId).trim();
-  if (expectedSessionId && activeSessionId && expectedSessionId !== activeSessionId) {
-    throw new Error("Активный бой изменился. Обновите состояние перед ударом Иглы.");
-  }
-
-  const expectedBossId = asPositiveInt(options.bossId, null);
-  const activeBossId = asPositiveInt(summary.bossId, null);
   if (!activeBossId) {
     throw new Error("Не удалось определить активного босса.");
-  }
-  if (expectedBossId !== null && expectedBossId !== activeBossId) {
-    throw new Error("Активный босс изменился. Обновите состояние перед ударом Иглы.");
   }
 
   const requestedAmount = asPositiveInt(options.amount, damageLeft) ?? damageLeft;
@@ -14176,6 +14155,7 @@ function validateVpiDamageRequest(options = {}, summary = {}, vpiDamage = {}) {
 
 async function spendVpiDamage(options = {}, sessionPath) {
   return withContext(sessionPath, async ({ client, selfUserId }) => {
+    assertBossAccount(selfUserId, options.expectedAccountId);
     const [initialSnapshot, damageResponse] = await Promise.all([
       loadBossRuntimeSnapshotLite(client, null),
       client.vpi.damageLeft(),
@@ -14197,7 +14177,7 @@ async function spendVpiDamage(options = {}, sessionPath) {
       amount: target.amount,
       Amount: target.amount,
     }, {
-      rateLimitRetries: 1,
+      retryOnRateLimit: false, retryOnAuth: false,
     });
     if (!isSuccessfulGameResponse(response)) {
       const reason = getGameResponseMessage(response) || (
@@ -14243,6 +14223,7 @@ async function spendVpiDamage(options = {}, sessionPath) {
 
 async function surrenderBoss(options = {}, sessionPath) {
   return withContext(sessionPath, async ({ client, selfUserId }) => {
+    assertBossAccount(selfUserId, options.expectedAccountId);
     const initialSnapshot = await loadBossRuntimeSnapshotLite(client, null);
     const summary = initialSnapshot && initialSnapshot.summary
       ? initialSnapshot.summary
@@ -14523,6 +14504,7 @@ async function assertBossComboAffordable(client, sequence, options, meleeCooldow
 
 async function hitBoss(options = {}, sessionPath) {
   return withContext(sessionPath, async ({ client, selfUserId }) => {
+    assertBossAccount(selfUserId, options.expectedAccountId);
     let plan = await prepareFastActiveBossHitPlan(client, options);
     if (!plan) {
       const catalog = await buildBossCatalog(client);
@@ -14773,7 +14755,9 @@ async function hitBoss(options = {}, sessionPath) {
 
 function normalizeBossWeaponBatchOptions(options = {}) {
   const weapon = normalizeBossActionType(options.weapon);
-  const count = asPositiveInt(options.count, null);
+  const numeric = typeof options.count === "number"
+    || (typeof options.count === "string" && /^\d+$/.test(options.count));
+  const count = numeric ? Number(options.count) : null;
   if (MELEE_BOSS_ACTION_KEYS.has(weapon)) {
     if (count !== 1) {
       throw new Error("Melee actions support exactly one hit per request.");
@@ -14790,50 +14774,58 @@ function normalizeBossWeaponBatchOptions(options = {}) {
   return { weapon, count };
 }
 
+function validateManualBossHit({ weapon, count }, summary, before) {
+  if (MELEE_BOSS_ACTION_KEYS.has(weapon)) {
+    if (isBossMeleeCooldownActiveAt(summary.meleeCooldowns?.[weapon])) {
+      throw new Error("Рукопашный удар ещё восстанавливается.");
+    }
+    return;
+  }
+  const available = before?.counts?.[weapon];
+  if (!Number.isSafeInteger(available)) throw new Error("Не удалось проверить запас оружия. Удар отменён.");
+  if (available < count) throw new Error(`Не хватает оружия. В наличии ${available}, нужно ${count}.`);
+}
+
 async function useBossWeaponBatch(options = {}, sessionPath) {
   const { weapon, count } = normalizeBossWeaponBatchOptions(options);
   return withContext(sessionPath, async ({ client, selfUserId }) => {
-    const initialSnapshot = await loadBossRuntimeSnapshotLite(client, null);
-    const summary = initialSnapshot && initialSnapshot.summary ? initialSnapshot.summary : {};
+    assertBossAccount(selfUserId, options.expectedAccountId);
+    const isMelee = MELEE_BOSS_ACTION_KEYS.has(weapon);
+    const [before, initialSnapshot] = await Promise.all([
+      isMelee ? null : captureBossWeaponCounts(client),
+      loadBossRuntimeSnapshotLite(client, null),
+    ]);
+    const summary = initialSnapshot.summary;
+    validateBossActionTarget(options, summary, true);
+    validateManualBossHit({ weapon, count }, summary, before);
     const rewardActivityContext = captureBossRewardActivityContext(summary);
-    const currentHp = Number(summary.currentHp);
-    if (!summary.hasSession || summary.isCompleted || (Number.isFinite(currentHp) && currentHp <= 0)) {
-      return {
-        selfUserId,
-        dryRun: false,
-        weapon,
-        count,
-        haltedReason: "no_active_session",
-        initialSnapshot,
-        cycles: [],
-        finalSnapshot: initialSnapshot,
-        weaponDelta: buildBossWeaponDelta(null, null),
-      };
-    }
-
-    const before = await captureBossWeaponCounts(client);
     const item = {
       type: weapon,
       payload: buildBossUseWeaponPayload(weapon, count),
     };
     const response = await client.bosses.useWeapon(item.payload, {
-      throttle: false,
-      rateLimitRetries: 1,
+      throttle: false, retryOnRateLimit: false, retryOnAuth: false,
     });
-    let finalSnapshot = await loadBossRuntimeSnapshotLite(client, summary.bossId || null);
-    const after = await captureBossWeaponCounts(client);
-    const hit = buildBossHitOutcome(item, response, initialSnapshot, finalSnapshot);
-    finalSnapshot = applyBossMeleeCooldownAfterHit(finalSnapshot, item, hit, initialSnapshot);
-    hit.snapshot = finalSnapshot && finalSnapshot.summary ? finalSnapshot.summary : null;
+    let [finalSnapshot, after] = await Promise.all([
+      loadBossRuntimeSnapshotLite(client, summary.bossId),
+      isMelee ? null : captureBossWeaponCounts(client),
+    ]);
+    const finalSummary = finalSnapshot.summary;
+    const changed = Boolean((finalSummary.sessionId && String(finalSummary.sessionId) !== String(summary.sessionId))
+      || (finalSummary.bossId && Number(finalSummary.bossId) !== Number(summary.bossId)));
+    const hit = buildBossHitOutcome(item, response, initialSnapshot, changed ? null : finalSnapshot);
+    if (!changed) finalSnapshot = applyBossMeleeCooldownAfterHit(finalSnapshot, item, hit, initialSnapshot);
+    hit.snapshot = finalSnapshot.summary;
     hit.hitIndex = 0;
-    const finalSummary = finalSnapshot && finalSnapshot.summary ? finalSnapshot.summary : {};
-    const hitHp = Number(hit.currentHp);
-    const completionObserved = isBossAutomationSummaryFinished(finalSummary)
-      || (Number.isFinite(hitHp) && hitHp <= 0);
+    const hitHp = pickNumeric(hit.currentHp);
+    const completionObserved = !changed && (isBossAutomationSummaryFinished(finalSummary)
+      || (hit.ok && hitHp !== null && hitHp <= 0));
     const observedSummary = completionObserved
       ? {
           ...finalSummary,
-          currentHp: Number.isFinite(hitHp) ? hitHp : finalSummary.currentHp,
+          sessionId: summary.sessionId,
+          bossId: summary.bossId,
+          currentHp: hitHp ?? finalSummary.currentHp,
           hasSession: false,
           isCompleted: true,
         }
@@ -14843,7 +14835,7 @@ async function useBossWeaponBatch(options = {}, sessionPath) {
       finalSummary.bossId || summary.bossId || null,
       finalSnapshot,
       {
-        claimWhenReady: toBool(options.claimWhenReady, true),
+        claimWhenReady: !changed && toBool(options.claimWhenReady, true),
         completionObserved,
         observedSummary,
         forceClaimOnCompletion: false,
@@ -14910,34 +14902,22 @@ async function restoreBossMeleeCooldown(options = {}, sessionPath) {
   }
 
   return withContext(sessionPath, async ({ client, selfUserId }) => {
+    assertBossAccount(selfUserId, options.expectedAccountId);
     const initialSnapshot = await loadBossRuntimeSnapshotLite(client, null);
     const summary = initialSnapshot && initialSnapshot.summary ? initialSnapshot.summary : {};
     const cooldown = summary.meleeCooldowns && summary.meleeCooldowns[weapon]
       ? summary.meleeCooldowns[weapon]
       : null;
 
-    if (!summary.hasSession || summary.isCompleted) {
-      return {
-        selfUserId,
-        ok: false,
-        restored: false,
-        weapon,
-        haltedReason: "no_active_session",
-        message: "No active boss session.",
-        spentByCurrency: {},
-        spentRubles: 0,
-        initialSnapshot,
-        finalSnapshot: initialSnapshot,
-      };
-    }
-    if (cooldown && cooldown.active === false) {
+    validateBossActionTarget(options, summary, true);
+    if (!isBossMeleeCooldownActiveAt(cooldown)) {
       return {
         selfUserId,
         ok: true,
         restored: false,
         weapon,
         haltedReason: "already_ready",
-        message: "Melee action is already ready.",
+        message: "Удар уже доступен.",
         spentByCurrency: {},
         spentRubles: 0,
         initialSnapshot,
@@ -14950,7 +14930,6 @@ async function restoreBossMeleeCooldown(options = {}, sessionPath) {
       payload: buildBossUseWeaponPayload(weapon, 1),
     }, {
       throttle: false,
-      rateLimitRetries: 1,
     });
     const finalSnapshot = await loadBossRuntimeSnapshotLite(client, summary.bossId || null);
     const spentRubles = Number(result.spentByCurrency && result.spentByCurrency.rubles) > 0
@@ -14986,6 +14965,7 @@ async function restoreBossMeleeCooldown(options = {}, sessionPath) {
 
 async function loopBoss(options = {}, sessionPath) {
   return withContext(sessionPath, async ({ client, selfUserId }) => {
+    assertBossAccount(selfUserId, options.expectedAccountId);
     let plan = await prepareFastActiveBossHitPlan(client, options);
     if (!plan) {
       const catalog = await buildBossCatalog(client);
@@ -15038,6 +15018,7 @@ async function loopBoss(options = {}, sessionPath) {
 
 async function getBossState(options = {}, sessionPath) {
   return withContext(sessionPath, async ({ client, selfUserId }) => {
+    assertBossAccount(selfUserId, options.expectedAccountId);
     const bossId = asPositiveInt(options.bossId, null);
     const fast = toBool(options.fast, false);
     const snapshot = fast
@@ -15049,7 +15030,7 @@ async function getBossState(options = {}, sessionPath) {
       bossId,
       fast,
       snapshot,
-      automation: await getBossAutomationState(),
+      automation: await getBossAutomationState(sessionPath, selfUserId),
     };
   });
 }
@@ -15123,18 +15104,27 @@ async function runDamageHistoryTick(options = {}, sessionPath) {
 }
 
 async function initializeDamageHistory(sessionPath) {
-  if (damageHistoryRuntime.initialized) {
-    return buildDamageHistoryRuntimeView();
-  }
+  void sessionPath;
+  // Personal history is recorded at confirmed API responses; no global top polling.
+  return { enabled: true, source: "personal_boss_history", running: false };
+}
 
-  damageHistoryRuntime.initialized = true;
-  damageHistoryRuntime.timerId = setInterval(() => {
-    void runDamageHistoryTick({ kind: "hourly" }, sessionPath).catch(() => undefined);
-  }, DAMAGE_HISTORY_CAPTURE_INTERVAL_MS);
-  setTimeout(() => {
-    void runDamageHistoryTick({ kind: "hourly" }, sessionPath).catch(() => undefined);
-  }, 2_000);
-  return buildDamageHistoryRuntimeView();
+async function getPersonalBossHistory(options = {}, sessionPath) {
+  return withContext(sessionPath, async ({ selfUserId }) => {
+    const catalog = await loadFallbackCatalog();
+    const compact = options.view === "damage";
+    const report = await readBossHistory(selfUserId, { ...options, ...(compact ? { boss: "" } : {}), bossCatalog: catalog });
+    const names = new Map((catalog?.bosses || []).map((boss) => [Number(boss.id), boss.title]));
+    for (const item of [...report.bosses, ...report.availableBosses, ...report.fights, ...report.timeline]) {
+      if (!item.title) item.title = names.get(Number(item.bossId)) || null;
+    }
+    if (compact) {
+      // The damage UI needs the aggregate series and individual fights only.
+      const { bosses, availableBosses, timeline, ...damage } = report;
+      return damage;
+    }
+    return report;
+  });
 }
 
 async function getDamageIntel(options = {}, sessionPath) {
@@ -15187,7 +15177,8 @@ async function getBusinessStatus(options = {}, sessionPath) {
 }
 
 async function collectBusinessProfit(options = {}, sessionPath) {
-  return withContext(sessionPath, async ({ client }) => {
+  return withContext(sessionPath, async ({ client, selfUserId }) => {
+    checkGameAccount(selfUserId, options.expectedAccountId);
     const { response } = await collectBusinessProfitAfterZarubaCheck(client, { throttle: false });
     return response.data;
   });
@@ -15245,6 +15236,7 @@ async function upgradeBusinessWithClient(client, options = {}) {
 
 async function upgradeBusiness(options = {}, sessionPath) {
   return withContext(sessionPath, async ({ client, selfUserId, sessionPath: activePath }) => {
+    checkGameAccount(selfUserId, options.expectedAccountId);
     const key = selfUserId || activePath;
     if (businessUpgradeLocks.has(key)) throw new Error("Дождитесь завершения текущего выкупа бизнеса.");
     businessUpgradeLocks.add(key);
@@ -15336,57 +15328,34 @@ function runMiscAutomationSerialized(operation) {
 }
 
 async function loadLowestAuthorityTargets(client, selfUserId, options = {}) {
+  const accountId = String(selfUserId);
   const now = Date.now();
-  if (!options.force && lowestAuthorityTargetsCache.items.length > 0
-    && now - lowestAuthorityTargetsCache.loadedAt < 15 * 60_000) {
+  if (!options.force && lowestAuthorityTargetsCache.accountId === accountId
+    && lowestAuthorityTargetsCache.items.length && now - lowestAuthorityTargetsCache.loadedAt < 15 * 60_000) {
     return lowestAuthorityTargetsCache.items;
   }
-
-  const items = [];
-  try {
-    for (let page = 0; page < 30; page += 1) {
-      const response = await client.friends.profiles(page);
-      const pageItems = Array.isArray(response && response.data) ? response.data : [];
-      if (pageItems.length === 0) {
-        break;
-      }
-      items.push(...pageItems);
-      if (pageItems.length < 64) {
-        break;
-      }
-    }
-  } catch {
-    // Some game versions keep the route but return no usable profile list.
-    // The ordinary friendship list below is enough for interaction tasks.
+  // Tasks used to scan only the first 30 pages, thereby missing the actual
+  // low-authority friends. Share the same pagination as manual actions.
+  const items = await loadFriendAuthorityProfiles(client, selfUserId, { update() {} });
+  if (!items.length) {
+    const ids = await loadFriendIds(client);
+    for (const id of ids) if (id !== accountId) items.push({ userId: id, nickname: null, authority: 0 });
   }
-
-  if (items.length === 0) {
-    const response = await client.friends.list();
-    items.push(...collectFriendIdsFromPayload(response && response.data).map((userId) => ({
-      userId,
-      nickname: null,
-      authority: 0,
-    })));
-  }
-  const seen = new Set();
-  const sorted = items
-    .filter((item) => item && item.userId !== undefined && String(item.userId) !== String(selfUserId))
-    .sort((left, right) => (Number(left.authority) || 0) - (Number(right.authority) || 0))
-    .filter((item) => {
-      const id = String(item.userId);
-      if (seen.has(id)) {
-        return false;
-      }
-      seen.add(id);
-      return true;
-    });
-  lowestAuthorityTargetsCache = { loadedAt: now, items: sorted };
-  return sorted;
+  items.sort((a, b) => a.authority - b.authority);
+  lowestAuthorityTargetsCache = { accountId, loadedAt: now, items };
+  return items;
 }
 
 async function performMonthlyInteraction(client, selfUserId, type, requestedCount) {
-  const targets = await loadLowestAuthorityTargets(client, selfUserId);
+  return runFriendsActionSerialized(() => performTaskInteraction(client, selfUserId, type, requestedCount));
+}
+
+async function performTaskInteraction(client, selfUserId, type, requestedCount) {
   const progress = await readInteractionProgress(getMoscowDateKey(), selfUserId);
+  const targets = await loadFriendAuthorityProfiles(client, selfUserId, { update() {} }, {
+    type, progress, max: Math.max(requestedCount * 8, 20),
+  });
+  targets.sort((a, b) => HIGHEST_AUTHORITY_INTERACTION_TYPES.has(type) ? b.authority - a.authority : a.authority - b.authority);
   const successes = [];
   const failures = [];
   const repeatable = !ONE_PER_DAY_INTERACTION_TYPES.has(type);
@@ -15423,6 +15392,8 @@ async function performMonthlyInteraction(client, selfUserId, type, requestedCoun
       }
     } else {
       failures.push(item);
+      if (isUnconfirmedInteraction(response) || [401, 403, 429].includes(response?.status) || response?.status >= 500
+        || /недостаточно|не хватает|not enough|insufficient/i.test(item.message)) break;
       if (!repeatable && isAlreadyPerformedInteractionResponse(response)) {
         progressChanged = markCompletedInteraction(progress, type, target.userId) || progressChanged;
       }
@@ -15448,16 +15419,21 @@ function findDuplicateStash(collectionResponse) {
     ? payload.playerProgress.data
     : {};
   let best = null;
+  let bestSurplus = -1;
   for (const zone of Array.isArray(payload.collections) ? payload.collections : []) {
     const prisonId = Number(zone.prisonid) || 0;
     for (const collection of Array.isArray(zone.collections) ? zone.collections : []) {
       const collectionId = Number(collection.id) || 0;
       const counts = progress[String(prisonId)]?.[String(collectionId)]?.items || {};
+      const keep = Math.max(1, Math.min(...(collection.items || []).map(item => Number(counts[item.id]) || 0)));
       for (const item of collection.items || []) {
         const count = Number(counts[String(item.id)] || 0);
-        if (count <= 1 || (best && best.count >= count)) {
+        const surplus = count - keep;
+        if (!Number.isSafeInteger(count) || count <= 1 || ![prisonId, collectionId, Number(item.id)].every(n => Number.isSafeInteger(n) && n > 0)
+          || surplus < bestSurplus || (surplus === bestSurplus && best && best.count >= count)) {
           continue;
         }
+        bestSurplus = surplus;
         best = {
           prisonId,
           collectionId,
@@ -15471,10 +15447,25 @@ function findDuplicateStash(collectionResponse) {
   return best;
 }
 
+const stashTransfers = new Set();
 async function sendDuplicateStashes(client, selfUserId, requestedCount, recipientId = null) {
   if (recipientId && String(recipientId) === String(selfUserId)) {
     return { requestedCount, successes: [], failures: [], reason: "stash_recipient_is_self" };
   }
+  const accountId = String(selfUserId);
+  if (stashTransfers.has(accountId) || (miscVparitRuntime.running && miscVparitRuntime.accountId === accountId)) {
+    return { requestedCount, successes: [], failures: [], reason: "stash_busy" };
+  }
+  stashTransfers.add(accountId);
+  try {
+    return await giveStashDuplicates(client, selfUserId, requestedCount, recipientId);
+  } finally {
+    stashTransfers.delete(accountId);
+    invalidateMiscDashboardCache();
+  }
+}
+
+async function giveStashDuplicates(client, selfUserId, requestedCount, recipientId) {
   const targets = recipientId
     ? Array.from({ length: requestedCount }, () => ({ userId: recipientId }))
     : await loadLowestAuthorityTargets(client, selfUserId);
@@ -15484,19 +15475,29 @@ async function sendDuplicateStashes(client, selfUserId, requestedCount, recipien
   const maxAttempts = Math.min(targets.length, Math.max(requestedCount * 8, 20));
   for (const target of targets.slice(0, maxAttempts)) {
     if (successes.length >= requestedCount) break;
-    const collectionResponse = await client.collection.full(selfUserId);
+    const collectionResponse = await client.collection.full(selfUserId, { throttle: false }).catch(() => null);
+    if (!isSuccessfulGameResponse(collectionResponse)) {
+      reason = "stash_inventory_unavailable";
+      break;
+    }
     const stash = findDuplicateStash(collectionResponse);
     if (!stash) {
       reason = "no_duplicate_stashes";
       break;
     }
-    const response = await client.collection.give({
-      fromUserId: selfUserId,
-      toUserId: target.userId,
-      prisonId: stash.prisonId,
-      collectionId: stash.collectionId,
-      itemId: stash.itemId,
-    });
+    let response;
+    try {
+      response = await client.collection.give({
+        fromUserId: selfUserId,
+        toUserId: target.userId,
+        prisonId: stash.prisonId,
+        collectionId: stash.collectionId,
+        itemId: stash.itemId,
+      });
+    } catch {
+      reason = "stash_give_unconfirmed";
+      break;
+    }
     const payload = getGamePayload(response) || {};
     const row = {
       ...stash,
@@ -15511,10 +15512,37 @@ async function sendDuplicateStashes(client, selfUserId, requestedCount, recipien
     } else {
       failures.push(row);
       reason = "stash_give_failed";
+      if (recipientId || [401, 403, 429].includes(response.status) || response.status >= 500) break;
     }
   }
   if (successes.length >= requestedCount) reason = null;
   return { requestedCount, successes, failures, reason };
+}
+
+async function runStashAction(options = {}, sessionPath) {
+  return withContext(sessionPath, async ({ client, selfUserId }) => {
+    checkGameAccount(selfUserId, options.expectedAccountId);
+    if (options.action === "wish") {
+      if (stashTransfers.has(selfUserId) || (miscVparitRuntime.running && miscVparitRuntime.accountId === selfUserId)) {
+        throw new Error("Сначала дождитесь окончания операции с нычками.");
+      }
+      stashTransfers.add(selfUserId);
+      try {
+        return await changeStashWish(client, selfUserId, options);
+      } finally {
+        stashTransfers.delete(selfUserId);
+        invalidateMiscDashboardCache();
+      }
+    }
+    if (options.action !== "send") throw new Error("Неизвестное действие с нычками.");
+    checkTransfer(selfUserId, options);
+    if (options.dryRun === true) {
+      const view = inspectStashes(await client.collection.full(selfUserId));
+      return { dryRun: true, available: Math.min(options.count, view.duplicates) };
+    }
+    const result = await sendDuplicateStashes(client, selfUserId, options.count, options.recipientId);
+    return { sent: result.successes.length, requested: options.count, reason: result.reason, message: result.failures[0]?.message };
+  });
 }
 
 async function runMonthlyEnergyAction(client, day) {
@@ -15596,7 +15624,8 @@ async function enqueueMonthlyPrisonRun(monthly, day, sessionPath) {
     };
   }
   const saved = await updatePrisonAutomation({
-    queue: [...(current.queue || []), item],
+    expectedAccountId: current.accountId,
+    queue: queue => queue.some(entry => entry.queueItemId === item.queueItemId) ? queue : [...queue, item],
   }, sessionPath);
   return {
     type: "prison_queued",
@@ -15625,6 +15654,9 @@ function getMonthlyQueueProgress(item, response) {
 async function executeMonthlyCheapAction(client, selfUserId, monthly, sessionPath, options = {}) {
   const policy = normalizeMonthlyPolicy(options);
   const today = applyMonthlyTargets(monthly.today, policy);
+  if (!monthly.active || monthly.dayConflict || today?.expired) {
+    return { type: "wait", reason: "no_active_day" };
+  }
   if (!today || today.completed) {
     return { type: "wait", reason: today ? "already_completed" : "no_active_day" };
   }
@@ -15687,7 +15719,7 @@ async function executeMonthlyCheapAction(client, selfUserId, monthly, sessionPat
     };
   }
   if (today.action === "UseHomieHeat") {
-    const result = await collectPodogrevForActiveZaruba(client);
+    const result = await collectPodogrevForActiveZaruba(client, selfUserId);
     return result.executed
       ? { type: "podogrev", ok: result.ok, data: result }
       : { type: "wait", reason: result.reason, data: result };
@@ -15699,31 +15731,36 @@ async function executeMonthlyCheapAction(client, selfUserId, monthly, sessionPat
     };
   }
   if (today.action === "KillBoss") {
-    const bossId = Number(today.context && today.context.bossId) || 1;
-    const bossAutomation = await ensureBossAutomationLoaded();
+    const target = today.context?.bossId;
+    const issue = bossQuestIssue(await loadFallbackCatalog(), target, { mode: "odin" });
+    if (issue) {
+      return { type: "manual_required", reason: "boss_unavailable", action: today.action, dayId: today.dayId, note: issue };
+    }
+    const bossId = Number(target);
+    const bossAutomation = await ensureBossAutomationLoaded(sessionPath, selfUserId);
     const alreadyQueued = (bossAutomation.queue || []).some((item) => Number(item.bossId) === bossId);
     if (!alreadyQueued) {
       const queueMutation = await applyAndSaveBossAutomationQueueOperations([{
         type: "append",
         item: { bossId, mode: "odin", label: `Ежедневка · босс #${bossId}` },
-      }]);
+      }], sessionPath, selfUserId);
       const saved = queueMutation.saved;
       if (shouldRunBossAutomationQueue(saved)) {
-        setTimeout(() => void runBossAutomationTick({ reason: "monthly_quest" }), 0);
+        scheduleBossAutomationImmediateTick("monthly_quest");
       }
       return { type: "boss_queued", bossId, automationEnabled: saved.enabled };
     }
     return { type: "wait", reason: "boss_already_queued", bossId };
   }
   if (today.action === "ScamGambler") {
-    const started = await client.post("/api/card/start", { json: {} });
-    if (!isSuccessfulGameResponse(started)) {
-      return { type: "katala", ok: false, stage: "start", data: getGamePayload(started) };
+    if (getMiniGameAutomationRuntime("katala").running || miniGameSerializedOperations.has("katala")) {
+      return { type: "wait", reason: "katala_automation_running" };
     }
-    const finished = await client.post("/api/card/finish", { json: {} });
-    const result = { type: "katala", ok: isSuccessfulGameResponse(finished), stage: "finish", data: getGamePayload(finished) };
-    await appendMiniGameHistory({ action: "katala-auto", ok: result.ok, data: result.data });
-    return result;
+    return runMiniGameSerialized("katala", async () => {
+      const result = await playKatalaQuestHand(client, { action: "katala-auto" });
+      if (!result.executed) return { type: "wait", reason: result.reason };
+      return { type: result.type, ok: result.ok, stage: result.stage, data: result.response };
+    });
   }
   return runMonthlyEnergyAction(client, today);
 }
@@ -15743,7 +15780,12 @@ function collectMonthlyEnergyRequirements(monthlyResponse, policy = normalizeMon
   const masterIds = new Set();
   const prisonIds = new Set();
 
+  const activeDayId = Number(payload.today?.dayId || payload.user?.activeDayId);
   for (const rawDay of days) {
+    const status = payload.user?.days?.[rawDay.dayId];
+    if (Number(rawDay.dayId) < activeDayId || status?.completed || status?.expired
+      || (Number(rawDay.dayId) === activeDayId && payload.today?.completed)
+      || !monthlyTaskEnabled(rawDay.action, policy)) continue;
     const day = applyMonthlyTargets(rawDay, policy);
     if (day.action === "MasterSession") {
       masterIds.add(Number(day.context && day.context.masterId) || 1);
@@ -15766,9 +15808,8 @@ function collectMonthlyEnergyRequirements(monthlyResponse, policy = normalizeMon
   };
 }
 
-async function loadMonthlyEnergySources(client, monthlyResponse, policy) {
-  const requirements = collectMonthlyEnergyRequirements(monthlyResponse, policy);
-  const key = JSON.stringify(requirements);
+async function loadMonthlyEnergySources(client, requirements, accountId) {
+  const key = JSON.stringify({ accountId, requirements });
   const now = Date.now();
   if (
     monthlyEnergySourcesCache.key === key
@@ -15814,19 +15855,30 @@ async function loadMonthlyEnergySources(client, monthlyResponse, policy) {
   return sources;
 }
 
-async function buyMonthlyDay(options = {}, sessionPath) {
-  return runMiscAutomationSerialized(() => withContext(sessionPath, async ({ client }) => {
+function runMonthlyOperation(operation, options, sessionPath) {
+  return runMiscAutomationSerialized(() => withContext(sessionPath, async ({ client, selfUserId }) => {
+    checkGameAccount(selfUserId, options.expectedAccountId);
     try {
-      return await purchaseMonthlyDay(client, options);
+      return await operation(client, options);
     } finally {
       invalidateMiscDashboardCache();
     }
   }));
 }
 
+function buyMonthlyDay(options = {}, sessionPath) {
+  return runMonthlyOperation(purchaseMonthlyDay, options, sessionPath);
+}
+
+function claimMonthlyTier(options = {}, sessionPath) {
+  return runMonthlyOperation(claimMonthlyReward, options, sessionPath);
+}
+
 async function runMiscAutomationTick(options = {}, sessionPath) {
   return runMiscAutomationSerialized(async () => {
     const state = await ensureMiscAutomationLoaded(sessionPath);
+    const accountId = miscAutomationRuntime.accountId;
+    checkGameAccount(accountId, options.expectedAccountId);
     if (!state.enabled && !options.force) {
       return { ok: true, skipped: true, reason: "disabled", automation: buildMiscAutomationView(state) };
     }
@@ -15837,30 +15889,48 @@ async function runMiscAutomationTick(options = {}, sessionPath) {
     miscAutomationRuntime.tickCount += 1;
     try {
       const result = await withContext(sessionPath, async ({ client, selfUserId }) => {
-        let monthly = normalizeMonthlyDashboard(await client.get("/api/monthly/state"), state);
+        checkGameAccount(selfUserId, accountId);
+        const readCalendar = async () => {
+          const response = await client.get("/api/monthly/state");
+          if (!isSuccessfulGameResponse(response) || typeof getGamePayload(response)?.active !== "boolean") {
+            throw new Error("Игра не вернула состояние Делюг.");
+          }
+          const monthly = normalizeMonthlyDashboard(response, state);
+          if (monthly.dayConflict) throw new Error("Игра обновляет день. Повторите проверку позже.");
+          return monthly;
+        };
+        let monthly = await readCalendar();
         const claims = [];
-        for (const tier of state.claimRewards ? monthly.claimableTiers : []) {
-          const response = await client.post("/api/monthly/claim", { json: { Tier: tier } });
+        for (const tier of state.claimRewards && monthly.active ? monthly.claimableTiers : []) {
+          const response = await client.post("/api/monthly/claim", {
+            json: { Tier: tier }, retryOnAuth: false, retryOnRateLimit: false,
+          });
           claims.push({ tier, ok: isSuccessfulGameResponse(response), data: getGamePayload(response) });
         }
         if (claims.length > 0) {
-          monthly = normalizeMonthlyDashboard(await client.get("/api/monthly/state"), state);
+          monthly = await readCalendar();
         }
         const action = await executeMonthlyCheapAction(client, selfUserId, monthly, sessionPath, state);
         return { monthly, claims, action };
       });
+      checkGameAccount(miscAutomationRuntime.accountId, accountId);
       state.lastCheckAt = new Date().toISOString();
       state.lastAction = result.action;
       state.lastError = null;
       const saved = await saveMiscAutomationState(state);
       return { ok: true, skipped: false, ...result, automation: buildMiscAutomationView(saved) };
     } catch (error) {
+      checkGameAccount(miscAutomationRuntime.accountId, accountId);
       state.lastCheckAt = new Date().toISOString();
       state.lastError = error && error.message ? error.message : String(error);
       await saveMiscAutomationState(state);
       return { ok: false, error: state.lastError, automation: buildMiscAutomationView(state) };
     } finally {
       miscAutomationRuntime.running = false;
+      miscDashboardCache.delete("deals");
+      miscDashboardCache.delete("all");
+      miscDashboardInflight.delete("deals");
+      miscDashboardInflight.delete("all");
     }
   });
 }
@@ -15896,6 +15966,7 @@ async function getMiscAutomationState(sessionPath) {
 async function updateMiscAutomation(options = {}, sessionPath) {
   return runMiscAutomationSerialized(async () => {
     const current = await ensureMiscAutomationLoaded(sessionPath);
+    checkGameAccount(miscAutomationRuntime.accountId, options.expectedAccountId);
     const next = await saveMiscAutomationState({ ...current, ...options });
     invalidateMiscDashboardCache();
     applyMiscAutomationTimer(next);
@@ -15906,7 +15977,10 @@ async function updateMiscAutomation(options = {}, sessionPath) {
   });
 }
 
-function buildVparitRuntimeView() {
+function buildVparitRuntimeView(accountId, previous = null) {
+  if (accountId != null && miscVparitRuntime.accountId !== String(accountId)) {
+    return { running: false, phase: "idle", lastResult: previous?.accountId === String(accountId) ? previous : null };
+  }
   const startedAtMs = Date.parse(miscVparitRuntime.startedAt || "");
   const finishedAtMs = miscVparitRuntime.running
     ? Date.now()
@@ -15924,15 +15998,17 @@ function buildVparitRuntimeView() {
   const planned = Math.max(0, Number(miscVparitRuntime.planned) || 0);
   const processed = Math.max(0, Number(miscVparitRuntime.processed) || 0);
   const remaining = Math.max(0, planned - processed);
-  const ratePerSecond = processed > 0 && sellingElapsedMs > 0
-    ? processed / (sellingElapsedMs / 1000)
+  const ratePerSecond = processed > 1 && sellingElapsedMs > 0
+    ? (processed - 1) / (sellingElapsedMs / 1000)
     : null;
-  const estimatedRemainingMs = ratePerSecond
-    ? Math.ceil((remaining / ratePerSecond) * 1000)
+  const estimatedRemainingMs = planned
+    ? Math.ceil(remaining * Math.max(miscVparitRuntime.intervalMs, ratePerSecond ? 1000 / ratePerSecond : 0))
     : null;
 
   return {
     running: miscVparitRuntime.running,
+    cancelRequested: miscVparitRuntime.cancelRequested,
+    intervalMs: miscVparitRuntime.intervalMs,
     phase: miscVparitRuntime.phase,
     startedAt: miscVparitRuntime.startedAt,
     finishedAt: miscVparitRuntime.finishedAt,
@@ -15959,8 +16035,17 @@ function buildVparitRuntimeView() {
   };
 }
 
-function getVparitStatus() {
-  return buildVparitRuntimeView();
+function getVparitStatus(accountId) {
+  return buildVparitRuntimeView(accountId);
+}
+
+function stopVparitAll({ startedAt, expectedAccountId } = {}) {
+  if (!startedAt || startedAt !== miscVparitRuntime.startedAt || !miscVparitRuntime.running
+    || (expectedAccountId != null && String(expectedAccountId) !== miscVparitRuntime.accountId)) {
+    return { stopping: false, job: buildVparitRuntimeView(expectedAccountId) };
+  }
+  miscVparitRuntime.cancelRequested = true;
+  return { stopping: true, job: buildVparitRuntimeView() };
 }
 
 function recoverLegacyVparitView(view, stashes) {
@@ -15985,18 +16070,24 @@ function recoverLegacyVparitView(view, stashes) {
   };
 }
 
-async function loadLastVparitResult() {
-  if (miscVparitRuntime.lastResult) {
+function vparitResultPath(accountId) {
+  if (!/^\d+$/.test(String(accountId))) throw new Error("Не определён аккаунт для нычек.");
+  return path.join(MISC_VPARIT_RESULTS_DIR, accountId + ".json");
+}
+
+async function loadLastVparitResult(accountId) {
+  if (miscVparitRuntime.accountId === String(accountId) && miscVparitRuntime.lastResult) {
     return miscVparitRuntime.lastResult;
   }
   try {
-    miscVparitRuntime.lastResult = JSON.parse(await fs.readFile(MISC_VPARIT_LATEST_PATH, "utf8"));
+    const result = JSON.parse(await fs.readFile(vparitResultPath(accountId), "utf8"));
+    return result?.accountId === String(accountId) ? result : null;
   } catch (error) {
     if (!error || error.code !== "ENOENT") {
       throw error;
     }
   }
-  return miscVparitRuntime.lastResult;
+  return null;
 }
 
 function getVparitFailureMessage(response) {
@@ -16017,7 +16108,12 @@ function getVparitFailureMessage(response) {
 }
 
 async function executeVparitAll(client, selfUserId) {
+  const resultPath = vparitResultPath(selfUserId);
+  miscVparitRuntime.accountId = String(selfUserId);
+  miscVparitRuntime.lastResult = null;
   miscVparitRuntime.running = true;
+  miscVparitRuntime.cancelRequested = false;
+  miscVparitRuntime.intervalMs = miscVparitRuntime.defaultIntervalMs;
   miscVparitRuntime.phase = "preparing";
   miscVparitRuntime.startedAt = new Date().toISOString();
   miscVparitRuntime.finishedAt = null;
@@ -16036,6 +16132,8 @@ async function executeVparitAll(client, selfUserId) {
   miscVparitRuntime.current = null;
   miscVparitRuntime.lastError = null;
   let beforeResources = null;
+  const saleRewards = {};
+  let saleAuthority = 0, rewardsComplete = true;
 
   try {
     const collectionResponse = await client.collection.full(selfUserId, {
@@ -16055,7 +16153,7 @@ async function executeVparitAll(client, selfUserId) {
       })));
     miscVparitRuntime.planned = queue.length;
 
-    if (queue.length > 0) {
+    if (queue.length > 0 && !miscVparitRuntime.cancelRequested) {
       const beforeResponse = await client.players.init({
         throttle: false,
         rateLimitRetries: VPARIT_RATE_LIMIT_RETRIES,
@@ -16069,21 +16167,45 @@ async function executeVparitAll(client, selfUserId) {
 
     miscVparitRuntime.phase = queue.length > 0 ? "selling" : "verifying";
     miscVparitRuntime.sellingStartedAt = queue.length > 0 ? new Date().toISOString() : null;
+    let nextStart = 0;
     for (let index = 0; index < queue.length; index += 1) {
+      if (miscVparitRuntime.cancelRequested) break;
+      // The game rejected immediate follow-ups and most 800 ms retries.
+      // Count network time towards the interval instead of sleeping after it.
+      const waitMs = nextStart - Date.now();
+      if (waitMs > 0) await sleep(waitMs);
+      if (miscVparitRuntime.cancelRequested) break;
       const item = queue[index];
       miscVparitRuntime.current = item;
+      const sentAt = Date.now();
       const response = await client.collection.vparit({
         userId: selfUserId,
         prisonId: item.prisonId,
         collectionId: item.collectionId,
       }, {
         throttle: false,
+        minRetryDelayMs: miscVparitRuntime.intervalMs,
         rateLimitRetries: VPARIT_RATE_LIMIT_RETRIES,
       });
+      if (response.rateLimitRetries > 0) {
+        miscVparitRuntime.intervalMs = Math.min(3000, miscVparitRuntime.intervalMs + 250);
+        nextStart = Date.now() + miscVparitRuntime.intervalMs;
+      } else {
+        nextStart = sentAt + miscVparitRuntime.intervalMs;
+      }
       miscVparitRuntime.processed += 1;
       miscVparitRuntime.rateLimitRetries += Math.max(0, Number(response.rateLimitRetries) || 0);
       if (isSuccessfulGameResponse(response)) {
         miscVparitRuntime.sold += 1;
+        // Prefer the amounts on the sale receipt. Other jobs can spend or
+        // earn currency while a long queue is running.
+        const data = response.data?.data ?? response.data;
+        const receipt = data?.collection ?? data;
+        if (receipt?.currencies && typeof receipt.currencies === "object" && !Array.isArray(receipt.currencies)
+            && Number.isFinite(receipt.authority) && Object.values(receipt.currencies).every(Number.isFinite)) {
+          addAmounts(saleRewards, receipt.currencies);
+          saleAuthority += receipt.authority;
+        } else rewardsComplete = false;
       } else {
         miscVparitRuntime.failed += 1;
         if (miscVparitRuntime.failures.length < 20) {
@@ -16110,7 +16232,12 @@ async function executeVparitAll(client, selfUserId) {
     miscVparitRuntime.lastError = error && error.message ? error.message : String(error);
   } finally {
     miscVparitRuntime.phase = "verifying";
-    if (beforeResources && beforeResources.available && miscVparitRuntime.sold > 0) {
+    if (miscVparitRuntime.sold > 0 && rewardsComplete) {
+      miscVparitRuntime.rewards = saleRewards;
+      miscVparitRuntime.authority = saleAuthority;
+      miscVparitRuntime.rewardsMeasured = true;
+      miscVparitRuntime.resourceSnapshotError = null;
+    } else if (beforeResources && beforeResources.available && miscVparitRuntime.sold > 0) {
       try {
         const afterResponse = await client.players.init({
           throttle: false,
@@ -16139,9 +16266,14 @@ async function executeVparitAll(client, selfUserId) {
     miscVparitRuntime.running = false;
     miscVparitRuntime.finishedAt = new Date().toISOString();
     miscVparitRuntime.current = null;
-    miscVparitRuntime.phase = miscVparitRuntime.lastError || miscVparitRuntime.failed > 0 ? "failed" : "completed";
+    const cancelled = miscVparitRuntime.cancelRequested && miscVparitRuntime.processed < miscVparitRuntime.planned;
+    miscVparitRuntime.phase = miscVparitRuntime.lastError || miscVparitRuntime.failed > 0 ? "failed"
+      : cancelled ? "cancelled" : "completed";
     const finishedView = buildVparitRuntimeView();
     miscVparitRuntime.lastResult = {
+      accountId: String(selfUserId),
+      cancelled,
+      rewardSource: miscVparitRuntime.rewardsMeasured ? (rewardsComplete ? "receipts" : "balance") : null,
       startedAt: miscVparitRuntime.startedAt,
       finishedAt: miscVparitRuntime.finishedAt,
       planned: miscVparitRuntime.planned,
@@ -16159,14 +16291,20 @@ async function executeVparitAll(client, selfUserId) {
       resourceSnapshotError: miscVparitRuntime.resourceSnapshotError,
       error: miscVparitRuntime.lastError,
     };
-    await fs.mkdir(path.dirname(MISC_VPARIT_LATEST_PATH), { recursive: true });
-    await fs.writeFile(MISC_VPARIT_LATEST_PATH, `${JSON.stringify(miscVparitRuntime.lastResult, null, 2)}\n`, "utf8");
+    const result = miscVparitRuntime.lastResult;
+    await fs.mkdir(path.dirname(resultPath), { recursive: true });
+    await fs.writeFile(resultPath, `${JSON.stringify(result, null, 2)}\n`, "utf8");
   }
 }
 
 async function startVparitAll(options = {}, sessionPath) {
   return withContext(sessionPath, async ({ client, selfUserId }) => {
+    if (options.expectedAccountId && String(options.expectedAccountId) !== String(selfUserId)) {
+      throw new Error("Аккаунт изменился. Обновите список нычек.");
+    }
+    if (stashTransfers.has(String(selfUserId))) throw new Error("Дождитесь окончания операции с нычками.");
     if (miscVparitRuntime.running) {
+      if (miscVparitRuntime.accountId !== String(selfUserId)) throw new Error("Завершается продажа на предыдущем аккаунте. Повторите через несколько секунд.");
       return { started: false, reason: "already_running", job: buildVparitRuntimeView() };
     }
     miscVparitPromise = executeVparitAll(client, selfUserId).catch((error) => {
@@ -16214,16 +16352,26 @@ async function performMiniGameRequest(client, action, pathname, payload = {}, op
     }
   }
 
+  if (options.cancelled?.()) return { action, ok: false, data: { message: "Остановлено" } };
   const response = await client.post(pathname, {
-    json: payload,
+    ...(options.bag && payload === null ? {} : { json: payload }),
+    ...(options.bag ? { throttle: false, retryOnAuth: false, retryOnRateLimit: false } : {}),
+    ...(["/api/dice/game/start", "/api/dice/chest/open"].includes(pathname)
+      ? { headers: { "Idempotency-Key": randomUUID() }, retryOnAuth: false } : {}),
     rateLimitRetries: Math.max(0, Number(options.rateLimitRetries) || 0),
   });
   const result = {
     action,
-    ok: isSuccessfulGameResponse(response),
+    ok: isSuccessfulGameResponse(response) && response.data?.ok !== false && response.data?.data?.ok !== false,
     status: response.status,
     data: unwrapMiniGamePayload(response),
   };
+  if (options.bag) result.ok = result.ok && isGameBagReceipt(response.data, result.data);
+  if (!result.ok) {
+    result.error = getMiniGameFailureMessage(result, `HTTP ${response.status || "?"}: игра отклонила действие`);
+    if (!result.data || typeof result.data !== "object") result.data = {};
+    result.data = { ...result.data, message: result.data.message || result.error };
+  }
 
   result.newWearables = [];
   if (result.ok && wearableInventoryBefore) {
@@ -16246,7 +16394,7 @@ async function performMiniGameRequest(client, action, pathname, payload = {}, op
     }
   }
 
-  result.history = await appendMiniGameHistory(result);
+  result.history = await appendMiniGameHistory(result, client.accountId, options.bag);
   return result;
 }
 
@@ -16259,7 +16407,8 @@ function normalizeKatalaRank(value) {
 }
 
 function extractKatalaRank(card) {
-  return normalizeKatalaRank(String(card || "").split("_")[0]);
+  const rank = miniGameRules.normalizePokerCard(card).rank;
+  return normalizeKatalaRank(({ 14: "A", 13: "K", 12: "Q", 11: "J" })[rank] || rank);
 }
 
 function normalizeKatalaTargets(value) {
@@ -16338,13 +16487,13 @@ function runMiniGameSerialized(kind, operation) {
   const key = String(kind || "unknown");
   const previous = miniGameSerializedOperations.get(key) || Promise.resolve();
   const run = previous.catch(() => undefined).then(operation);
-  const barrier = run.then(() => undefined, () => undefined);
-  miniGameSerializedOperations.set(key, barrier);
-  void barrier.then(() => {
+  const release = () => {
     if (miniGameSerializedOperations.get(key) === barrier) {
       miniGameSerializedOperations.delete(key);
     }
-  });
+  };
+  const barrier = run.then(release, release);
+  miniGameSerializedOperations.set(key, barrier);
   return run;
 }
 
@@ -16362,6 +16511,7 @@ function pickMiniGameBalance(sources, aliases) {
       if (!Object.prototype.hasOwnProperty.call(source, alias)) {
         continue;
       }
+      if (source[alias] == null || String(source[alias]).trim() === "") continue;
       const value = Number(source[alias]);
       if (Number.isFinite(value)) {
         return Math.max(0, value);
@@ -16371,12 +16521,17 @@ function pickMiniGameBalance(sources, aliases) {
   return 0;
 }
 
-function normalizeMiniGameBalances({ currencies = {}, fartovy = {}, katala = {}, poker = {}, wheel = {} } = {}) {
+function normalizeMiniGameBalances({ currencies = {}, fartovy = {}, katala = {}, poker = {}, wheel = {}, dice = {} } = {}) {
   return {
+    dice: {
+      ...dice.balances,
+      rubles: pickMiniGameBalance([dice.balances, dice, currencies], ["rubles"]),
+      black_matches: matchBalance("black_matches", dice, currencies) ?? 0,
+    },
     fartovy: {
       green_matches: pickMiniGameBalance([fartovy, currencies], ["slotsGrass", "greenMatches", "green_matches"]),
-      orange_matches: pickMiniGameBalance([fartovy, currencies], ["slotsOrenge", "slotsOrange", "orangeMatches", "orange_matches"]),
-      red_matches: pickMiniGameBalance([fartovy, currencies], ["slotsRed", "redMatches", "red_matches"]),
+      orange_matches: matchBalance("orange_matches", fartovy, currencies) ?? 0,
+      red_matches: matchBalance("red_matches", fartovy, currencies) ?? 0,
       rubles: pickMiniGameBalance([fartovy, currencies], ["rubles"]),
     },
     katala: {
@@ -16384,12 +16539,12 @@ function normalizeMiniGameBalances({ currencies = {}, fartovy = {}, katala = {},
     },
     poker: {
       chips: pickMiniGameBalance([poker, currencies], ["chips"]),
-      pink_matches: pickMiniGameBalance([poker, currencies], ["pinkMatches", "pink_matches"]),
+      pink_matches: matchBalance("pink_matches", poker, currencies) ?? 0,
       soap: pickMiniGameBalance([poker, currencies], ["soap"]),
     },
     wheel: {
       fortune_tickets: pickMiniGameBalance([wheel, currencies], ["tickets", "fortuneTickets", "fortune_tickets"]),
-      blue_matches: pickMiniGameBalance([wheel, currencies], ["blueMatches", "blue_matches"]),
+      blue_matches: matchBalance("blue_matches", wheel, currencies) ?? 0,
       rubles: pickMiniGameBalance([wheel, currencies], ["rubles"]),
     },
   };
@@ -16468,10 +16623,41 @@ async function getWheelGameState(client) {
 
 async function getKatalaGameState(client) {
   const response = await client.get("/api/card/state");
-  if (!isSuccessfulGameResponse(response)) {
-    throw new Error(getMiniGameFailureMessage({ data: unwrapMiniGamePayload(response) }, "Could not load Katala state"));
+  const state = getMiniGameState(unwrapMiniGamePayload(response));
+  if (!isSuccessfulGameResponse(response) || !Object.keys(state).length || state.available === false || state.ok === false || state.error) {
+    throw new Error(getMiniGameFailureMessage({ data: state }, "Не удалось получить состояние Каталы"));
   }
-  return getMiniGameState(unwrapMiniGamePayload(response));
+  return state;
+}
+
+// The caller owns the Katala lock for both requests. A quest must never
+// replace or finish a hand that was open before it acquired the lock.
+async function playKatalaQuestHand(client, { action, reserveRubles, writeHistory = appendMiniGameHistory }) {
+  const wait = reason => ({ ok: true, executed: false, type: "katala", reason });
+  const state = await getKatalaGameState(client);
+  if (state.handActive || state.activeHand) return wait("active_foreign_hand");
+  const hasFreeInfo = ["lastFreePlayTime", "nextFreeAt", "freeAvailable"].some(key => Object.hasOwn(state, key));
+  if (!hasFreeInfo) return wait("katala_price_unknown");
+  const free = miniGameRules.katalaAvailability(state).freeAvailable;
+  let reservation;
+  if (!free && action === "katala-zaruba") {
+    reservation = reserveRubles
+      ? await reserveRubles(1, "katala") : { allowed: false, reason: "rubles_purchase_disabled" };
+    if (!reservation.allowed) return wait(reservation.reason);
+  }
+  const post = path => client.post(path, { json: {}, retryOnAuth: false, retryOnRateLimit: false });
+  const confirmed = reply => isSuccessfulGameResponse(reply) && unwrapMiniGamePayload(reply).ok !== false
+    && !unwrapMiniGamePayload(reply).error;
+  const started = await post("/api/card/start");
+  if (!confirmed(started)) return { ok: false, executed: true, type: "katala", stage: "start" };
+  await reservation?.confirm?.();
+  const finished = await post("/api/card/finish");
+  const result = {
+    ok: confirmed(finished), executed: true, type: "katala", stage: "finish",
+    maxRubles: free ? 0 : 1, response: sanitizeBossAutomationValue(getGamePayload(finished)),
+  };
+  await writeHistory({ action, ok: result.ok, data: result.response }, client.accountId);
+  return result;
 }
 
 function getSlotsSpinAvailability(state, bet) {
@@ -16491,6 +16677,31 @@ function shouldSetFartovyBet(state, bet) {
   const currentBet = Number(state && state.bet);
   const requestedBet = clampMiniGameNumber(bet, 1, 1, 10);
   return !Number.isFinite(currentBet) || currentBet !== requestedBet;
+}
+
+function validateSlotsSpin(state, options) {
+  const bet = Number(state?.bet);
+  if (!Number.isInteger(bet) || bet < 1 || bet > 10 || (options.expectedBet != null && Number(options.expectedBet) !== bet)) {
+    throw new Error("Ставка изменилась. Обновите игры перед вращением.");
+  }
+  if (state.bonusActive || (state.superGame?.available && !state.superGame.resolved)) {
+    throw new Error("Сначала завершите бонусную игру.");
+  }
+  const availability = getSlotsSpinAvailability(state, bet);
+  if (options.freeOnly === true && !availability.freeSpins) throw new Error("Бесплатные вращения закончились. Спички не потрачены.");
+  if (!availability.canSpin) throw new Error("Недостаточно зелёных спичек.");
+}
+
+function validatePokerEntry(state, options) {
+  const entry = miniGameRules.pokerEntry(state);
+  if (entry.remaining !== null && Number(options.soapHands) > entry.remaining) {
+    throw new Error("Превышен дневной лимит покера. За мыло осталось раздач · " + entry.remaining);
+  }
+  if ((options.soapHands && options.expectedSoapCost != null && Number(options.expectedSoapCost) !== entry.soapCost)
+      || (options.chipHands && options.expectedChipsCost != null && Number(options.expectedChipsCost) !== entry.chipsCost)) {
+    throw new Error("Цена раздачи изменилась. Обновите игры.");
+  }
+  return entry;
 }
 
 function normalizeFartovyAutoSpinSettings(raw = {}) {
@@ -16526,6 +16737,10 @@ async function loadFartovyAutoSpinSettings(sessionPath) {
 
 async function saveFartovyAutoSpinSettings(raw, sessionPath) {
   const context = await resolvePrisonAutomationAccountContext(sessionPath);
+  checkGameAccount(context.accountId, raw.expectedAccountId);
+  if (raw.enabled && (raw.freeOnly || raw.autoBonus === false)) {
+    throw new Error("Постоянная игра требует автоматического открытия бонусов и расходует зелёные спички.");
+  }
   const settingsPath = getAccountArtifactPath(context.accountId, "fartovy-autospin-settings.json");
   fartovyAutoSpinSettingsCache = normalizeFartovyAutoSpinSettings(raw);
   fartovyAutoSpinSettingsAccountId = context.accountId;
@@ -16547,40 +16762,45 @@ async function waitForSlotsSpinAvailability(client, initialState, bet) {
       return { state, availability };
     }
 
-    miscMiniGameAutomationRuntime.current = `Фартовый · ждёт ${availability.requiredBet} зелёных спичек (${availability.slotsGrass}/${availability.requiredBet})`;
-    await sleep(SLOTS_AUTOSPIN_POLL_INTERVAL_MS);
-    if (shouldStopMiniGameAutomation()) {
-      break;
-    }
+    getMiniGameAutomationRuntime().current = `Фартовый · ждёт ${availability.requiredBet} зелёных спичек (${availability.slotsGrass}/${availability.requiredBet})`;
+    if (!await waitMiniGameDelay(SLOTS_AUTOSPIN_POLL_INTERVAL_MS)) break;
     state = await getSlotsGameState(client);
   }
 
   return { state, availability: getSlotsSpinAvailability(state, bet) };
 }
 
-function buildMiniGameAutomationView() {
+function buildMiniGameAutomationView(kind) {
+  if (kind === "all" || !kind && !miniGameAutomationContext.getStore()) {
+    const jobs = Object.fromEntries([...miniGameAutomationRuntimes].map(([key]) => [key, buildMiniGameAutomationView(key)]));
+    const views = Object.values(jobs);
+    const primary = views.find((job) => job.running)
+      || views.sort((a, b) => String(b.finishedAt || "").localeCompare(String(a.finishedAt || "")))[0];
+    return { ...(primary || miniGameAutomationContext.run(idleMiniGameAutomationRuntime, () => buildMiniGameAutomationView())), jobs };
+  }
+  const runtime = getMiniGameAutomationRuntime(kind);
   return {
-    running: miscMiniGameAutomationRuntime.running,
-    stopRequested: miscMiniGameAutomationRuntime.stopRequested,
-    kind: miscMiniGameAutomationRuntime.kind,
-    startedAt: miscMiniGameAutomationRuntime.startedAt,
-    finishedAt: miscMiniGameAutomationRuntime.finishedAt,
-    settings: miscMiniGameAutomationRuntime.settings ? { ...miscMiniGameAutomationRuntime.settings } : null,
-    planned: miscMiniGameAutomationRuntime.planned,
-    processed: miscMiniGameAutomationRuntime.processed,
-    successes: miscMiniGameAutomationRuntime.successes,
-    bonusRounds: miscMiniGameAutomationRuntime.bonusRounds,
-    spent: { ...miscMiniGameAutomationRuntime.spent },
-    current: miscMiniGameAutomationRuntime.current,
-    lastOutcome: miscMiniGameAutomationRuntime.lastOutcome,
-    lastError: miscMiniGameAutomationRuntime.lastError,
-    reason: miscMiniGameAutomationRuntime.reason,
-    lastResult: miscMiniGameAutomationRuntime.lastResult,
+    running: runtime.running,
+    stopRequested: runtime.stopRequested,
+    kind: runtime.kind,
+    startedAt: runtime.startedAt,
+    finishedAt: runtime.finishedAt,
+    settings: runtime.settings ? { ...runtime.settings } : null,
+    planned: runtime.planned,
+    processed: runtime.processed,
+    successes: runtime.successes,
+    bonusRounds: runtime.bonusRounds,
+    spent: { ...runtime.spent },
+    current: runtime.current,
+    lastOutcome: runtime.lastOutcome,
+    lastError: runtime.lastError,
+    reason: runtime.reason,
+    lastResult: runtime.lastResult,
   };
 }
 
 function resetMiniGameAutomationRuntime(kind, settings, planned) {
-  Object.assign(miscMiniGameAutomationRuntime, {
+  Object.assign(getMiniGameAutomationRuntime(), {
     running: true,
     stopRequested: false,
     kind,
@@ -16601,7 +16821,7 @@ function resetMiniGameAutomationRuntime(kind, settings, planned) {
 }
 
 function rememberMiniGameAutomationResult(result) {
-  miscMiniGameAutomationRuntime.lastOutcome = {
+  getMiniGameAutomationRuntime().lastOutcome = {
     action: result.action,
     ok: result.ok,
     outcome: result.history && result.history.outcome
@@ -16611,8 +16831,10 @@ function rememberMiniGameAutomationResult(result) {
 }
 
 async function performAutomatedMiniGameRequest(client, action, pathname, payload, options = {}) {
+  if (shouldStopMiniGameAutomation()) return { action, ok: false, data: { message: "Остановлено" } };
   const result = await performMiniGameRequest(client, action, pathname, payload, {
     ...options,
+    cancelled: shouldStopMiniGameAutomation,
     rateLimitRetries: 3,
   });
   rememberMiniGameAutomationResult(result);
@@ -16620,7 +16842,23 @@ async function performAutomatedMiniGameRequest(client, action, pathname, payload
 }
 
 function shouldStopMiniGameAutomation() {
-  return miscMiniGameAutomationRuntime.stopRequested;
+  return getMiniGameAutomationRuntime().stopRequested;
+}
+
+// A stopped job leaves a dealt hand for manual play. Wake only this game's
+// pause, including when waiting for grass or changing the active account.
+function waitMiniGameDelay(ms) {
+  const runtime = getMiniGameAutomationRuntime();
+  if (runtime.stopRequested) return Promise.resolve(false);
+  return new Promise(resolve => {
+    const finish = () => {
+      clearTimeout(timer);
+      runtime.endPause = null;
+      resolve(!runtime.stopRequested);
+    };
+    const timer = setTimeout(finish, ms);
+    runtime.endPause = finish;
+  });
 }
 
 async function resolveSlotsBonusGame(client, options, initialState) {
@@ -16628,13 +16866,13 @@ async function resolveSlotsBonusGame(client, options, initialState) {
   let nextBoxId = 1;
 
   for (let guard = 0; guard < 8 && state.bonusActive && !shouldStopMiniGameAutomation(); guard += 1) {
-    miscMiniGameAutomationRuntime.current = "Разыгрывает бонус Фартового";
+    getMiniGameAutomationRuntime().current = "Разыгрывает бонус Фартового";
     const result = await performAutomatedMiniGameRequest(client, "fartovy-bonus-open-auto", "/api/slots-game/bonus/open-box", {
       boxId: nextBoxId,
     });
-    miscMiniGameAutomationRuntime.bonusRounds += 1;
+    getMiniGameAutomationRuntime().bonusRounds += 1;
     if (!result.ok) {
-      miscMiniGameAutomationRuntime.reason = getMiniGameFailureMessage(result, "bonus_open_failed");
+      getMiniGameAutomationRuntime().reason = getMiniGameFailureMessage(result, "bonus_open_failed");
       return state;
     }
 
@@ -16648,9 +16886,9 @@ async function resolveSlotsBonusGame(client, options, initialState) {
         "/api/slots-game/bonus/open-box",
         { superGame: true, side },
       );
-      miscMiniGameAutomationRuntime.bonusRounds += 1;
+      getMiniGameAutomationRuntime().bonusRounds += 1;
       if (!superResult.ok) {
-        miscMiniGameAutomationRuntime.reason = getMiniGameFailureMessage(superResult, "super_game_failed");
+        getMiniGameAutomationRuntime().reason = getMiniGameFailureMessage(superResult, "super_game_failed");
         return state;
       }
     }
@@ -16673,50 +16911,61 @@ async function runKatalaAutomation(client, options) {
 
   const initialState = await getKatalaGameState(client);
   const level = Number(initialState.level) || 0;
-  const maxRerolls = level >= 60 ? 2 : level >= 20 ? 1 : 0;
+  const maxRerolls = clampMiniGameNumber(initialState.rerollsMax, level >= 60 ? 2 : level >= 20 ? 1 : 0, 0, 2);
   const freeOnly = options.freeOnly === true;
-  const maxAttempts = freeOnly
-    ? 1
-    : clampMiniGameNumber(options.maxAttempts, 1, 1, 1_000);
+  const budgetRubles = freeOnly ? 0 : clampMiniGameNumber(options.budgetRubles ?? options.maxAttempts, 100, 0, 1_000);
+  const maxAttempts = budgetRubles + (miniGameRules.katalaAvailability(initialState).freeAvailable ? 1 : 0);
   const delayMs = clampMiniGameNumber(options.delayMs, 900, 500, 60_000);
-  miscMiniGameAutomationRuntime.planned = maxAttempts;
-  miscMiniGameAutomationRuntime.settings = {
+  getMiniGameAutomationRuntime().planned = maxAttempts;
+  getMiniGameAutomationRuntime().settings = {
     targets,
     maxAttempts,
     maxRerolls,
     delayMs,
     freeOnly,
+    budgetRubles,
   };
+  if (maxAttempts === 0) getMiniGameAutomationRuntime().reason = "no_free_plays";
 
   for (let attempt = 0; attempt < maxAttempts && !shouldStopMiniGameAutomation(); attempt += 1) {
-    miscMiniGameAutomationRuntime.current = `Катала · партия ${attempt + 1} из ${maxAttempts}`;
+    const liveState = attempt === 0 ? initialState : await getKatalaGameState(client);
+    if (liveState.handActive || liveState.activeHand) {
+      getMiniGameAutomationRuntime().reason = "active_foreign_hand";
+      break;
+    }
+    const isFree = miniGameRules.katalaAvailability(liveState).freeAvailable;
+    if (!isFree && (freeOnly || (getMiniGameAutomationRuntime().spent.rubles || 0) >= budgetRubles)) {
+      getMiniGameAutomationRuntime().reason = freeOnly ? "no_free_plays" : "completed";
+      break;
+    }
+    getMiniGameAutomationRuntime().current = `Катала · партия ${attempt + 1} из ${maxAttempts}`;
     const started = await performAutomatedMiniGameRequest(client, "katala-start-auto", "/api/card/start", {});
     if (!started.ok) {
-      miscMiniGameAutomationRuntime.reason = getMiniGameFailureMessage(started, "katala_start_failed");
+      getMiniGameAutomationRuntime().reason = getMiniGameFailureMessage(started, "katala_start_failed");
       break;
     }
 
-    miscMiniGameAutomationRuntime.processed += 1;
-    const spentKey = freeOnly ? "freeAttempts" : "rubles";
-    miscMiniGameAutomationRuntime.spent[spentKey] = (miscMiniGameAutomationRuntime.spent[spentKey] || 0) + 1;
+    getMiniGameAutomationRuntime().processed += 1;
+    const spentKey = isFree ? "freeAttempts" : "rubles";
+    getMiniGameAutomationRuntime().spent[spentKey] = (getMiniGameAutomationRuntime().spent[spentKey] || 0) + 1;
     let cards = getKatalaCards(started.data);
     let combination = katalaCombinationCode(extractKatalaRank(cards[0]), extractKatalaRank(cards[1]));
 
     for (let reroll = 0; reroll < maxRerolls && !shouldStopMiniGameAutomation() && !targets.includes(combination); reroll += 1) {
       // The game commits a newly dealt card after its flip animation. Its API
       // rejects an earlier reroll, so keep a conservative player-like pause.
-      await sleep(delayMs);
+      if (!await waitMiniGameDelay(delayMs)) return;
       const cardIndex = chooseKatalaRerollIndex(cards, targets);
       const rerolled = await performAutomatedMiniGameRequest(client, "katala-reroll-auto", "/api/card/reroll", { cardIndex });
       if (!rerolled.ok) {
-        miscMiniGameAutomationRuntime.reason = getMiniGameFailureMessage(rerolled, "katala_reroll_failed");
+        getMiniGameAutomationRuntime().reason = getMiniGameFailureMessage(rerolled, "katala_reroll_failed");
         break;
       }
       cards = getKatalaCards(rerolled.data);
       combination = katalaCombinationCode(extractKatalaRank(cards[0]), extractKatalaRank(cards[1]));
     }
 
-    await sleep(delayMs);
+    if (!await waitMiniGameDelay(delayMs)) return;
     const finished = await performAutomatedMiniGameRequest(
       client,
       "katala-finish-auto",
@@ -16728,9 +16977,10 @@ async function runKatalaAutomation(client, options) {
       },
     );
     if (!finished.ok) {
-      miscMiniGameAutomationRuntime.reason = getMiniGameFailureMessage(finished, "katala_finish_failed");
+      getMiniGameAutomationRuntime().reason = getMiniGameFailureMessage(finished, "katala_finish_failed");
       break;
     }
+    if (getMiniGameAutomationRuntime().reason) break;
 
     const decision = getKatalaAttemptDecision({
       combination,
@@ -16740,38 +16990,16 @@ async function runKatalaAutomation(client, options) {
       stopRequested: shouldStopMiniGameAutomation(),
     });
     if (decision.matched) {
-      miscMiniGameAutomationRuntime.successes += 1;
+      getMiniGameAutomationRuntime().successes += 1;
     }
     if (!decision.continuePlaying) {
-      miscMiniGameAutomationRuntime.reason = decision.reason;
+      getMiniGameAutomationRuntime().reason = decision.reason;
       break;
     }
   }
 }
 
-const POKER_RANK_VALUE = Object.freeze({
-  "2": 2, "3": 3, "4": 4, "5": 5, "6": 6, "7": 7,
-  "8": 8, "9": 9, "10": 10, T: 10, J: 11, Q: 12, K: 13, A: 14,
-});
-
-function normalizePokerCard(card, index = 0) {
-  const raw = typeof card === "string"
-    ? card
-    : card && typeof card === "object"
-      ? String(card.code || card.id || card.card || `${card.rank || ""}_${card.suit || ""}`)
-      : "";
-  const normalized = raw.trim().replace(/-/g, "_");
-  const [rankRaw, suitRaw] = normalized.split("_");
-  const rankToken = String(rankRaw || "").trim().toUpperCase();
-  const rank = POKER_RANK_VALUE[rankToken] || Number(rankToken) || 0;
-  const suit = String(suitRaw || card && card.suit || "").trim().toLowerCase();
-  return {
-    index,
-    raw,
-    rank,
-    suit,
-  };
-}
+const { normalizePokerCard, evaluatePokerHand } = miniGameRules;
 
 function getPokerCards(value) {
   const source = getMiniGameState(unwrapMiniGamePayload(value)) || {};
@@ -16779,62 +17007,11 @@ function getPokerCards(value) {
   return (Array.isArray(cards) ? cards : []).map(normalizePokerCard).filter((card) => card.rank > 0);
 }
 
-function getPokerStraightHigh(cards) {
-  const ranks = [...new Set(cards.map((card) => card.rank))].sort((left, right) => left - right);
-  if (ranks.includes(14)) ranks.unshift(1);
-  let streak = 1;
-  let best = 0;
-  for (let index = 1; index < ranks.length; index += 1) {
-    if (ranks[index] === ranks[index - 1] + 1) {
-      streak += 1;
-      if (streak >= 5) best = ranks[index];
-    } else {
-      streak = 1;
-    }
-  }
-  return best;
-}
-
-function evaluatePokerHand(rawCards) {
-  const cards = (Array.isArray(rawCards) ? rawCards : []).map(normalizePokerCard).filter((card) => card.rank > 0);
-  if (cards.length < 5) {
-    return { code: "incomplete", rank: 0, cards };
-  }
-  const counts = new Map();
-  cards.forEach((card) => counts.set(card.rank, (counts.get(card.rank) || 0) + 1));
-  const groups = [...counts.entries()].sort((left, right) => (
-    right[1] - left[1] || right[0] - left[0]
-  ));
-  const flush = cards.every((card) => card.suit && card.suit === cards[0].suit);
-  const straightHigh = getPokerStraightHigh(cards);
-  let code = "high_card";
-  let rank = 1;
-  if (flush && straightHigh === 14 && cards.some((card) => card.rank === 10)) {
-    code = "royal_flush"; rank = 10;
-  } else if (flush && straightHigh) {
-    code = "straight_flush"; rank = 9;
-  } else if (groups[0][1] === 4) {
-    code = "four_of_a_kind"; rank = 8;
-  } else if (groups[0][1] === 3 && groups[1] && groups[1][1] === 2) {
-    code = "full_house"; rank = 7;
-  } else if (flush) {
-    code = "flush"; rank = 6;
-  } else if (straightHigh) {
-    code = "straight"; rank = 5;
-  } else if (groups[0][1] === 3) {
-    code = "three_of_a_kind"; rank = 4;
-  } else if (groups[0][1] === 2 && groups[1] && groups[1][1] === 2) {
-    code = "two_pair"; rank = 3;
-  } else if (groups[0][1] === 2) {
-    code = "pair"; rank = 2;
-  }
-  return { code, rank, cards, groups, flush, straightHigh };
-}
-
-function choosePokerReplacementIndexes(rawCards) {
+function choosePokerReplacementIndexes(rawCards, targets = []) {
   const cards = (Array.isArray(rawCards) ? rawCards : []).map(normalizePokerCard).filter((card) => card.rank > 0);
   if (cards.length !== 5) return [];
   const evaluation = evaluatePokerHand(cards);
+  if (targets.length) return miniGameRules.pokerReplacement(cards, evaluation, targets);
   if (evaluation.rank >= 5 || ["full_house", "four_of_a_kind"].includes(evaluation.code)) {
     return [];
   }
@@ -16883,14 +17060,17 @@ function normalizePokerTargets(value) {
     fourofakind: "four_of_a_kind",
     fullhouse: "full_house",
     threeofakind: "three_of_a_kind",
+    threekind: "three_of_a_kind",
     twopair: "two_pair",
+    twopairs: "two_pair",
     highcard: "high_card",
+    onepair: "pair",
   };
   return [...new Set(
     (Array.isArray(value) ? value : String(value || "").split(/[\s,;]+/))
       .map((item) => String(item).trim().toLowerCase().replace(/[\s-]+/g, "_"))
       .map((item) => aliases[item.replaceAll("_", "")] || item)
-      .filter(Boolean),
+      .filter((code) => miniGameRules.pokerHands.some((hand) => hand.code === code)),
   )];
 }
 
@@ -16910,16 +17090,18 @@ async function runPokerAutomation(client, options) {
   const maxDraws = clampMiniGameNumber(options.maxDraws, 1, 0, 5);
   const delayMs = clampMiniGameNumber(options.delayMs, 900, 500, 60_000);
   const targets = normalizePokerTargets(options.targets);
+  if (!targets.length) throw new Error("Выберите хотя бы одну комбинацию покера.");
   if (chipHands + soapHands <= 0) {
     throw new Error("Разрешите хотя бы одну раздачу за фишки или мыло.");
   }
   const initialState = await getPokerGameState(client);
   if (initialState.handActive || initialState.activeHand) {
-    miscMiniGameAutomationRuntime.reason = "active_foreign_hand";
+    getMiniGameAutomationRuntime().reason = "active_foreign_hand";
     return;
   }
-  miscMiniGameAutomationRuntime.planned = chipHands + soapHands;
-  miscMiniGameAutomationRuntime.settings = {
+  const entry = validatePokerEntry(initialState, { ...options, chipHands, soapHands });
+  getMiniGameAutomationRuntime().planned = chipHands + soapHands;
+  getMiniGameAutomationRuntime().settings = {
     allowChips,
     allowSoap,
     chipHands,
@@ -16928,6 +17110,7 @@ async function runPokerAutomation(client, options) {
     delayMs,
     targets,
     autoDailyRaven: options.autoDailyRaven === true,
+    stopOnTarget: options.stopOnTarget === true,
   };
 
   if (options.autoDailyRaven === true && !shouldStopMiniGameAutomation()) {
@@ -16944,7 +17127,7 @@ async function runPokerAutomation(client, options) {
   ];
   for (let handIndex = 0; handIndex < modes.length && !shouldStopMiniGameAutomation(); handIndex += 1) {
     const mode = modes[handIndex];
-    miscMiniGameAutomationRuntime.current = `Покер · раздача ${handIndex + 1} из ${modes.length}`;
+    getMiniGameAutomationRuntime().current = `Покер · раздача ${handIndex + 1} из ${modes.length}`;
     const started = await performAutomatedMiniGameRequest(
       client,
       `poker-${mode}-auto`,
@@ -16952,34 +17135,37 @@ async function runPokerAutomation(client, options) {
       {},
     );
     if (!started.ok) {
-      miscMiniGameAutomationRuntime.reason = getMiniGameFailureMessage(started, "poker_start_failed");
+      getMiniGameAutomationRuntime().reason = getMiniGameFailureMessage(started, "poker_start_failed");
       break;
     }
-    miscMiniGameAutomationRuntime.processed += 1;
+    getMiniGameAutomationRuntime().processed += 1;
     const currency = mode === "soap" ? "soap" : "chips";
-    const amount = mode === "soap" ? 5 : 1;
-    miscMiniGameAutomationRuntime.spent[currency] = (miscMiniGameAutomationRuntime.spent[currency] || 0) + amount;
+    const amount = mode === "soap" ? entry.soapCost : entry.chipsCost;
+    getMiniGameAutomationRuntime().spent[currency] = (getMiniGameAutomationRuntime().spent[currency] || 0) + amount;
     let cards = getPokerCards(started.data);
     let evaluation = evaluatePokerHand(cards);
-    for (let draw = 0; draw < maxDraws && !shouldStopMiniGameAutomation(); draw += 1) {
+    let handState = started.data || {};
+    const allowedDraws = Math.min(maxDraws, Math.max(0, Number(handState.rerollsMax ?? 0) - Number(handState.rerollsUsed || 0)));
+    for (let draw = 0; draw < allowedDraws && !shouldStopMiniGameAutomation(); draw += 1) {
       if (targets.includes(evaluation.code)) break;
-      const cardIndexes = choosePokerReplacementIndexes(cards);
+      const cardIndexes = choosePokerReplacementIndexes(cards, targets).slice(0, 1);
       if (cardIndexes.length === 0) break;
-      await sleep(delayMs);
+      if (!await waitMiniGameDelay(delayMs)) return;
       const drawn = await performAutomatedMiniGameRequest(
         client,
         "poker-draw-auto",
         "/api/poker/draw",
-        { cardIndexes },
+        { replaceIndexes: cardIndexes },
       );
       if (!drawn.ok) {
-        miscMiniGameAutomationRuntime.reason = getMiniGameFailureMessage(drawn, "poker_draw_failed");
+        getMiniGameAutomationRuntime().reason = getMiniGameFailureMessage(drawn, "poker_draw_failed");
         break;
       }
       cards = getPokerCards(drawn.data);
+      handState = drawn.data || {};
       evaluation = evaluatePokerHand(cards);
     }
-    await sleep(delayMs);
+    if (!await waitMiniGameDelay(delayMs)) return;
     const finished = await performAutomatedMiniGameRequest(
       client,
       "poker-finish-auto",
@@ -16988,15 +17174,18 @@ async function runPokerAutomation(client, options) {
       { captureWearableDelta: true, wearableDeltaRetries: 2 },
     );
     if (!finished.ok) {
-      miscMiniGameAutomationRuntime.reason = getMiniGameFailureMessage(finished, "poker_finish_failed");
+      getMiniGameAutomationRuntime().reason = getMiniGameFailureMessage(finished, "poker_finish_failed");
       break;
     }
     if (targets.includes(evaluation.code)) {
-      miscMiniGameAutomationRuntime.successes += 1;
-      miscMiniGameAutomationRuntime.reason = "target_reached";
-      break;
+      getMiniGameAutomationRuntime().successes += 1;
+      if (options.stopOnTarget === true) {
+        getMiniGameAutomationRuntime().reason = "target_reached";
+        break;
+      }
     }
-    if (handIndex < modes.length - 1) await sleep(delayMs);
+    if (getMiniGameAutomationRuntime().reason) break;
+    if (handIndex < modes.length - 1 && !await waitMiniGameDelay(delayMs)) return;
   }
 }
 
@@ -17007,8 +17196,8 @@ async function runSlotsAutomation(client, options) {
   const freeOnly = options.freeOnly === true;
   const maxSpins = clampMiniGameNumber(options.maxSpins, 100, 1, 10_000);
   const delayMs = clampMiniGameNumber(options.delayMs, 1_000, 250, 60_000);
-  miscMiniGameAutomationRuntime.planned = null;
-  miscMiniGameAutomationRuntime.settings = {
+  getMiniGameAutomationRuntime().planned = maxSpins;
+  getMiniGameAutomationRuntime().settings = {
     bet,
     autoBonus,
     autoSpin,
@@ -17019,27 +17208,36 @@ async function runSlotsAutomation(client, options) {
   };
 
   let state = await getSlotsGameState(client);
-  if (shouldSetFartovyBet(state, bet)) {
-    const setBet = await performAutomatedMiniGameRequest(client, "fartovy-set-bet-auto", "/api/slots-game/set-bet", { bet });
-    if (!setBet.ok) {
-      miscMiniGameAutomationRuntime.reason = getMiniGameFailureMessage(setBet, "slots_set_bet_failed");
-      return;
-    }
-    state = await getSlotsGameState(client);
+  if (state.bonusActive && !autoBonus) {
+    getMiniGameAutomationRuntime().reason = "pending_bonus";
+    return;
   }
   if (autoBonus && state.bonusActive && !shouldStopMiniGameAutomation()) {
     state = await resolveSlotsBonusGame(client, options, state);
+    if (state.bonusActive) {
+      getMiniGameAutomationRuntime().reason ||= "pending_bonus";
+      return;
+    }
+  }
+  if (shouldStopMiniGameAutomation()) return;
+  if (shouldSetFartovyBet(state, bet)) {
+    const setBet = await performAutomatedMiniGameRequest(client, "fartovy-set-bet-auto", "/api/slots-game/set-bet", { bet });
+    if (!setBet.ok) {
+      getMiniGameAutomationRuntime().reason = getMiniGameFailureMessage(setBet, "slots_set_bet_failed");
+      return;
+    }
+    state = await getSlotsGameState(client);
   }
   let spinIndex = 0;
   while (!shouldStopMiniGameAutomation() && spinIndex < maxSpins) {
     let availability = getSlotsSpinAvailability(state, bet);
     if (freeOnly && availability.freeSpins <= 0) {
-      miscMiniGameAutomationRuntime.reason = "no_free_spins";
+      getMiniGameAutomationRuntime().reason = "no_free_spins";
       break;
     }
     if (!availability.canSpin) {
       if (!autoSpin) {
-        miscMiniGameAutomationRuntime.reason = "not_enough_slots_grass";
+        getMiniGameAutomationRuntime().reason = "not_enough_slots_grass";
         break;
       }
       const waitingResult = await waitForSlotsSpinAvailability(client, state, bet);
@@ -17050,66 +17248,180 @@ async function runSlotsAutomation(client, options) {
       }
     }
 
-    miscMiniGameAutomationRuntime.current = `Фартовый · спин ${spinIndex + 1}`;
+    if (shouldStopMiniGameAutomation()) break;
+    if (state.bonusActive || (state.superGame?.available && !state.superGame.resolved)) {
+      getMiniGameAutomationRuntime().reason = "pending_bonus";
+      break;
+    }
+    if (shouldSetFartovyBet(state, bet)) {
+      getMiniGameAutomationRuntime().reason = "bet_changed";
+      break;
+    }
+    getMiniGameAutomationRuntime().current = `Фартовый · спин ${spinIndex + 1}`;
     const spun = await performAutomatedMiniGameRequest(client, "fartovy-spin-auto", "/api/slots-game/spin", {});
     if (!spun.ok) {
-      miscMiniGameAutomationRuntime.reason = getMiniGameFailureMessage(spun, "slots_spin_failed");
+      getMiniGameAutomationRuntime().reason = getMiniGameFailureMessage(spun, "slots_spin_failed");
       break;
     }
 
-    miscMiniGameAutomationRuntime.processed += 1;
+    getMiniGameAutomationRuntime().processed += 1;
     if (availability.freeSpins <= 0) {
-      miscMiniGameAutomationRuntime.spent.slotsGrass = (miscMiniGameAutomationRuntime.spent.slotsGrass || 0) + bet;
+      getMiniGameAutomationRuntime().spent.slotsGrass = (getMiniGameAutomationRuntime().spent.slotsGrass || 0) + bet;
     }
     const spinData = spun.data || {};
     if (Array.isArray(spinData.comboHits) && spinData.comboHits.length > 0) {
-      miscMiniGameAutomationRuntime.successes += 1;
+      getMiniGameAutomationRuntime().successes += 1;
     }
     state = await getSlotsGameState(client);
     if (autoBonus && state.bonusActive && !shouldStopMiniGameAutomation()) {
       state = await resolveSlotsBonusGame(client, options, state);
     }
-    spinIndex += 1;
-    if (spinIndex < maxSpins && !shouldStopMiniGameAutomation()) {
-      await sleep(delayMs);
+    if (state.bonusActive) {
+      getMiniGameAutomationRuntime().reason ||= "pending_bonus";
+      break;
     }
+    spinIndex += 1;
+    if (spinIndex < maxSpins && !await waitMiniGameDelay(delayMs)) return;
   }
   if (!shouldStopMiniGameAutomation() && spinIndex >= maxSpins) {
-    miscMiniGameAutomationRuntime.reason = "max_spins_reached";
+    getMiniGameAutomationRuntime().reason = "max_spins_reached";
   }
 }
 
 async function runWheelAutomation(client, options) {
   const maxSpins = clampMiniGameNumber(options.maxSpins, 1, 1, 1_000);
-  miscMiniGameAutomationRuntime.planned = maxSpins;
-  miscMiniGameAutomationRuntime.settings = { maxSpins };
+  const prizeChoice = ["cash", "risk"].includes(options.prizeChoice) ? options.prizeChoice : "pause";
+  getMiniGameAutomationRuntime().planned = maxSpins;
+  getMiniGameAutomationRuntime().settings = { maxSpins, prizeChoice };
+
+  async function resolvePrize(state) {
+    if (!(state.pending || state.prizePending || state.hasPendingPrize)) return true;
+    if (prizeChoice === "pause") {
+      getMiniGameAutomationRuntime().reason = "pending_prize";
+      return false;
+    }
+    const result = await performAutomatedMiniGameRequest(client, `wheel-${prizeChoice}-auto`, "/api/wheel/prize-choice", { choice: prizeChoice });
+    if (!result.ok) {
+      getMiniGameAutomationRuntime().reason = getMiniGameFailureMessage(result, "wheel_prize_failed");
+      return false;
+    }
+    getMiniGameAutomationRuntime().bonusRounds += 1;
+    return true;
+  }
 
   let state = await getWheelGameState(client);
   for (let spinIndex = 0; spinIndex < maxSpins && !shouldStopMiniGameAutomation(); spinIndex += 1) {
-    const tickets = Number(state.tickets ?? state.balances?.tickets ?? state.balances?.fortune_tickets) || 0;
     const pending = Boolean(state.pending || state.prizePending || state.hasPendingPrize);
     if (pending) {
-      miscMiniGameAutomationRuntime.reason = "pending_prize";
-      break;
+      if (!await resolvePrize(state)) break;
+      state = await getWheelGameState(client);
+      if (state.hasPendingPrize || state.pending) {
+        getMiniGameAutomationRuntime().reason = "pending_prize";
+        break;
+      }
     }
+    const tickets = Number(state.tickets ?? state.balances?.tickets ?? state.balances?.fortune_tickets) || 0;
     if (tickets <= 0) {
-      miscMiniGameAutomationRuntime.reason = "not_enough_tickets";
+      getMiniGameAutomationRuntime().reason = "not_enough_tickets";
       break;
     }
 
-    miscMiniGameAutomationRuntime.current = `Фортуна · спин ${spinIndex + 1} из ${maxSpins}`;
+    getMiniGameAutomationRuntime().current = `Фортуна · спин ${spinIndex + 1} из ${maxSpins}`;
     const spun = await performAutomatedMiniGameRequest(client, "wheel-spin-auto", "/api/wheel/spin", {});
     if (!spun.ok) {
-      miscMiniGameAutomationRuntime.reason = getMiniGameFailureMessage(spun, "wheel_spin_failed");
+      getMiniGameAutomationRuntime().reason = getMiniGameFailureMessage(spun, "wheel_spin_failed");
       break;
     }
 
-    miscMiniGameAutomationRuntime.processed += 1;
-    miscMiniGameAutomationRuntime.successes += 1;
-    miscMiniGameAutomationRuntime.spent.tickets = (miscMiniGameAutomationRuntime.spent.tickets || 0) + 1;
+    getMiniGameAutomationRuntime().processed += 1;
+    getMiniGameAutomationRuntime().successes += 1;
+    getMiniGameAutomationRuntime().spent.tickets = (getMiniGameAutomationRuntime().spent.tickets || 0) + 1;
     state = await getWheelGameState(client);
     if (state.pending || state.prizePending || state.hasPendingPrize) {
-      miscMiniGameAutomationRuntime.reason = "pending_prize";
+      if (shouldStopMiniGameAutomation() || !await resolvePrize(state)) break;
+      state = await getWheelGameState(client);
+      if (state.pending || state.prizePending || state.hasPendingPrize) {
+        getMiniGameAutomationRuntime().reason = "pending_prize";
+        break;
+      }
+    }
+  }
+}
+
+async function getDiceGameState(client) {
+  const response = await client.get("/api/dice/state");
+  if (!isSuccessfulGameResponse(response) || response.data?.ok === false) throw new Error(getMiniGameFailureMessage(response, "Не удалось загрузить кости"));
+  return getMiniGameState(unwrapMiniGamePayload(response));
+}
+
+async function runDiceAutomation(client, options) {
+  const betId = Number(options.betId ?? 1);
+  const maxGames = clampMiniGameNumber(options.maxGames, 1, 1, 100);
+  const budgetRubles = clampMiniGameNumber(options.budgetRubles, 100, 0, 50_000);
+  const bankAt = clampMiniGameNumber(options.bankAt, 300, 300, 10_000);
+  const delayMs = clampMiniGameNumber(options.delayMs, 900, 500, 60_000);
+  const currentOnly = options.resume === true && maxGames === 1 && budgetRubles === 0;
+  let bet;
+  if (!currentOnly) {
+    const betsResponse = await client.get("/api/dice/bets");
+    if (!isSuccessfulGameResponse(betsResponse)) throw new Error("Не удалось загрузить ставки костей.");
+    bet = miniGameRules.diceBet(unwrapMiniGamePayload(betsResponse).bets, betId, options.expectedPrice);
+  }
+  let state = await getDiceGameState(client);
+  if (state.tutorialDone === false) throw new Error("Сначала пройдите обучение в игре.");
+  if (options.resume === true && !miniGameRules.diceStepMatches(state.activeGame, options.expectedGame)) {
+    getMiniGameAutomationRuntime().reason = "game_finished";
+    return;
+  }
+  if (state.activeGame && options.resume !== true) {
+    getMiniGameAutomationRuntime().reason = "active_foreign_hand";
+    return;
+  }
+  getMiniGameAutomationRuntime().planned = maxGames;
+  getMiniGameAutomationRuntime().settings = { betId, maxGames, budgetRubles, bankAt, delayMs };
+  for (let index = 0; index < maxGames && !shouldStopMiniGameAutomation(); index += 1) {
+    if (!state.activeGame) {
+      if (currentOnly || (getMiniGameAutomationRuntime().spent.rubles || 0) + Number(bet.priceRubles) > budgetRubles) {
+        getMiniGameAutomationRuntime().reason = "budget_reached";
+        break;
+      }
+      if (miniGameRules.diceEntryIssue(state, bet.priceRubles)) {
+        getMiniGameAutomationRuntime().reason = "not_enough_rubles";
+        break;
+      }
+      const started = await performAutomatedMiniGameRequest(client, "dice-start-auto", "/api/dice/game/start", { betId });
+      if (!started.ok) { getMiniGameAutomationRuntime().reason = getMiniGameFailureMessage(started); break; }
+      getMiniGameAutomationRuntime().spent.rubles = (getMiniGameAutomationRuntime().spent.rubles || 0) + Number(bet.priceRubles);
+      state = miniGameRules.diceStateAfterAction(state, "start", started.data) || await getDiceGameState(client);
+    }
+    let completed = false;
+    for (let guard = 0; guard < 250 && !shouldStopMiniGameAutomation(); guard += 1) {
+      const game = state.activeGame;
+      const decision = miniGameRules.diceDecision(game, bankAt);
+      if (decision.action === "stop") { getMiniGameAutomationRuntime().reason = decision.reason; break; }
+      const step = game.canFinish ? "итог" : `раунд ${game.currentRound || 1}`;
+      getMiniGameAutomationRuntime().current = `Кости · игра ${index + 1}/${maxGames} · ${step} · ${game.savedPoints || 0} очков`;
+      const payload = decision.action === "finish" ? {} : {
+        gameId: game.gameId, seq: game.seq,
+        ...(decision.action === "claim" ? { savedDices: decision.ids, endRound: decision.endRound } : {}),
+      };
+      const result = await performAutomatedMiniGameRequest(client, `dice-${decision.action}-auto`, `/api/dice/game/${decision.action}`, payload);
+      if (!result.ok) { getMiniGameAutomationRuntime().reason = getMiniGameFailureMessage(result); break; }
+      if (decision.action === "finish") {
+        completed = true;
+        getMiniGameAutomationRuntime().processed += 1;
+        if (result.data.win) getMiniGameAutomationRuntime().successes += 1;
+      }
+      state = miniGameRules.diceStateAfterAction(state, decision.action, result.data) || await getDiceGameState(client);
+      if (state.activeGame && (completed || game.gameId !== state.activeGame.gameId)) {
+        getMiniGameAutomationRuntime().reason = "active_foreign_hand";
+        return;
+      }
+      if (completed) break;
+      if (!await waitMiniGameDelay(delayMs)) return;
+    }
+    if (!completed) {
+      if (!shouldStopMiniGameAutomation() && !getMiniGameAutomationRuntime().reason) getMiniGameAutomationRuntime().reason = "dice_action_limit";
       break;
     }
   }
@@ -17125,65 +17437,138 @@ async function executeMiniGameAutomation(client, kind, options) {
       await runWheelAutomation(client, options);
     } else if (kind === "poker") {
       await runPokerAutomation(client, options);
+    } else if (kind === "dice") {
+      await runDiceAutomation(client, options);
     } else {
       throw new Error(`Unsupported mini-game automation: ${kind}`);
     }
   } catch (error) {
-    miscMiniGameAutomationRuntime.lastError = error && error.message ? error.message : String(error);
+    getMiniGameAutomationRuntime().lastError = error && error.message ? error.message : String(error);
   } finally {
-    miscMiniGameAutomationRuntime.running = false;
-    miscMiniGameAutomationRuntime.finishedAt = new Date().toISOString();
-    miscMiniGameAutomationRuntime.current = null;
-    if (!miscMiniGameAutomationRuntime.reason) {
-      miscMiniGameAutomationRuntime.reason = miscMiniGameAutomationRuntime.stopRequested ? "stopped" : "completed";
+    getMiniGameAutomationRuntime().running = false;
+    getMiniGameAutomationRuntime().finishedAt = new Date().toISOString();
+    getMiniGameAutomationRuntime().current = null;
+    if (getMiniGameAutomationRuntime().stopRequested) getMiniGameAutomationRuntime().reason = "stopped";
+    if (!getMiniGameAutomationRuntime().reason) {
+      getMiniGameAutomationRuntime().reason = getMiniGameAutomationRuntime().stopRequested ? "stopped" : "completed";
     }
-    miscMiniGameAutomationRuntime.lastResult = buildMiniGameAutomationView();
+    getMiniGameAutomationRuntime().lastResult = buildMiniGameAutomationView();
     await fs.mkdir(path.dirname(MISC_MINIGAME_AUTOMATION_LATEST_PATH), { recursive: true });
-    await fs.writeFile(
+    await runMiniGameSerialized("automation-results", () => fs.writeFile(
       MISC_MINIGAME_AUTOMATION_LATEST_PATH,
-      `${JSON.stringify(miscMiniGameAutomationRuntime.lastResult, null, 2)}\n`,
+      `${JSON.stringify(buildMiniGameAutomationView("all"), null, 2)}\n`,
       "utf8",
-    );
+    ));
     invalidateMiscDashboardCache();
   }
 }
 
+async function buildMiniGameAutomationPlan(client, options = {}) {
+  const kind = String(options.kind || "");
+  if (kind === "katala") {
+    const targets = normalizeKatalaTargets(options.targets);
+    if (!targets.length) throw new Error("Выберите комбинацию каталы.");
+    const state = await getKatalaGameState(client);
+    const budgetRubles = options.freeOnly === true ? 0 : clampMiniGameNumber(options.budgetRubles ?? options.maxAttempts, 100, 0, 1000);
+    const free = miniGameRules.katalaAvailability(state).freeAvailable;
+    return { kind, settings: { ...options, targets, budgetRubles }, maxCost: { rubles: budgetRubles }, planned: budgetRubles + Number(free), freeAvailable: free };
+  }
+  if (kind === "poker") {
+    const targets = normalizePokerTargets(options.targets);
+    if (!targets.length) throw new Error("Выберите комбинации покера.");
+    const chipHands = options.allowChips === true ? clampMiniGameNumber(options.chipHands, 0, 0, 1000) : 0;
+    const soapHands = options.allowSoap === true ? clampMiniGameNumber(options.soapHands, 0, 0, 1000) : 0;
+    if (!chipHands && !soapHands) throw new Error("Разрешите хотя бы одну раздачу за фишки или мыло.");
+    const settings = { ...options, targets, chipHands, soapHands };
+    // The live runner checks the actual entry in its game lock just before starting.
+    const state = options.dryRun === true ? await getPokerGameState(client)
+      : { entry: { chipsCost: options.expectedChipsCost, soapCost: options.expectedSoapCost } };
+    if (state.handActive || state.activeHand) throw new Error("Сначала завершите текущую раздачу.");
+    validatePokerEntry(state, settings);
+    return { kind, settings, maxCost: miniGameRules.costLimit(kind, settings, state), planned: chipHands + soapHands };
+  }
+  if (kind === "dice") {
+    const betId = Number(options.betId ?? 1);
+    if (options.resume === true && options.maxGames === 1 && options.budgetRubles === 0) {
+      const state = await getDiceGameState(client);
+      if (!miniGameRules.diceStepMatches(state.activeGame, options.expectedGame)) {
+        throw new Error("Состояние партии изменилось. Обновите игры.");
+      }
+      return { kind, settings: { ...options, betId }, maxCost: { rubles: 0 }, planned: 1 };
+    }
+    const response = await client.get("/api/dice/bets");
+    if (!isSuccessfulGameResponse(response)) throw new Error("Ставки костей недоступны.");
+    const bet = miniGameRules.diceBet(unwrapMiniGamePayload(response).bets, betId, options.expectedPrice);
+    const budgetRubles = clampMiniGameNumber(options.budgetRubles, 100, 0, 50_000);
+    const maxGames = clampMiniGameNumber(options.maxGames, 1, 1, 100);
+    const settings = { ...options, betId, expectedPrice: Number(bet.priceRubles), budgetRubles, maxGames };
+    const activeGame = options.resume === true;
+    if (options.dryRun === true) {
+      const state = await getDiceGameState(client);
+      if (Boolean(state.activeGame) !== activeGame || activeGame && !miniGameRules.diceStepMatches(state.activeGame, options.expectedGame)) {
+        throw new Error("Состояние партии изменилось. Обновите игры.");
+      }
+      if (state.tutorialDone === false) throw new Error("Сначала пройдите обучение в игре.");
+    }
+    const maxCost = miniGameRules.costLimit(kind, settings, { bets: [bet], activeGame });
+    return { kind, settings, maxCost, planned: Number(activeGame) + maxCost.rubles / Number(bet.priceRubles) };
+  }
+  if (kind === "wheel") {
+    const maxSpins = clampMiniGameNumber(options.maxSpins, 1, 1, 1000);
+    const prizeChoice = ["risk", "cash"].includes(options.prizeChoice) ? options.prizeChoice : "pause";
+    return { kind, settings: { ...options, maxSpins, prizeChoice }, maxCost: { tickets: maxSpins }, planned: maxSpins };
+  }
+  if (kind === "fartovy") {
+    const bet = clampMiniGameNumber(options.bet, 1, 1, 10);
+    const maxSpins = clampMiniGameNumber(options.maxSpins, 100, 1, 10_000);
+    return { kind, settings: { ...options, bet, maxSpins }, maxCost: { slotsGrass: options.freeOnly === true ? 0 : maxSpins * bet }, planned: maxSpins };
+  }
+  throw new Error("Неизвестная игра.");
+}
+
 async function startMiniGameAutomation(options = {}, sessionPath) {
-  return withContext(sessionPath, async ({ client }) => {
-    return launchMiniGameAutomation(client, options);
+  return withContext(sessionPath, async ({ client, selfUserId }) => {
+    checkGameAccount(selfUserId, options.expectedAccountId);
+    const plan = await buildMiniGameAutomationPlan(client, options);
+    if (options.dryRun === true) {
+      return { started: false, dryRun: true, plan };
+    }
+    return launchMiniGameAutomation(client, plan.settings);
   });
 }
 
 function launchMiniGameAutomation(client, options = {}) {
-  if (miscMiniGameAutomationRuntime.running) {
-    return { started: false, reason: "already_running", job: buildMiniGameAutomationView() };
-  }
-
   const kind = String(options.kind || "").trim().toLowerCase();
-  if (!["katala", "fartovy", "poker", "wheel"].includes(kind)) {
-    throw new Error("Выберите автоматику: Катала, Фартовый, Покер или Фортуна.");
+  if (!["katala", "fartovy", "poker", "wheel", "dice"].includes(kind)) {
+    throw new Error("Выберите автоматику: Катала, Фартовый, Покер, Фортуна или Кости.");
   }
+  const runtime = getMiniGameAutomationRuntime(kind);
+  if (runtime.running) return { started: false, reason: "already_running", job: buildMiniGameAutomationView() };
 
   const planned = kind === "fartovy"
     ? null
     : kind === "poker"
       ? clampMiniGameNumber(options.chipHands, 0, 0, 1_000)
         + clampMiniGameNumber(options.soapHands, 0, 0, 1_000)
+    : kind === "dice" ? clampMiniGameNumber(options.maxGames, 1, 1, 100)
     : clampMiniGameNumber(options.maxAttempts ?? options.maxSpins, 1, 1, 1_000);
-  resetMiniGameAutomationRuntime(kind, {}, planned);
+  miniGameAutomationContext.run(runtime, () => resetMiniGameAutomationRuntime(kind, {}, planned));
   invalidateMiscDashboardCache();
-  miscMiniGameAutomationPromise = runMiniGameSerialized(
+  miniGameAutomationContext.run(runtime, () => runMiniGameSerialized(
     kind,
     () => executeMiniGameAutomation(client, kind, options),
-  ).catch((error) => {
-    miscMiniGameAutomationRuntime.lastError = error && error.message ? error.message : String(error);
+  )).catch((error) => {
+    runtime.lastError = error && error.message ? error.message : String(error);
   });
   return { started: true, job: buildMiniGameAutomationView() };
 }
 
 async function ensureFartovyAutoSpinRunning(client, settings) {
-  if (!settings.enabled || miscMiniGameAutomationRuntime.running) {
+  if (!settings.enabled || getMiniGameAutomationRuntime("fartovy").running) {
     return { started: false, reason: "disabled_or_busy", job: buildMiniGameAutomationView() };
+  }
+  if (settings.autoBonus === false && getMiniGameAutomationRuntime("fartovy").reason === "pending_bonus") {
+    return { started: false, reason: "pending_bonus", job: buildMiniGameAutomationView() };
   }
   return launchMiniGameAutomation(client, { kind: "fartovy", ...settings, autoSpin: true });
 }
@@ -17217,28 +17602,38 @@ async function runFartovyAutoSpinSupervisor(sessionPath) {
 async function updateFartovyAutoSpin(options = {}, sessionPath) {
   const settings = await saveFartovyAutoSpinSettings(options, sessionPath);
   if (!settings.enabled) {
-    const stopped = await stopMiniGameAutomation(sessionPath);
+    const stopped = await stopMiniGameAutomation(sessionPath, { kind: "fartovy", expectedAccountId: options.expectedAccountId });
     return { settings, started: false, stopped: stopped.stopped, job: stopped.job };
   }
 
-  return withContext(sessionPath, async ({ client }) => {
+  return withContext(sessionPath, async ({ client, selfUserId }) => {
+    checkGameAccount(selfUserId, options.expectedAccountId);
     const started = launchMiniGameAutomation(client, { kind: "fartovy", ...settings, autoSpin: true });
     return { settings, ...started };
   });
 }
 
-async function stopMiniGameAutomation(sessionPath) {
-  if (miscMiniGameAutomationRuntime.kind === "fartovy") {
+async function stopMiniGameAutomation(sessionPath, options = {}) {
+  if (options.expectedAccountId != null) {
+    checkGameAccount(getSessionSelfUserId(await loadSessionSnapshot(resolveSessionPath(sessionPath))), options.expectedAccountId);
+  }
+  const kind = String(options.kind || "");
+  if (kind && !["katala", "fartovy", "poker", "wheel", "dice"].includes(kind)) throw new Error("Неизвестная игра.");
+  if (!kind || kind === "fartovy") {
     const settings = await loadFartovyAutoSpinSettings(sessionPath);
     if (settings.enabled) {
-      await saveFartovyAutoSpinSettings({ ...settings, enabled: false }, sessionPath);
+      await saveFartovyAutoSpinSettings({ ...settings, enabled: false, expectedAccountId: options.expectedAccountId }, sessionPath);
     }
   }
-  if (!miscMiniGameAutomationRuntime.running) {
+  const runtimes = [...miniGameAutomationRuntimes.values()].filter((runtime) => runtime.running && (!kind || runtime.kind === kind));
+  if (!runtimes.length) {
     return { stopped: false, reason: "not_running", job: buildMiniGameAutomationView() };
   }
-  miscMiniGameAutomationRuntime.stopRequested = true;
-  miscMiniGameAutomationRuntime.reason = "stopping";
+  for (const runtime of runtimes) {
+    runtime.stopRequested = true;
+    runtime.reason = "stopping";
+    runtime.endPause?.();
+  }
   invalidateMiscDashboardCache();
   return { stopped: true, job: buildMiniGameAutomationView() };
 }
@@ -17248,18 +17643,26 @@ function getMiniGameAutomationState() {
 }
 
 function getMiniGameActionKind(action) {
-  const match = /^(fartovy|katala|poker|wheel)-/.exec(String(action || ""));
+  const match = /^(fartovy|katala|poker|wheel|dice)-/.exec(String(action || ""));
   return match ? match[1] : null;
 }
 
 function isMiniGameActionBlockedByAutomation(action, automation = {}) {
   const actionKind = getMiniGameActionKind(action);
+  if (actionKind && automation.jobs) return Boolean(automation.jobs[actionKind]?.running);
   return Boolean(automation.running && actionKind && automation.kind === actionKind);
 }
 
 async function runMiniGameAction(options = {}, sessionPath) {
-  return withContext(sessionPath, async ({ client }) => {
+  return withContext(sessionPath, async ({ client, selfUserId }) => {
+    checkGameAccount(selfUserId, options.expectedAccountId);
     const action = String(options.action || "");
+    if (action === "poker-suggest") {
+      const poker = await getPokerGameState(client);
+      const cards = getPokerCards(poker);
+      const targets = normalizePokerTargets(options.targets);
+      return { action, ok: true, data: { cards, replaceIndexes: choosePokerReplacementIndexes(cards, targets).slice(0, 1) } };
+    }
     const routes = {
       "fartovy-set-bet": ["/api/slots-game/set-bet", { bet: clampMiniGameNumber(options.bet, 1, 1, 10) }],
       "fartovy-spin": ["/api/slots-game/spin", {}],
@@ -17278,28 +17681,81 @@ async function runMiniGameAction(options = {}, sessionPath) {
           : [asNonNegativeInt(options.cardIndex, 0) ?? 0],
       }],
       "poker-finish": ["/api/poker/finish", null],
+      "poker-daily": ["/api/poker/daily/claim", {}],
       "wheel-buy": ["/api/wheel/buy-tickets", { count: asPositiveInt(options.count, 1) ?? 1 }],
       "wheel-spin": ["/api/wheel/spin", {}],
       "wheel-cash": ["/api/wheel/prize-choice", { choice: "cash" }],
       "wheel-risk": ["/api/wheel/prize-choice", { choice: "risk" }],
+      "dice-start": ["/api/dice/game/start", { betId: Number(options.betId ?? 1) }],
+      "dice-roll": ["/api/dice/game/roll", {}],
+      "dice-claim": ["/api/dice/game/claim", {}],
+      "dice-bank": ["/api/dice/game/claim", {}],
+      "dice-finish": ["/api/dice/game/finish", {}],
+      "dice-risk": ["/api/dice/game/risk", {}],
+      "dice-chest": ["/api/dice/chest/open", {}],
     };
     if (!Object.prototype.hasOwnProperty.call(routes, action)) {
       throw new Error(`Unsupported mini-game action: ${action}`);
     }
-    if (isMiniGameActionBlockedByAutomation(action, miscMiniGameAutomationRuntime)) {
-      throw new Error(`Automation for ${getMiniGameActionKind(action)} is running. Stop it before using that game's manual controls.`);
+    if (isMiniGameActionBlockedByAutomation(action, buildMiniGameAutomationView())) {
+      throw new Error("Сначала остановите автоплей этой игры.");
     }
     const [pathname, payload] = routes[action];
     const capturesWearableReward = action === "katala-finish" || action === "poker-finish";
-    const result = await runMiniGameSerialized(getMiniGameActionKind(action), () => performMiniGameRequest(
-      client,
-      action,
-      pathname,
-      payload === null ? {} : payload,
-      capturesWearableReward
-        ? { captureWearableDelta: true, wearableDeltaRetries: 2 }
-        : {},
-    ));
+    const result = await runMiniGameSerialized(getMiniGameActionKind(action), async () => {
+      if (isMiniGameActionBlockedByAutomation(action, buildMiniGameAutomationView())) throw new Error("Сначала остановите автоплей этой игры.");
+      if (action === "fartovy-spin" && (options.expectedBet != null || options.freeOnly === true)) {
+        validateSlotsSpin(await getSlotsGameState(client), options);
+      }
+      if ((action === "poker-soap" || action === "poker-chips") && options.expectedPrice != null) {
+        const state = await getPokerGameState(client);
+        if (state.handActive || state.activeHand) throw new Error("Сначала завершите текущую раздачу.");
+        validatePokerEntry(state, action === "poker-soap"
+          ? { soapHands: 1, expectedSoapCost: options.expectedPrice }
+          : { chipHands: 1, expectedChipsCost: options.expectedPrice });
+      }
+      if (action === "katala-start" && options.freeOnly === true) {
+        if (!miniGameRules.katalaAvailability(await getKatalaGameState(client)).freeAvailable) throw new Error("Бесплатная партия пока недоступна.");
+      }
+      if (action === "dice-start") {
+        const [bets, state] = await Promise.all([client.get("/api/dice/bets"), getDiceGameState(client)]);
+        if (!isSuccessfulGameResponse(bets)) throw new Error("Ставки костей недоступны.");
+        const bet = miniGameRules.diceBet(unwrapMiniGamePayload(bets).bets, payload.betId, options.expectedPrice);
+        const issue = miniGameRules.diceEntryIssue(state, bet.priceRubles);
+        if (issue) throw new Error(issue);
+      }
+      if (action === "dice-chest") {
+        Object.assign(payload, miniGameRules.diceChestPurchase(await getDiceGameState(client), options));
+      }
+      if (action === "poker-draw") {
+        const indexes = payload.replaceIndexes;
+        if (indexes.length !== 1 || !Number.isInteger(indexes[0]) || indexes[0] > 4) throw new Error("Выберите одну карту для замены.");
+      }
+      if (["dice-roll", "dice-claim", "dice-bank", "dice-finish", "dice-risk"].includes(action)) {
+        const game = (await getDiceGameState(client)).activeGame;
+        if (!game) throw new Error("Нет активной игры в кости.");
+        if (!miniGameRules.diceStepMatches(game, options.expectedGame)) throw new Error("Бросок изменился. Обновите игры.");
+        if (action === "dice-risk") {
+          if (!game.canFinish || game.dicesDropped || !(game.currentRound <= 10)) throw new Error("Продолжение партии недоступно.");
+          payload.gameId = game.gameId;
+        } else if (action !== "dice-finish") {
+          if (game.canFinish || (action === "dice-roll" && game.dicesDropped)) throw new Error("Бросок уже сделан. Обновите игры.");
+          Object.assign(payload, { gameId: game.gameId, seq: game.seq });
+        }
+        if (action === "dice-finish" && !game.canFinish) throw new Error("Игра ещё не завершена.");
+        if (action === "dice-claim" || action === "dice-bank") {
+          const ids = [...new Set(Array.isArray(options.diceIds) ? options.diceIds.map(Number) : [])];
+          const values = ids.map((id) => Number(game.field?.[id]));
+          const points = miniGameRules.scoreDice(values);
+          if (!ids.length || !points || !game.dicesDropped) throw new Error("Выберите целую комбинацию костей.");
+          if (action === "dice-bank" && points + Number(game.currentPoints || 0) < 300) throw new Error("Для сохранения раунда нужно 300 очков.");
+          Object.assign(payload, { savedDices: ids, endRound: action === "dice-bank" });
+        }
+      }
+      if (options.dryRun === true) return { action, ok: true, dryRun: true, pathname, payload };
+      return performMiniGameRequest(client, action, pathname, payload === null ? {} : payload,
+        capturesWearableReward ? { captureWearableDelta: true, wearableDeltaRetries: 2 } : {});
+    });
     invalidateMiscDashboardCache();
     return result;
   });
@@ -17428,14 +17884,19 @@ function normalizeMiniGameOutcome(data, catalog = null, options = {}) {
     || payload.prize
     || payload.loot
     || payload.granted
+    || payload.Granted
     || payload.rewardId
     || result.reward
     || payload.result
     || null;
   return {
-    message: payload.message || payload.resultText || payload.handLabel || payload.lastBestHandLabel || (result.pair ? `Комбинация ${result.pair}` : null),
+    message: payload.message || payload.error || payload.resultText || payload.handLabel || payload.lastBestHandLabel
+      || (result.pair ? `Комбинация ${result.pair}` : payload.banked ? `Сохранено ${payload.points || 0} очков`
+        : typeof payload.win === "boolean" ? (payload.win ? "Победа" : "Партия завершена без победы")
+          + (Number.isFinite(payload.score) ? ` · ${payload.score.toLocaleString("ru-RU")} очков` : "") : null),
     cards: Array.isArray(cards) ? cards : [],
     reward,
+    ...(typeof payload.win === "boolean" ? { win: payload.win } : {}),
     rewardWearables: resolveMiniGameWearableRewards([payload, result, reward], catalog),
     newWearables: resolveMiniGameWearableRefs(options.newWearables, catalog),
     pending: payload.pending || null,
@@ -17443,7 +17904,8 @@ function normalizeMiniGameOutcome(data, catalog = null, options = {}) {
 }
 
 function enrichMiniGameHistoryEntry(entry, catalog) {
-  if (!entry || typeof entry !== "object" || !entry.outcome || typeof entry.outcome !== "object") {
+  // Bag entries already include the awarded item's name and preview from the game.
+  if (!entry || typeof entry !== "object" || entry.bagTitle || !entry.outcome || typeof entry.outcome !== "object") {
     return entry;
   }
   const existingRewardWearables = Array.isArray(entry.outcome.rewardWearables)
@@ -17485,28 +17947,21 @@ async function loadMiniGameWearableCatalog() {
   return miscMiniGameWearableCatalogCache;
 }
 
-async function loadMiniGameHistory() {
-  if (miscMiniGameHistoryCache) {
-    return miscMiniGameHistoryCache;
-  }
-  try {
-    const body = await fs.readFile(MISC_MINIGAME_HISTORY_PATH, "utf8");
-    const parsed = JSON.parse(body);
-    const catalog = await loadMiniGameWearableCatalog();
-    miscMiniGameHistoryCache = Array.isArray(parsed)
-      ? parsed.map((entry) => enrichMiniGameHistoryEntry(entry, catalog))
-      : [];
-  } catch (error) {
-    if (!error || error.code !== "ENOENT") {
-      throw error;
-    }
-    miscMiniGameHistoryCache = [];
-  }
-  return miscMiniGameHistoryCache;
+// Old versions wrote a single unowned file. Never assign those results to
+// whichever account happens to open the dashboard first after an update.
+function miniGameHistoryPath(accountId) {
+  return accountId ? getAccountArtifactPath(accountId, "misc-minigame-history.json") : MISC_MINIGAME_HISTORY_PATH;
 }
 
-async function appendMiniGameHistory(result) {
-  const history = await loadMiniGameHistory();
+async function loadMiniGameHistory(accountId) {
+  const parsed = await readLocalJson(miniGameHistoryPath(accountId), []);
+  if (!Array.isArray(parsed) || !parsed.length) return [];
+  const catalog = await loadMiniGameWearableCatalog();
+  return parsed.slice(0, 100).map((entry) => enrichMiniGameHistoryEntry(entry, catalog));
+}
+
+async function appendMiniGameHistory(result, accountId, bag) {
+  const historyPath = miniGameHistoryPath(accountId);
   const catalog = await loadMiniGameWearableCatalog();
   const entry = {
     at: new Date().toISOString(),
@@ -17516,10 +17971,22 @@ async function appendMiniGameHistory(result) {
       newWearables: result.newWearables,
     }),
   };
-  history.unshift(entry);
-  miscMiniGameHistoryCache = history.slice(0, 100);
-  await fs.mkdir(path.dirname(MISC_MINIGAME_HISTORY_PATH), { recursive: true });
-  await fs.writeFile(MISC_MINIGAME_HISTORY_PATH, `${JSON.stringify(miscMiniGameHistoryCache, null, 2)}\n`, "utf8");
+  if (bag && result.ok) {
+    entry.bagTitle = bag.title;
+    entry.outcome = sanitizeSensitive(gameBagOutcome(result.data, entry.outcome));
+  }
+  try {
+    await withLocalFileLock(historyPath, async () => {
+      const history = await readLocalJson(historyPath, []);
+      const previous = Array.isArray(history) ? history.slice(0, 99) : [];
+      await writeLocalJson(historyPath, [entry, ...previous]);
+    });
+  } catch (error) {
+    if (!bag || !result.ok) throw error;
+    // The game has already charged the matches. Keep the receipt on screen.
+    entry.historyUnavailable = true;
+    logEvent("ui-service", "Could not save game bag history", { action: result.action, code: error.code });
+  }
   return entry;
 }
 
@@ -17530,12 +17997,18 @@ function collectMiniGameRewardAmounts(value, output = {}, depth = 0) {
     return output;
   }
   if (typeof value !== "object") return output;
+  const type = value.currencyType ?? value.currency ?? value.type;
+  if (typeof type === "string" && /^[a-z][a-z0-9_]{0,40}$/i.test(type) && !Object.hasOwn(Object.prototype, type)
+    && Number.isFinite(value.amount)) {
+    output[type] = (output[type] || 0) + value.amount;
+    return output;
+  }
   for (const [key, nested] of Object.entries(value)) {
     if (
       typeof nested === "number"
       && Number.isFinite(nested)
       && nested !== 0
-      && !/id|level|index|chance|percent|status/i.test(key)
+      && !/id$|level|index|chance|percent|status/i.test(key) && !Object.hasOwn(Object.prototype, key)
     ) {
       output[key] = (output[key] || 0) + nested;
     } else {
@@ -17551,7 +18024,7 @@ function buildMiniGameDailyStats(history = []) {
     const timestamp = Date.parse(entry && entry.at || "");
     const action = String(entry && entry.action || "");
     const kind = getMiniGameActionKind(action);
-    if (!Number.isFinite(timestamp) || !["katala", "fartovy"].includes(kind)) continue;
+    if (!Number.isFinite(timestamp) || !kind) continue;
     const dayKey = getMoscowDateKey(new Date(timestamp));
     const mapKey = `${dayKey}:${kind}`;
     const current = days.get(mapKey) || {
@@ -17563,103 +18036,173 @@ function buildMiniGameDailyStats(history = []) {
       rewards: {},
     };
     current.actions += 1;
-    if (entry.ok !== false) current.successes += 1;
-    const outcome = entry.outcome && typeof entry.outcome === "object" ? entry.outcome : {};
-    current.wearables += (Array.isArray(outcome.newWearables) ? outcome.newWearables.length : 0);
-    collectMiniGameRewardAmounts(outcome.reward, current.rewards);
+    if (entry.ok !== false) {
+      if (/^(?:(?:katala|poker|dice)-finish(?:-auto)?|katala-(?:auto|zaruba)|(?:wheel|fartovy)-spin(?:-auto|-zaruba)?)$/.test(action)) {
+        current.rounds = (current.rounds || 0) + 1;
+        if (kind === "dice" && typeof entry.outcome?.win === "boolean") {
+          current.wins = (current.wins || 0) + Number(entry.outcome.win);
+          current.losses = (current.losses || 0) + Number(!entry.outcome.win);
+        }
+      }
+      current.successes += 1;
+      const outcome = entry.outcome && typeof entry.outcome === "object" ? entry.outcome : {};
+      current.wearables += (Array.isArray(outcome.newWearables) ? outcome.newWearables.length : 0);
+      collectMiniGameRewardAmounts(outcome.reward, current.rewards);
+    }
     days.set(mapKey, current);
   }
-  return [...days.values()]
-    .sort((left, right) => right.dayKey.localeCompare(left.dayKey) || left.kind.localeCompare(right.kind))
-    .slice(0, 28);
+  return [...days.values()].sort((left, right) => right.dayKey.localeCompare(left.dayKey) || left.kind.localeCompare(right.kind));
 }
 
-async function loadMiscDashboard(sessionPath) {
-  return withContext(sessionPath, async ({ client, selfUserId }) => {
-    const readOptions = { throttle: false };
-    const [
-      collectionResponse,
-      monthlyResponse,
-      cardResponse,
-      pokerResponse,
-      pokerDailyResponse,
-      slotsResponse,
-      wheelResponse,
-      initResponse,
-      podogrevResponse,
-      businessResponse,
-    ] = await Promise.all([
-      client.collection.full(selfUserId, readOptions),
-      client.get("/api/monthly/state", readOptions),
-      client.get("/api/card/state", readOptions),
-      client.get("/api/poker/state", readOptions),
-      client.get("/api/poker/daily/status", readOptions),
-      client.get("/api/slots-game/info", readOptions),
-      client.get("/api/wheel/state", readOptions),
-      client.players.init({ ...readOptions, rateLimitRetries: 1 }),
-      client.podogrev.status(readOptions),
-      client.business.all(readOptions),
-    ]);
-    await loadLastVparitResult();
-    const fartovyAutoSpin = await loadFartovyAutoSpinSettings(sessionPath);
-    await ensureFartovyAutoSpinRunning(client, fartovyAutoSpin);
-    const miniGameHistory = await loadMiniGameHistory();
-    const automation = buildMiscAutomationView(await ensureMiscAutomationLoaded());
-    const init = getGamePayload(initResponse) || {};
-    const podogrev = normalizePodogrevDashboard(podogrevResponse);
-    const energySources = await loadMonthlyEnergySources(client, monthlyResponse, automation);
-    const freeHeat = Number(podogrev.collectableEnergy || 0);
-    const analysis = {
-      ...energySources,
-      energy: Number(init.energy || 0),
-      maxEnergy: Number(init.maxEnergy || 0),
-      defaultMasterId: automation.intellectMasterId,
-      defaultAuthorityPrisonId: automation.authorityPrisonId,
-      business: normalizeBusinessDashboard(businessResponse),
-      todayFreeEnergy: Number(init.energy || 0) + Math.floor(millisecondsUntilNextGameDay() / 120_000) + freeHeat,
-      fullDayFreeEnergy: Number(init.maxEnergy || 0) + 720 + Number(podogrev.dailyEnergyLimit || 0),
-    };
-    const stashes = normalizeStashDashboard(collectionResponse);
-    const vparit = recoverLegacyVparitView(buildVparitRuntimeView(), stashes);
-    const fartovy = getMiniGameState(unwrapMiniGamePayload(slotsResponse));
-    const katala = unwrapMiniGamePayload(cardResponse);
-    const poker = unwrapMiniGamePayload(pokerResponse);
-    const wheel = getMiniGameState(unwrapMiniGamePayload(wheelResponse));
-    const miniGameBalances = normalizeMiniGameBalances({
-      currencies: init.currencies,
-      fartovy,
-      katala,
-      poker,
-      wheel,
-    });
-    return {
-      selfUserId,
-      generatedAt: new Date().toISOString(),
-      stashes,
-      vparit,
-      monthly: normalizeMonthlyDashboard(monthlyResponse, automation, analysis),
-      miniGames: {
-        fartovy: {
-          ...fartovy,
-          grassPriceRubles: 1,
-          betMin: 1,
-          betMax: 10,
-          balances: miniGameBalances.fartovy,
-          autoSpin: fartovyAutoSpin,
-        },
-        katala: { ...katala, balances: miniGameBalances.katala },
-        poker: {
-          ...poker,
-          daily: unwrapMiniGamePayload(pokerDailyResponse),
-          balances: miniGameBalances.poker,
-        },
-        wheel: { ...wheel, balances: miniGameBalances.wheel, ticketPriceRubles: 10 },
-        automation: buildMiniGameAutomationView(),
-        history: miniGameHistory.slice(0, 30),
-        dailyStats: buildMiniGameDailyStats(miniGameHistory),
-      },
-    };
+function recentGameEntries(history) {
+  // Keep the 30 journal rows plus up to five recent results for each quieter game.
+  const counts = new Map();
+  return history.filter((entry, index) => {
+    const kind = getMiniGameActionKind(entry.action);
+    const count = counts.get(kind) || 0;
+    counts.set(kind, count + 1);
+    return index < 30 || Boolean(kind && count < 5);
   });
+}
+
+async function loadMiscDashboard(sessionPath, section, accountId, game) {
+  return withContext(sessionPath, async ({ client, selfUserId }) => {
+    checkGameAccount(selfUserId, accountId);
+    const readOptions = { throttle: false };
+    const include = (name) => section === "all" || section === name;
+    // The calendar and the mini-games share one read of the wallet in the combined view.
+    let wallet;
+    const readWallet = () => wallet ||= client.players.init({ ...readOptions, rateLimitRetries: 1 })
+      .then(response => isSuccessfulGameResponse(response) ? getGamePayload(response) : null)
+      .catch(() => null);
+    const sections = await Promise.all([
+      include("stashes") && loadStashPanel(client, selfUserId, readOptions),
+      include("deals") && loadMonthlyPanel(client, sessionPath, selfUserId, readOptions, readWallet),
+      include("games") && loadMiniGamePanel(client, sessionPath, selfUserId, readOptions, readWallet, game),
+    ]);
+    return Object.assign({ selfUserId, generatedAt: new Date().toISOString() }, ...sections.filter(Boolean));
+  });
+}
+
+async function loadStashPanel(client, selfUserId, readOptions) {
+  const [collectionResponse, previousSale] = await Promise.all([
+    client.collection.full(selfUserId, readOptions),
+    loadLastVparitResult(selfUserId),
+  ]);
+  const stashes = inspectStashes(collectionResponse);
+  stashes.estimatedDurationMs = stashes.totals.readyCollections * miscVparitRuntime.defaultIntervalMs;
+  const vparit = recoverLegacyVparitView(buildVparitRuntimeView(selfUserId, previousSale), stashes);
+  return { stashes, vparit };
+}
+
+async function loadMonthlyPanel(client, sessionPath, selfUserId, readOptions, readWallet) {
+  const [response, settings] = await Promise.all([
+    client.get("/api/monthly/state", readOptions),
+    ensureMiscAutomationLoaded(sessionPath),
+  ]);
+  const automation = buildMiscAutomationView(settings);
+  checkGameAccount(selfUserId, automation.accountId);
+  const payload = getGamePayload(response);
+  if (!isSuccessfulGameResponse(response) || !payload || (payload.active !== false && !Array.isArray(payload.global?.days))) {
+    throw new Error("Игра не вернула календарь. Обновите Делюги.");
+  }
+  const requirements = collectMonthlyEnergyRequirements(response, automation);
+  if (!payload.active || (!requirements.masterIds.length && !requirements.prisonIds.length)) {
+    return { monthly: normalizeMonthlyDashboard(response, automation) };
+  }
+  // An unavailable estimate shouldn't block rewards or the actual daily task.
+  const [init, podogrevResponse, businessResponse, sources] = await Promise.all([
+    readWallet(),
+    client.podogrev.status(readOptions).catch(() => null),
+    requirements.prisonIds.length ? client.business.all(readOptions).catch(() => null) : null,
+    loadMonthlyEnergySources(client, requirements, selfUserId).catch(() => null),
+  ]);
+  const analysis = {
+    ...sources,
+    energy: Number(init?.energy || 0),
+    maxEnergy: Number(init?.maxEnergy || 0),
+    business: normalizeBusinessDashboard(businessResponse),
+    ...freeEnergyBudget(init || {}, normalizePodogrevDashboard(podogrevResponse), millisecondsUntilNextGameDay()),
+    energyUnknown: !init || !sources,
+  };
+  return { monthly: normalizeMonthlyDashboard(response, automation, analysis) };
+}
+
+async function loadMiniGamePanel(client, sessionPath, selfUserId, readOptions, readWallet, selected) {
+  const include = kind => !selected || kind === selected;
+  const readGame = async (kind, endpoint) => {
+    if (!include(kind)) return null;
+    try { return await client.get(endpoint, readOptions); }
+    catch { return { ok: false, data: null }; }
+  };
+  const [
+    cardResponse, pokerResponse, pokerDailyResponse, slotsResponse, wheelResponse, diceResponse,
+    diceBetsResponse, pokerPayoutsResponse, wallet, fartovyAutoSpin, miniGameHistory,
+  ] = await Promise.all([
+    readGame("katala", "/api/card/state"),
+    readGame("poker", "/api/poker/state"),
+    readGame("poker", "/api/poker/daily/status"),
+    readGame("fartovy", "/api/slots-game/info"),
+    readGame("wheel", "/api/wheel/state"),
+    readGame("dice", "/api/dice/state"),
+    readGame("dice", "/api/dice/bets"),
+    readGame("poker", "/api/poker/hand-payouts"),
+    include("katala") || include("poker") ? readWallet() : null,
+    include("fartovy") ? loadFartovyAutoSpinSettings(sessionPath) : null,
+    loadMiniGameHistory(selfUserId),
+  ]);
+  const init = wallet || {};
+  const fartovy = getMiniGameState(unwrapMiniGamePayload(slotsResponse));
+  const cardPayload = unwrapMiniGamePayload(cardResponse);
+  const katala = { ...cardPayload, ...getMiniGameState(cardPayload) };
+  const poker = unwrapMiniGamePayload(pokerResponse);
+  const available = (response, game) => isSuccessfulGameResponse(response)
+    && Object.keys(game).length > 0 && game.available !== false && game.ok !== false && !game.error;
+  const dice = getMiniGameState(unwrapMiniGamePayload(diceResponse));
+  const wheel = getMiniGameState(unwrapMiniGamePayload(wheelResponse));
+  const miniGameBalances = normalizeMiniGameBalances({
+    currencies: init.currencies,
+    fartovy,
+    katala,
+    poker,
+    wheel,
+    dice,
+  });
+  const games = {
+    fartovy: {
+      ...fartovy,
+      available: available(slotsResponse, fartovy),
+      grassPriceRubles: 1,
+      betMin: 1,
+      betMax: 10,
+      balances: miniGameBalances.fartovy,
+      autoSpin: fartovyAutoSpin,
+    },
+    katala: { ...katala, ...miniGameRules.katalaAvailability(katala), available: available(cardResponse, katala), balances: miniGameBalances.katala },
+    poker: {
+      ...poker,
+      available: available(pokerResponse, poker),
+      daily: unwrapMiniGamePayload(pokerDailyResponse),
+      balances: miniGameBalances.poker,
+      payouts: unwrapMiniGamePayload(pokerPayoutsResponse).rows || [],
+    },
+    wheel: { ...wheel, available: available(wheelResponse, wheel), balances: miniGameBalances.wheel, ticketPriceRubles: 10 },
+    dice: {
+      ...dice,
+      balances: miniGameBalances.dice,
+      available: available(diceResponse, dice),
+      bets: unwrapMiniGamePayload(diceBetsResponse).bets || [],
+    },
+  };
+  return {
+    ...(selected ? { refreshedGame: selected } : {}),
+    miniGames: {
+      ...(selected ? { [selected]: games[selected] } : games),
+      automation: buildMiniGameAutomationView(),
+      history: recentGameEntries(miniGameHistory),
+      dailyStats: buildMiniGameDailyStats(miniGameHistory),
+    },
+  };
 }
 
 function withLiveMiscRuntime(payload) {
@@ -17670,7 +18213,7 @@ function withLiveMiscRuntime(payload) {
   return {
     ...payload,
     vparit: payload.stashes
-      ? recoverLegacyVparitView(buildVparitRuntimeView(), payload.stashes)
+      ? recoverLegacyVparitView(buildVparitRuntimeView(payload.selfUserId, payload.vparit?.lastResult), payload.stashes)
       : payload.vparit,
     miniGames: payload.miniGames
       ? {
@@ -17682,193 +18225,42 @@ function withLiveMiscRuntime(payload) {
 }
 
 function invalidateMiscDashboardCache() {
-  miscDashboardCache = null;
+  miscDashboardCache.clear();
+  miscDashboardInflight.clear();
 }
 
 async function getMiscDashboard(options = {}, sessionPath) {
+  const section = options.section || "all";
+  if (!["all", "stashes", "deals", "games"].includes(section)) throw new Error("Неизвестный раздел.");
   const resolvedSessionPath = resolveSessionPath(sessionPath);
+  const accountId = getSessionUserId(await loadSessionSnapshot(resolvedSessionPath));
+  if (!accountId) throw new Error("Сначала выберите аккаунт.");
+  if (options.game) {
+    if (section !== "games" || !["katala", "poker", "wheel", "dice", "fartovy"].includes(options.game)) {
+      throw new Error("Неизвестная игра.");
+    }
+    return loadMiscDashboard(resolvedSessionPath, section, accountId, options.game);
+  }
   const forceRefresh = toBool(options.refresh ?? options.forceRefresh, false);
-  const now = Date.now();
-  const cached = miscDashboardCache
-    && miscDashboardCache.sessionPath === resolvedSessionPath
-    ? miscDashboardCache
-    : null;
-  const liveAutomation = buildMiniGameAutomationView();
-  const cachedAutomation = cached
-    && cached.payload
-    && cached.payload.miniGames
-    ? cached.payload.miniGames.automation
-    : null;
-  const automationJustFinished = Boolean(
-    cachedAutomation
-    && cachedAutomation.running
-    && !liveAutomation.running,
-  );
-
-  if (
-    !forceRefresh
-    && !automationJustFinished
-    && cached
-    && now - cached.loadedAt < MISC_DASHBOARD_CACHE_TTL_MS
-  ) {
+  const belongsToAccount = entry => entry?.sessionPath === resolvedSessionPath && entry.accountId === accountId;
+  const cached = miscDashboardCache.get(section);
+  const pending = miscDashboardInflight.get(section);
+  if (!forceRefresh && belongsToAccount(pending)) return withLiveMiscRuntime(await pending.promise);
+  if (!forceRefresh && belongsToAccount(cached) && Date.now() - cached.loadedAt < MISC_DASHBOARD_CACHE_TTL_MS
+    && !miniGameRules.gameRunEnded(cached.payload.miniGames?.automation, buildMiniGameAutomationView())) {
     return withLiveMiscRuntime(cached.payload);
   }
-
-  if (!forceRefresh && miscDashboardInflight && miscDashboardInflight.sessionPath === resolvedSessionPath) {
-    return withLiveMiscRuntime(await miscDashboardInflight.promise);
-  }
-
-  const promise = loadMiscDashboard(resolvedSessionPath);
-  miscDashboardInflight = { sessionPath: resolvedSessionPath, promise };
+  const promise = loadMiscDashboard(resolvedSessionPath, section, accountId);
+  miscDashboardInflight.set(section, { sessionPath: resolvedSessionPath, accountId, promise });
   try {
     const payload = await promise;
-    miscDashboardCache = {
-      sessionPath: resolvedSessionPath,
-      loadedAt: Date.now(),
-      payload,
-    };
+    if (miscDashboardInflight.get(section)?.promise === promise) {
+      miscDashboardCache.set(section, { sessionPath: resolvedSessionPath, accountId, loadedAt: Date.now(), payload });
+    }
     return withLiveMiscRuntime(payload);
   } finally {
-    if (miscDashboardInflight && miscDashboardInflight.promise === promise) {
-      miscDashboardInflight = null;
-    }
+    if (miscDashboardInflight.get(section)?.promise === promise) miscDashboardInflight.delete(section);
   }
-}
-
-async function loadLootContainerHistory() {
-  if (lootContainerHistoryCache) {
-    return lootContainerHistoryCache;
-  }
-  try {
-    const parsed = JSON.parse(await fs.readFile(LOOT_CONTAINERS_HISTORY_PATH, "utf8"));
-    lootContainerHistoryCache = Array.isArray(parsed) ? parsed.slice(0, 50) : [];
-  } catch (error) {
-    if (error && error.code !== "ENOENT" && !(error instanceof SyntaxError)) {
-      throw error;
-    }
-    lootContainerHistoryCache = [];
-  }
-  return lootContainerHistoryCache;
-}
-
-function getLootContainerWearableItems(entry) {
-  const rewards = entry && entry.rewards && typeof entry.rewards === "object" ? entry.rewards : {};
-  return [
-    ...(Array.isArray(rewards.clothing) ? rewards.clothing : []),
-    ...(Array.isArray(rewards.tattoos) ? rewards.tattoos : []),
-  ].filter(Boolean);
-}
-
-function buildLootContainerStats(history = []) {
-  const parcels = (Array.isArray(history) ? history : [])
-    .filter((entry) => entry && entry.kind === "parcel")
-    .sort((left, right) => Date.parse(left.openedAt || "") - Date.parse(right.openedAt || ""));
-  let currentDryStreak = 0;
-  let maxDryStreak = 0;
-  let withWearable = 0;
-  let lastItem = null;
-  for (const entry of parcels) {
-    const wearables = getLootContainerWearableItems(entry);
-    if (wearables.length > 0) {
-      withWearable += 1;
-      currentDryStreak = 0;
-      const item = wearables[wearables.length - 1];
-      lastItem = {
-        at: entry.openedAt || null,
-        type: item.type || null,
-        id: item.id || null,
-        name: item.name || item.label || null,
-      };
-    } else {
-      currentDryStreak += 1;
-      maxDryStreak = Math.max(maxDryStreak, currentDryStreak);
-    }
-  }
-  return {
-    version: 1,
-    updatedAt: new Date().toISOString(),
-    coverageStartedAt: parcels[0] ? parcels[0].openedAt || null : null,
-    totalOpened: parcels.length,
-    withWearable,
-    withoutWearable: Math.max(0, parcels.length - withWearable),
-    currentDryStreak,
-    maxDryStreak,
-    dropPercent: parcels.length > 0 ? Math.round((withWearable / parcels.length) * 10_000) / 100 : 0,
-    lastItem,
-  };
-}
-
-async function loadLootContainerStats(history = null) {
-  if (lootContainerStatsCache) {
-    return lootContainerStatsCache;
-  }
-  try {
-    const parsed = JSON.parse(await fs.readFile(LOOT_CONTAINERS_STATS_PATH, "utf8"));
-    lootContainerStatsCache = {
-      ...buildLootContainerStats([]),
-      ...(parsed && typeof parsed === "object" ? parsed : {}),
-    };
-  } catch (error) {
-    if (error && error.code !== "ENOENT" && !(error instanceof SyntaxError)) {
-      throw error;
-    }
-    lootContainerStatsCache = buildLootContainerStats(
-      history || await loadLootContainerHistory(),
-    );
-    await fs.mkdir(path.dirname(LOOT_CONTAINERS_STATS_PATH), { recursive: true });
-    await fs.writeFile(
-      LOOT_CONTAINERS_STATS_PATH,
-      `${JSON.stringify(lootContainerStatsCache, null, 2)}\n`,
-      "utf8",
-    );
-  }
-  return lootContainerStatsCache;
-}
-
-async function saveLootContainerHistory(entry) {
-  const history = await loadLootContainerHistory();
-  lootContainerHistoryCache = [entry, ...history].slice(0, 50);
-  await fs.mkdir(path.dirname(LOOT_CONTAINERS_HISTORY_PATH), { recursive: true });
-  await fs.writeFile(
-    LOOT_CONTAINERS_HISTORY_PATH,
-    `${JSON.stringify(lootContainerHistoryCache, null, 2)}\n`,
-    "utf8",
-  );
-  if (entry && entry.kind === "parcel") {
-    const stats = await loadLootContainerStats(history);
-    const wearables = getLootContainerWearableItems(entry);
-    const hasWearable = wearables.length > 0;
-    const totalOpened = Number(stats.totalOpened || 0) + 1;
-    const currentDryStreak = hasWearable ? 0 : Number(stats.currentDryStreak || 0) + 1;
-    lootContainerStatsCache = {
-      ...stats,
-      version: 1,
-      updatedAt: new Date().toISOString(),
-      coverageStartedAt: stats.coverageStartedAt || entry.openedAt || null,
-      totalOpened,
-      withWearable: Number(stats.withWearable || 0) + (hasWearable ? 1 : 0),
-      withoutWearable: Number(stats.withoutWearable || 0) + (hasWearable ? 0 : 1),
-      currentDryStreak,
-      maxDryStreak: Math.max(Number(stats.maxDryStreak || 0), currentDryStreak),
-      dropPercent: Math.round((
-        (Number(stats.withWearable || 0) + (hasWearable ? 1 : 0)) / totalOpened
-      ) * 10_000) / 100,
-      lastItem: hasWearable
-        ? {
-            at: entry.openedAt || null,
-            type: wearables[wearables.length - 1].type || null,
-            id: wearables[wearables.length - 1].id || null,
-            name: wearables[wearables.length - 1].name || wearables[wearables.length - 1].label || null,
-          }
-        : stats.lastItem || null,
-    };
-    await fs.writeFile(
-      LOOT_CONTAINERS_STATS_PATH,
-      `${JSON.stringify(lootContainerStatsCache, null, 2)}\n`,
-      "utf8",
-    );
-  }
-  return lootContainerHistoryCache;
 }
 
 async function loadLootContainerWearableCatalog() {
@@ -17887,198 +18279,177 @@ async function loadLootContainerWearableCatalog() {
 }
 
 async function loadLootContainersWithClient(client, options = {}) {
-  const rebuild = toBool(options.rebuild, false);
+  const read = async operation => {
+    try { return await operation(); }
+    catch (error) {
+      if (error?.code === "AUTH_SESSION_CHANGED") throw error;
+      return { ok: false, status: 0 };
+    }
+  };
+  const needParcel = options.only !== "baul";
+  const needBaul = options.only !== "parcel";
   const [parcelResponse, baulResponse, initResponse] = await Promise.all([
-    client.parcels.status({ rebuild }),
-    client.bauls.status(),
-    client.players.init(),
+    needParcel ? read(() => client.parcels.status({ rebuild: toBool(options.rebuild, false) })) : null,
+    needBaul ? read(() => client.bauls.status()) : null,
+    needBaul ? read(() => client.players.init()) : null,
   ]);
   const dashboard = buildLootContainersDashboard({
-    parcelStatus: getGamePayload(parcelResponse),
-    baulStatus: getGamePayload(baulResponse),
-    playerInit: getGamePayload(initResponse),
+    parcelStatus: parcelResponse && getGamePayload(parcelResponse),
+    baulStatus: baulResponse && getGamePayload(baulResponse),
+    playerInit: isSuccessfulGameResponse(initResponse) ? getGamePayload(initResponse) : null,
   });
-  dashboard.baul.pending = enrichLootRewardsWithCatalog(
-    dashboard.baul.pending,
-    options.catalog || null,
-  );
-  if (!parcelResponse.ok && !dashboard.parcel.error) {
-    dashboard.parcel.error = `HTTP ${parcelResponse.status}`;
-  }
-  if (!baulResponse.ok && !dashboard.baul.error) {
-    dashboard.baul.error = `HTTP ${baulResponse.status}`;
+  dashboard.baul.pending = enrichLootRewardsWithCatalog(dashboard.baul.pending, options.catalog || null);
+  for (const [result, target] of [[parcelResponse, dashboard.parcel], [baulResponse, dashboard.baul]]) {
+    if (!isSuccessfulGameResponse(result)) {
+      target.ok = false;
+      target.canOpen = false;
+    }
   }
   return dashboard;
 }
 
+function accountLootDashboard(selfUserId, dashboard, journal, catalog) {
+  const history = journal.history.slice(0, 20).map(entry => enrichLootContainerEntryWithCatalog(entry, catalog));
+  return { ...dashboard, selfUserId, lastOpen: history[0] || null, history, stats: journal.stats };
+}
+
 async function getLootContainersDashboard(options = {}, sessionPath) {
-  return withContext(sessionPath, async ({ client }) => {
-    const [catalog, history] = await Promise.all([
+  return withContext(sessionPath, async ({ client, selfUserId }) => {
+    checkGameAccount(selfUserId, options.expectedAccountId);
+    const [catalog, journal] = await Promise.all([
       loadLootContainerWearableCatalog(),
-      loadLootContainerHistory(),
+      readLootHistory(getAccountArtifactPath(selfUserId, "loot-containers.json")),
     ]);
-    const stats = await loadLootContainerStats(history);
-    const dashboard = await loadLootContainersWithClient(client, { ...options, catalog });
-    const enrichedHistory = history.map((entry) => enrichLootContainerEntryWithCatalog(entry, catalog));
+    const dashboard = await loadLootContainersWithClient(client, { rebuild: options.rebuild, catalog });
+    return accountLootDashboard(selfUserId, dashboard, journal, catalog);
+  });
+}
+
+function getLootContainerBlockedReason(kind, dashboard, options = {}) {
+  const target = dashboard[kind];
+  if (!target.ok) return kind === "parcel" ? "parcel_status_unavailable" : "baul_status_unavailable";
+  if (options.expectedPreview != null && target.previewKey !== options.expectedPreview) return "preview_changed";
+  if (kind === "parcel") return target.canOpen ? null : "not_enough_stew";
+  if (!target.active) return "baul_not_active";
+  if (!target.pending?.items.length) return "baul_no_pending_rewards";
+  if (target.canAfford == null) return "soap_balance_unavailable";
+  if (target.canAfford === false) return "not_enough_soap";
+  if (target.belowMaxLevel && !toBool(options.allowBelowMax, false)) return "baul_below_max_level";
+  return null;
+}
+
+async function openLootWithClient({ client, selfUserId }, options = {}) {
+  const kind = String(options.kind || "").trim().toLowerCase();
+  if (!["parcel", "baul"].includes(kind)) throw new Error("Выберите посылку или баул.");
+  const dryRun = toBool(options.dryRun, true);
+  if (!dryRun && (!toBool(options.confirmed, false) || !options.expectedPreview || !options.expectedAccountId)) {
+    throw new Error("Обновите содержимое и подтвердите открытие.");
+  }
+  checkGameAccount(selfUserId, options.expectedAccountId);
+  const file = getAccountArtifactPath(selfUserId, "loot-containers.json");
+  return withLocalFileLock(file, async () => {
+    const [catalog, journal] = await Promise.all([loadLootContainerWearableCatalog(), readLootHistory(file)]);
+    const before = await loadLootContainersWithClient(client, { only: dryRun ? null : kind, catalog });
+    const blockedReason = getLootContainerBlockedReason(kind, before, options);
+    const target = before[kind];
+    const summary = { kind, dryRun, opened: false, cost: target.cost, before };
+    if (dryRun || blockedReason) {
+      return { ...summary, reason: blockedReason || "preview", dashboard: before };
+    }
+
+    if (typeof options.stillAuthorized === "function" && !await options.stillAuthorized()) {
+      return { ...summary, reason: "settings_changed", dashboard: before };
+    }
+    const noRetry = { retryOnRateLimit: false, retryOnAuth: false, rateLimitRetries: 0 };
+    const response = kind === "parcel"
+      ? await client.parcels.open(noRetry)
+      : await client.bauls.open(target.baulId, noRetry);
+    const result = enrichLootContainerEntryWithCatalog(
+      kind === "parcel"
+        ? normalizeParcelOpenResult(getGamePayload(response))
+        : normalizeBaulOpenResult(getGamePayload(response), target.cost.amount),
+      catalog,
+    );
+    if (!isSuccessfulGameResponse(response) || !result.success) {
+      return { ...summary, reason: result.error || "opening_rejected", result, dashboard: before };
+    }
+
+    // The game has already charged the player. Preserve that fact even if
+    // saving a local receipt or refreshing balances fails afterwards.
+    const receipt = {
+      kind, openedAt: result.openedAt, levelBefore: kind === "baul" ? target.level : null,
+      spent: result.spent, remaining: result.remaining || null, rewards: result.rewards, tattooSets: result.tattooSets || [],
+    };
+    let saved;
+    let warning = null;
+    try {
+      saved = await recordLootReceipt(file, journal, receipt);
+    } catch {
+      saved = { ...journal, history: [receipt, ...journal.history] };
+      warning = "Игра выдала награду. Не удалось сохранить запись в журнале Pbot.";
+    }
+    const dashboard = await loadLootContainersWithClient(client, { catalog }).catch(() => ({
+      parcel: { ok: false, canOpen: false }, baul: { ok: false, canOpen: false },
+    }));
     return {
-      ...dashboard,
-      lastOpen: enrichedHistory[0] || null,
-      history: enrichedHistory.slice(0, 20),
-      stats,
+      ...summary, opened: true, reason: "opened", result, warning,
+      dashboard: accountLootDashboard(selfUserId, dashboard, saved, catalog),
     };
   });
 }
 
-function serializeLootContainerOperation(operation) {
-  const run = lootContainerSerializedOperation.catch(() => undefined).then(operation);
-  lootContainerSerializedOperation = run.catch(() => undefined);
-  return run;
-}
-
-function getLootContainerBlockedReason(kind, dashboard, options = {}) {
-  const target = kind === "parcel" ? dashboard.parcel : dashboard.baul;
-  if (kind === "parcel") {
-    if (!target.ok) {
-      return target.error || "parcel_status_unavailable";
-    }
-    if (target.stewBalance < target.cost.amount) {
-      return "not_enough_stew";
-    }
-    return null;
-  }
-
-  if (!target.ok) {
-    return target.error || "baul_status_unavailable";
-  }
-  if (!target.active) {
-    return "baul_not_active";
-  }
-  if (!target.pending || target.pending.items.length === 0) {
-    return "baul_no_pending_rewards";
-  }
-  if (target.canAfford === false) {
-    return "not_enough_soap";
-  }
-  if (target.belowMaxLevel && !toBool(options.allowBelowMax, false)) {
-    return "baul_below_max_level";
-  }
-  return null;
-}
-
 async function openLootContainer(options = {}, sessionPath) {
-  const kind = String(options.kind || "").trim().toLowerCase();
-  if (!["parcel", "baul"].includes(kind)) {
-    throw new Error("kind must be parcel or baul");
-  }
-
-  const dryRun = toBool(options.dryRun, true);
-  const confirmed = toBool(options.confirmed, false);
-  if (!dryRun && !confirmed) {
-    throw new Error("Opening a parcel or baul requires confirmed=true.");
-  }
-
-  return serializeLootContainerOperation(() => withContext(sessionPath, async ({ client }) => {
-    const catalog = await loadLootContainerWearableCatalog();
-    const before = await loadLootContainersWithClient(client, { rebuild: false, catalog });
-    const blockedReason = getLootContainerBlockedReason(kind, before, options);
-    const target = kind === "parcel" ? before.parcel : before.baul;
-
-    if (dryRun || blockedReason) {
-      return {
-        kind,
-        dryRun,
-        opened: false,
-        reason: blockedReason || "preview",
-        cost: target.cost,
-        before,
-        dashboard: before,
-      };
-    }
-
-    const response = kind === "parcel"
-      ? await client.parcels.open({ rateLimitRetries: 0 })
-      : await client.bauls.open(before.baul.baulId, { rateLimitRetries: 0 });
-    const result = enrichLootContainerEntryWithCatalog(
-      kind === "parcel"
-        ? normalizeParcelOpenResult(getGamePayload(response))
-        : normalizeBaulOpenResult(getGamePayload(response)),
-      catalog,
-    );
-
-    if (!response.ok || !result.success) {
-      return {
-        kind,
-        dryRun: false,
-        opened: false,
-        reason: result.error || `HTTP ${response.status}`,
-        cost: target.cost,
-        before,
-        result,
-        dashboard: before,
-      };
-    }
-
-    const dashboard = await loadLootContainersWithClient(client, { rebuild: false, catalog });
-    const historyEntry = {
-      kind,
-      openedAt: result.openedAt,
-      levelBefore: kind === "baul" ? before.baul.level : null,
-      spent: result.spent,
-      remaining: result.remaining || null,
-      rewards: result.rewards,
-      tattooSets: result.tattooSets || [],
-    };
-    const history = await saveLootContainerHistory(historyEntry);
-    const stats = await loadLootContainerStats(history);
-
-    return {
-      kind,
-      dryRun: false,
-      opened: true,
-      reason: "opened",
-      cost: target.cost,
-      before,
-      result,
-      dashboard: {
-        ...dashboard,
-        lastOpen: history[0],
-        history: history.slice(0, 20),
-        stats,
-      },
-    };
-  }));
+  return withContext(sessionPath, context => openLootWithClient(context, options));
 }
 
 async function getWearableCollection(options = {}, sessionPath) {
   return withContext(sessionPath, async ({ client, selfUserId }) => {
-    const [catalog, inventory, bossBootstrapResult] = await Promise.all([
+    const optional = async route => {
+      try {
+        const reply = await client.get(route);
+        return isSuccessfulGameResponse(reply) ? getGamePayload(reply) : null;
+      } catch (error) {
+        if (error?.code === "AUTH_SESSION_CHANGED") throw error;
+        return null;
+      }
+    };
+    const bossCatalog = await loadFallbackCatalog();
+    const [catalog, inventory, bossBootstrap, cameraCatalog] = await Promise.all([
       loadWearableCatalog(client, {
+        bossIds: bossCatalog?.bosses.map(boss => boss.id),
         allowStale: true,
+        refreshOld: true,
         forceRefresh: toBool(options.forceRefresh ?? options.refresh, false),
       }),
       loadWearableInventory(client, { accountKey: selfUserId }),
-      client.get("/api/boss/bootstrap"),
+      optional("/api/boss/bootstrap"),
+      optional("/api/camera/all"),
     ]);
-    const bossBootstrap = getGamePayload(bossBootstrapResult) || {};
-
-    return buildWearableCollectionDashboard(catalog, inventory, {
-      bossPlayerStats: bossBootstrap.playerStats || {},
-    });
+    return {
+      ...buildWearableCollectionDashboard(catalog, inventory, {
+        bossPlayerStats: bossBootstrap?.playerStats || null,
+        bossCatalog, cameras: cameraCatalog?.cameras,
+      }),
+      selfUserId,
+      inventoryOutdated: Boolean(inventory.outdated),
+    };
   });
 }
 
 async function getPodogrevStatus(options = {}, sessionPath) {
-  return withContext(sessionPath, async ({ client }) => {
-    const response = await client.podogrev.status();
-    return response.data;
-  });
+  return withContext(sessionPath, ({ client, selfUserId }) => readFriendHeat(client, selfUserId));
 }
 
 async function collectPodogrev(options = {}, sessionPath) {
-  return withContext(sessionPath, async ({ client }) => {
-    const response = await client.podogrev.collectAll();
-    return response.data;
+  return withContext(sessionPath, async ({ client, selfUserId }) => {
+    const result = await handleFriendHeat(client, selfUserId, "collect", options);
+    if (!result.dryRun) economyStatusCache.delete(String(selfUserId));
+    return result;
   });
+}
+
+async function sendPodogrev(options = {}, sessionPath) {
+  return withContext(sessionPath, ({ client, selfUserId }) => handleFriendHeat(client, selfUserId, "send", options));
 }
 
 async function getFriendsList(options = {}, sessionPath) {
@@ -18116,14 +18487,16 @@ async function loadLiveZarubaTaskWithClient(client, serverTaskId) {
     return { checked: false, task: null };
   }
   const response = await client.zaruba.state();
-  if (!isSuccessfulGameResponse(response)) {
+  if (!isZarubaStateResponse(response)) {
     return { checked: false, task: null };
   }
   const state = normalizeZarubaState(response);
+  if (!describeZarubaRound(state).active) return { checked: true, task: null };
+  const tasks = normalizeZarubaTasks(state.active);
+  if (!tasks.length) return { checked: false, task: null };
   return {
     checked: true,
-    task: normalizeZarubaTasks(state.active)
-      .find((task) => String(task.taskId || "") === normalizedTaskId) || null,
+    task: tasks.find((task) => String(task.taskId || "") === normalizedTaskId) || null,
   };
 }
 
@@ -18134,7 +18507,7 @@ async function reconcileZarubaQueues(tasks = [], sessionPath) {
       .map((task) => [String(task.taskId), task]),
   );
   const prisonState = await getPrisonAutomationState(sessionPath);
-  const prisonQueue = (prisonState.queue || []).flatMap((item) => {
+  const reconcilePrisons = queue => queue.flatMap((item) => {
     if (String(item.origin || "") !== "zaruba") return [item];
     const task = activeTasks.get(String(item.serverTaskId || ""));
     if (!task || task.execution?.queueable === false) return [];
@@ -18145,9 +18518,10 @@ async function reconcileZarubaQueues(tasks = [], sessionPath) {
       ...buildZarubaQueueTaskMetadata(task),
     }];
   });
+  const prisonQueue = reconcilePrisons(prisonState.queue || []);
   let savedPrison = prisonState;
   if (JSON.stringify(prisonQueue) !== JSON.stringify(prisonState.queue || [])) {
-    savedPrison = await updatePrisonAutomation({ queue: prisonQueue }, sessionPath);
+    savedPrison = await updatePrisonAutomation({ queue: reconcilePrisons, expectedAccountId: prisonState.accountId }, sessionPath);
   }
 
   const bossState = await getBossAutomationState(sessionPath);
@@ -18209,7 +18583,7 @@ async function executeZarubaDirectTask(task, options = {}, dependencies = {}) {
         ? "katala"
         : null;
   if (miniGameKind && options.serializedMiniGameKind !== miniGameKind) {
-    if (miscMiniGameAutomationRuntime.running && miscMiniGameAutomationRuntime.kind === miniGameKind) {
+    if (getMiniGameAutomationRuntime(miniGameKind).running) {
       return {
         ok: true,
         executed: false,
@@ -18224,7 +18598,7 @@ async function executeZarubaDirectTask(task, options = {}, dependencies = {}) {
   }
   return (dependencies.withContext || withContext)(options.sessionPath, async ({ client, selfUserId }) => {
     if (strategy === "podogrev_free") {
-      return collectPodogrevForActiveZaruba(client);
+      return collectPodogrevForActiveZaruba(client, selfUserId);
     }
     if (["collect_profit_first", "wait_profit"].includes(strategy)) {
       const status = normalizeBusinessDashboard(await client.business.all());
@@ -18310,8 +18684,7 @@ async function executeZarubaDirectTask(task, options = {}, dependencies = {}) {
       );
       if (
         options.serializedMiniGameKind !== "fartovy"
-        && miscMiniGameAutomationRuntime.running
-        && miscMiniGameAutomationRuntime.kind === "fartovy"
+        && getMiniGameAutomationRuntime("fartovy").running
       ) {
         return {
           ok: true,
@@ -18526,33 +18899,11 @@ async function executeZarubaDirectTask(task, options = {}, dependencies = {}) {
       };
     }
     if (strategy === "katala_cheap") {
-      const katalaState = await getKatalaGameState(client);
-      // The original client grants a free deal once per 24 hours.
-      const lastFree = Date.parse(katalaState.lastFreePlayTime);
-      const free = Object.prototype.hasOwnProperty.call(katalaState, "lastFreePlayTime")
-        && (!katalaState.lastFreePlayTime || (Number.isFinite(lastFree) && Date.now() - lastFree >= 86_400_000));
-      let reservation;
-      if (!free) {
-        reservation = options.reserveRubles
-          ? await options.reserveRubles(1, "katala") : { allowed: false, reason: "rubles_purchase_disabled" };
-        if (!reservation.allowed) return { ok: true, executed: false, type: "katala", reason: reservation.reason };
-      }
-      const started = await client.post("/api/card/start", { json: {} });
-      if (!isSuccessfulGameResponse(started) || started.data?.ok === false || started.data?.error) {
-        return { ok: false, executed: true, type: "katala", stage: "start" };
-      }
-      await reservation?.confirm?.();
-      const finished = await client.post("/api/card/finish", { json: {} });
-      const result = {
-        ok: isSuccessfulGameResponse(finished),
-        executed: true,
-        type: "katala",
-        stage: "finish",
-        maxRubles: Math.min(1, asNonNegativeInt(options.maxRubles, 1) ?? 1),
-        response: sanitizeBossAutomationValue(getGamePayload(finished)),
-      };
-      await (dependencies.appendMiniGameHistory || appendMiniGameHistory)({ action: "katala-zaruba", ok: result.ok, data: result.response });
-      return result;
+      return playKatalaQuestHand(client, {
+        action: "katala-zaruba",
+        reserveRubles: options.reserveRubles,
+        writeHistory: dependencies.appendMiniGameHistory,
+      });
     }
     return { ok: false, executed: false, reason: "unsupported_direct_task", strategy };
   });
@@ -18691,7 +19042,8 @@ async function enqueueZarubaTask(task, metadata = {}, sessionPath) {
       ...taskMetadata,
     };
     const saved = await updatePrisonAutomation({
-      queue: [item, ...(current.queue || [])],
+      expectedAccountId: current.accountId,
+      queue: queue => queue.some(entry => String(entry.serverTaskId || "") === serverTaskId) ? queue : [item, ...queue],
     }, sessionPath);
     return { queued: true, queue: "prison", queueItemId: item.queueItemId, version: saved.version };
   }
@@ -18700,14 +19052,18 @@ async function enqueueZarubaTask(task, metadata = {}, sessionPath) {
 
 const proPrisonFeaturesByAccount = new Map();
 
-async function getProPrisonFeatures(sessionPath) {
+async function getProPrisonFeatures(sessionPath, expectedAccountId) {
   const context = await resolvePrisonAutomationAccountContext(sessionPath);
+  assertBossAccount(context.accountId, expectedAccountId);
   let service = proPrisonFeaturesByAccount.get(context.accountId);
   if (!service) {
     service = createProPrisonFeatureService({
       stateDir: path.dirname(context.statePath),
       sessionPath: context.sessionPath,
-      withContext,
+      withContext: (requestedPath, callback) => withContext(requestedPath || context.sessionPath, active => {
+        checkGameAccount(active.selfUserId, context.accountId);
+        return callback(active);
+      }),
       enqueueZarubaTask: (task, metadata) => enqueueZarubaTask(task, metadata, context.sessionPath),
       reconcileZarubaQueues: (tasks) => reconcileZarubaQueues(tasks, context.sessionPath),
       executeZarubaDirectTask: (task, options = {}) => executeZarubaDirectTask(task, {
@@ -18716,8 +19072,10 @@ async function getProPrisonFeatures(sessionPath) {
       }),
       inviteCollected,
       acceptFriendRequests,
-      getLootContainersDashboard,
-      openLootContainer,
+      getLootContainersDashboard: (options, requestedPath) => getLootContainersDashboard(
+        { ...options, expectedAccountId: context.accountId }, requestedPath || context.sessionPath),
+      openLootContainer: (options, requestedPath) => openLootContainer(
+        { ...options, expectedAccountId: context.accountId }, requestedPath || context.sessionPath),
     });
     proPrisonFeaturesByAccount.set(context.accountId, service);
   }
@@ -18728,7 +19086,33 @@ async function getZarubaDashboard(sessionPath) {
   return (await getProPrisonFeatures(sessionPath)).getZarubaDashboard(sessionPath);
 }
 
-async function getBagsDashboard(sessionPath) {
+async function loadGameBagGroup(client, mode, { afterOpening = false } = {}) {
+  const source = gameBagSources[mode];
+  let state = null;
+  try {
+    const response = await client.get(source.path, { throttle: false, rateLimitRetries: 1 });
+    const data = unwrapMiniGamePayload(response);
+    const game = getMiniGameState(data);
+    if (isSuccessfulGameResponse(response) && response.data?.ok !== false && data.ok !== false
+      && !data.error && game.ok !== false && game.success !== false && game.available !== false
+      && !game.error && Object.keys(game).length) state = game;
+  } catch (error) {
+    if (error?.code === "AUTH_SESSION_CHANGED" || (!afterOpening && error?.code === "AUTH_REQUIRED")) throw error;
+    // A missing game must not prevent opening bags from another game.
+  }
+  const running = isMiniGameActionBlockedByAutomation(source.action, buildMiniGameAutomationView());
+  const group = gameBagGroup(mode, state, running);
+  for (const bag of group.bags) bag.stateVersion = stableVersion(bag);
+  return group;
+}
+
+async function getBagsDashboard(sessionPath, family) {
+  if (family === "games") {
+    return withContext(sessionPath, async ({ client, selfUserId }) => {
+      const groups = await Promise.all(Object.keys(gameBagSources).map(mode => loadGameBagGroup(client, mode)));
+      return { selfUserId, generatedAt: new Date().toISOString(), games: { groups } };
+    });
+  }
   return (await getProPrisonFeatures(sessionPath)).getBagsDashboard(sessionPath);
 }
 
@@ -18737,23 +19121,63 @@ async function getZarubaAutomationState(sessionPath) {
 }
 
 async function updateZarubaAutomation(options = {}, sessionPath) {
-  return (await getProPrisonFeatures(sessionPath)).updateZarubaAutomation(options);
+  return (await getProPrisonFeatures(sessionPath, options.expectedAccountId)).updateZarubaAutomation(options);
 }
 
 async function runZarubaAutomationTick(options = {}, sessionPath) {
-  return (await getProPrisonFeatures(sessionPath)).runZarubaAutomationTick(options, sessionPath);
+  return (await getProPrisonFeatures(sessionPath, options.expectedAccountId)).runZarubaAutomationTick(options, sessionPath);
 }
 
 async function runZarubaAction(options = {}, sessionPath) {
-  return (await getProPrisonFeatures(sessionPath)).runZarubaAction(options, sessionPath);
+  return (await getProPrisonFeatures(sessionPath, options.expectedAccountId)).runZarubaAction(options, sessionPath);
+}
+
+async function openGameBag(options, sessionPath) {
+  const { mode, bagId, expectedAccountId, expectedStateVersion } = options;
+  if (options.action !== "open" || typeof mode !== "string" || !Object.hasOwn(gameBagSources, mode)) {
+    throw new Error("Неизвестная игра или действие с сумкой.");
+  }
+  const dryRun = options.dryRun === true;
+  if (!dryRun && (options.confirmed !== true || !expectedAccountId || !expectedStateVersion)) {
+    throw new Error("Обновите сумки и подтвердите стоимость открытия.");
+  }
+  const source = gameBagSources[mode];
+  if (isMiniGameActionBlockedByAutomation(source.action, buildMiniGameAutomationView())) {
+    throw new Error("Сначала остановите автоплей этой игры.");
+  }
+  // Share the game's queue with manual play, quests and autoplay. Recheck
+  // the exact offer and its balance after any previous action has finished.
+  return runMiniGameSerialized(mode, () => withContext(sessionPath, async ({ client, selfUserId }) => {
+    checkGameAccount(selfUserId, expectedAccountId);
+    const group = await loadGameBagGroup(client, mode);
+    if (group.issue) throw new Error(group.issue);
+    const bag = group.bags.find(entry => entry.bagId === bagId);
+    if (!bag) throw new Error("Эта сумка больше недоступна. Обновите список.");
+    if (bag.lockReason) throw new Error(bag.lockReason);
+    if (expectedStateVersion && expectedStateVersion !== bag.stateVersion) {
+      throw Object.assign(new Error("Баланс спичек или цена изменились. Проверьте сумку ещё раз."), {
+        code: "state_version_mismatch",
+      });
+    }
+    if (!bag.canOpen) throw new Error("Не хватает спичек для открытия.");
+    const [pathname, payload] = source.open(Number(bag.bagId));
+    if (dryRun) return { executed: false, dryRun: true, bag, pathname, payload };
+    const result = await performMiniGameRequest(client, source.action, pathname, payload, { bag });
+    invalidateMiscDashboardCache();
+    economyStatusCache.delete(String(selfUserId));
+    if (!result.ok) throw new Error(`Игра не подтвердила открытие «${bag.title}». Проверьте баланс спичек.`);
+    const updated = await loadGameBagGroup(client, mode, { afterOpening: true });
+    return { executed: true, bag, group: updated, history: result.history };
+  }));
 }
 
 async function runBagsAction(options = {}, sessionPath) {
-  return (await getProPrisonFeatures(sessionPath)).runBagsAction(options, sessionPath);
+  if (options.family === "games") return openGameBag(options, sessionPath);
+  return (await getProPrisonFeatures(sessionPath, options.expectedAccountId)).runBagsAction(options, sessionPath);
 }
 
 async function buyBossWeapon(options = {}, sessionPath) {
-  return (await getProPrisonFeatures(sessionPath)).buyBossWeapon(options, sessionPath);
+  return (await getProPrisonFeatures(sessionPath, options.expectedAccountId)).buyBossWeapon(options, sessionPath);
 }
 
 async function getBarygaShop(sessionPath) {
@@ -18769,11 +19193,11 @@ async function getBaulAutomationState(sessionPath) {
 }
 
 async function updateBaulAutomation(options = {}, sessionPath) {
-  return (await getProPrisonFeatures(sessionPath)).updateBaulAutomation(options);
+  return (await getProPrisonFeatures(sessionPath, options.expectedAccountId)).updateBaulAutomation(options);
 }
 
 async function runBaulAutomationTick(options = {}, sessionPath) {
-  return (await getProPrisonFeatures(sessionPath)).runBaulAutomationTick(options, sessionPath);
+  return (await getProPrisonFeatures(sessionPath, options.expectedAccountId)).runBaulAutomationTick(options, sessionPath);
 }
 
 async function getFriendsAutomationState(sessionPath) {
@@ -18804,9 +19228,9 @@ async function runProPrisonBackgroundAutomations(sessionPath) {
   try {
     const now = Date.now();
     const [zaruba, baul, friends] = await Promise.all([
-      getZarubaAutomationState(),
-      getBaulAutomationState(),
-      getFriendsAutomationState(),
+      getZarubaAutomationState(sessionPath),
+      getBaulAutomationState(sessionPath),
+      getFriendsAutomationState(sessionPath),
     ]);
     if ((zaruba.enabled || zaruba.autoClaimFree) && now - proPrisonAutomationRuntime.lastRunAt.zaruba >= 15_000) {
       proPrisonAutomationRuntime.lastRunAt.zaruba = now;
@@ -18836,6 +19260,8 @@ async function initializeProPrisonAutomations(sessionPath) {
   }
   proPrisonAutomationRuntime.timerId = setInterval(() => {
     void runProPrisonBackgroundAutomations(sessionPath);
+    // Paging through friends can take minutes. Keep other timers independent.
+    void tickFriendDiscovery(sessionPath).catch(error => logEvent("friends.discovery.error", { code: error.code || "read" }));
   }, 15_000);
   proPrisonAutomationRuntime.timerId.unref?.();
   return { running: false, timerActive: true };
@@ -18851,13 +19277,17 @@ function calculateTalentProjection(status, options = {}) {
     )),
   );
   const currentDamage = Math.max(0, Math.trunc(asNumber(talentStatus.currentDamage, 0)));
+  const maxPoints = talentStatus.isMax ? currentPoints : Math.max(currentPoints, talentStatus.maxPoints || 999);
+  const threshold = points => points === currentPoints && talentStatus.requiredDamage > 0
+    ? talentStatus.requiredDamage : getRequiredTalentDamage(points, maxPoints);
   const targetPoints = Math.max(
     currentPoints,
-    Math.min(999, Math.trunc(asNumber(options.targetPoints, currentPoints))),
+    Math.min(maxPoints, options.targetPoints === undefined || options.targetPoints === ""
+      ? currentPoints + 1 : Math.trunc(asNumber(options.targetPoints, currentPoints))),
   );
   let damageToTarget = 0;
   for (let points = currentPoints; points < targetPoints; points += 1) {
-    const required = getRequiredTalentDamage(points);
+    const required = threshold(points);
     damageToTarget += points === currentPoints
       ? Math.max(0, required - currentDamage)
       : required;
@@ -18866,8 +19296,8 @@ function calculateTalentProjection(status, options = {}) {
   let damageBudget = Math.max(0, Math.trunc(asNumber(options.damage, 0)));
   let simulatedDamage = currentDamage + damageBudget;
   let projectedPoints = currentPoints;
-  while (projectedPoints < 999) {
-    const required = getRequiredTalentDamage(projectedPoints);
+  while (projectedPoints < maxPoints) {
+    const required = threshold(projectedPoints);
     if (simulatedDamage < required) {
       break;
     }
@@ -18883,8 +19313,30 @@ function calculateTalentProjection(status, options = {}) {
     projectedPoints,
     gainedPoints: projectedPoints - currentPoints,
     remainingDamage: simulatedDamage,
-    isMax: projectedPoints >= 999,
+    isMax: projectedPoints >= maxPoints,
+    estimatedTarget: targetPoints > currentPoints + 1,
+    estimatedGain: projectedPoints > currentPoints + 1,
+    estimated: targetPoints > currentPoints + 1 || projectedPoints > currentPoints + 1,
   };
+}
+
+async function changeBeard(options = {}, sessionPath) {
+  return withContext(sessionPath, async ({ client, selfUserId }) => {
+    try { return await applyBeardAction(client, selfUserId, options); }
+    finally { if (options.dryRun === false) economyStatusCache.delete(String(selfUserId)); }
+  });
+}
+
+async function getTalentTree(sessionPath) {
+  return withContext(sessionPath, ({ client, selfUserId }) => getTree(client, selfUserId));
+}
+
+async function upgradeTalent(options = {}, sessionPath) {
+  return withContext(sessionPath, async ({ client, selfUserId }) => {
+    const result = await investPoint(client, selfUserId, options);
+    if (result.applied) economyStatusCache.delete(String(selfUserId));
+    return result;
+  });
 }
 
 async function getTalentCalculator(options = {}, sessionPath) {
@@ -18911,11 +19363,13 @@ module.exports = {
   buyBossWeapon,
   buyMissingMasterItems,
   buyMonthlyDay,
+  claimMonthlyTier,
   collectBusinessProfit,
   upgradeBusiness,
   cleanupFriends,
   collectIds,
   collectPodogrev,
+  sendPodogrev,
   getBusinessStatus,
   getBagsDashboard,
   getBarygaShop,
@@ -18936,6 +19390,8 @@ module.exports = {
   getFriendsAutomationState,
   getFriendsSummary,
   getFriendsBatchProgress,
+  getFriendDiscovery,
+  updateFriendDiscovery,
   getMiscAutomationState,
   getMiniGameAutomationState,
   getMiscDashboard,
@@ -18952,7 +19408,12 @@ module.exports = {
   getPrisonAutomationState,
   getPrisonEnergyCosts,
   getPrisonStatus,
+  getPrisonParts,
+  assemblePrisonParts,
   getTalentCalculator,
+  getTalentTree,
+  upgradeTalent,
+  changeBeard,
   getZarubaAutomationState,
   getZarubaDashboard,
   hitBoss,
@@ -18960,6 +19421,19 @@ module.exports = {
   inviteUsers,
   initializeBossAutomation,
   initializeDamageHistory,
+  getPersonalBossHistory,
+  getLocalPlayerDirectory,
+  getShodnyakDashboard,
+  getSeasonDashboard,
+  getMerchantDashboard,
+  runMerchantAction,
+  getEventOffer,
+  purchaseEventOffer,
+  getPobegDashboard,
+  runPobegAction,
+  getShodnyakBonuses,
+  runShodnyakAction,
+  refreshDirectoryPlayers,
   initializeLetsCookAutomation,
   initializeMiscAutomation,
   initializeProPrisonAutomations,
@@ -18988,6 +19462,8 @@ module.exports = {
   runZarubaAction,
   runZarubaAutomationTick,
   startVparitAll,
+  runStashAction,
+  stopVparitAll,
   startMiniGameAutomation,
   startBoss,
   startNextBossFromAutomationQueue,
@@ -18995,6 +19471,7 @@ module.exports = {
   spendVpiDamage,
   switchSavedAuthAccount,
   surrenderBoss,
+  claimBossReward,
   takeDamageSnapshot,
   updateBossAutomation,
   updateBaulAutomation,
@@ -19007,6 +19484,13 @@ module.exports = {
   useBossWeaponBatch,
   stopMiniGameAutomation,
   __test: {
+    buildBossKeyPriceView,
+    evaluateAutoBuyKeyForBoss,
+    checkFriendAccount,
+    restrictFriendPlan,
+    manualIncomingSelection,
+    openPersonalFiles,
+    invalidateFriendRoster,
     estimateBossComboRubles,
     assertBossComboAffordable,
     buildBossAutomationStartPayload,
@@ -19022,6 +19506,7 @@ module.exports = {
     normalizeBossAutomationState,
     normalizeBossAutomationHitTypes,
     normalizeBossAutomationQueueEntry,
+    refreshBossQueueCombo,
     removeUnavailableBossAutomationQueueCombos,
     getBossAutomationQueueUpdateDecision,
     getAuthorityCandidateMeta,
@@ -19046,10 +19531,12 @@ module.exports = {
     isPendingBossRewardResponse,
     isBossRateLimitedResponse,
     retryBossStartAfterPendingReward,
+    claimPendingBossReward,
     settleBossRewardClaim,
     recordBossClaimResultActivity,
     getBossAutomationSessionLossRewardContext,
     markBossAutomationRewardSettlementExhausted,
+    reconcileBossRewardSettlementPending,
     shouldPollBossAutomationUnsettledReward,
     doesBossRewardSettlementTaskMatch,
     trimBossAutomationEvents,
@@ -19074,12 +19561,19 @@ module.exports = {
     summarizeBossComboRun,
     selectCollectedInteractionTargets,
     selectFriendInteractionTargets,
+    loadFriendAuthorityProfiles,
+    loadFriendIds,
     selectDamageInteractionTargets,
     runFriendTargetBatch,
+    isInteractionResponseSuccessful,
+    isUnconfirmedInteraction,
+    friendFightBudget,
     runFriendsBatchSerialized,
+    tickFriendDiscovery,
     attachTalentPointsTotals,
     loadIncomingFriendRequestCandidates,
     openFriendCleanupProfilePages,
+    openApprovedFriendCleanup,
     summarizeBossCheckSession,
     buildBossMeleeCooldowns,
     parseBossTimestampMs,
@@ -19098,7 +19592,7 @@ module.exports = {
     collectVpiRewardIfReady,
     getVpiAutoClaimDelayMs,
     normalizeVpiDamageLeft,
-    normalizeDamageHeaderSummary,
+    normalizeHeaderWeeklyTop,
     validateVpiDamageRequest,
     getBossNeedleFinisherDecision,
     executeBossNeedleFinisher,
@@ -19115,9 +19609,14 @@ module.exports = {
     isUsableEconomyInitResponse,
     normalizeBossWeaponCounts,
     normalizeBossWeaponBatchOptions,
+    validateBossActionTarget,
+    validateManualBossHit,
+    tryRestoreBossMeleeCooldown,
     buildBossWeaponDelta,
+    loadBossRewards,
     buildBossRewardComboModes,
     enrichBossRewardItems,
+    bossVictoryLoot,
     normalizeWearableInventoryResponse,
     loadWearableInventory,
     getKatalaAttemptDecision,
@@ -19132,11 +19631,14 @@ module.exports = {
     normalizeFartovyAutoSpinSettings,
     shouldSetFartovyBet,
     buildMiniGameDailyStats,
+    recentGameEntries,
     evaluatePokerHand,
     choosePokerReplacementIndexes,
     normalizePokerTargets,
     calculateTalentProjection,
     buildLootContainerStats,
+    openLootWithClient,
+    loadLootContainersWithClient,
     enqueueZarubaTask,
     prepareZarubaDamageWeapons,
     executeZarubaDirectTask,
@@ -19152,6 +19654,11 @@ module.exports = {
     getMasterRunCompletionCount,
     getPrisonAutomationUpdatedQueue,
     runMiniGameSerialized,
+    validatePokerEntry,
+    validateSlotsSpin,
+    miniGameHistoryPath,
+    checkGameAccount,
+    buyMissingMasterItemsWithClient,
     getChefirRecoveryDecision,
     restorePrisonAutomationEnergyIfNeeded,
     getZarubaProfitCollectionGate,
